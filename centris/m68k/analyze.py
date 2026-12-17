@@ -1,0 +1,299 @@
+"""Function discovery and control-flow recovery over the relocated code image."""
+from .decode import DecodeError, Decoder, s16
+
+FLAG_NEUTRAL = {"addqa", "subqa", "adda", "suba", "lea", "movea"}
+NORETURN_TRAPS = {0xA9F4, 0xA9C9}  # ExitToShell, SysError
+
+# Aztec C runtime helpers in CODE 1 that read an inline case table after the JSR
+# (offset in CODE 1 -> table kind). Used when the program was built with Aztec C.
+AZTEC_SWITCH_HELPERS = {0x2A8: "swtw", 0x2BC: "swtl", 0x2D0: "swtr"}
+
+
+class Function:
+    def __init__(self, entry, weak):
+        self.entry = entry
+        self.weak = weak
+        self.insns = {}
+        self.errors = {}       # addr -> message (decode failure / out of code)
+        self.switches = {}     # jsr addr -> (kind, cases [(value, target)], default, extra)
+        self.jump_tables = {}  # jmp (An) addr -> [case targets]
+        self.popped_returns = set()  # jmp (An) that returns through a popped return address
+        self.branch_targets = set()
+        self.return_points = set()
+
+    def labels(self):
+        return {self.entry} | self.branch_targets | self.return_points
+
+
+class Analysis:
+    def __init__(self, prog, switch_helpers=None, extra_entries=()):
+        self.prog = prog
+        self.dec = Decoder(prog.read16)
+        if switch_helpers is None:
+            switch_helpers = AZTEC_SWITCH_HELPERS if prog.aztec else {}
+        c1 = prog.segments[1].base if 1 in prog.segments else 0
+        self.switch_helpers = {c1 + off: kind for off, kind in switch_helpers.items()}
+        self.extra_entries = tuple(extra_entries)
+        self.functions = {}
+        self.weak_candidates = set()
+
+    # ---- static target resolution -------------------------------------------------
+    def static_target(self, ea):
+        """Resolve a JSR/JMP effective address to (kind, addr): kind in code/jt/None."""
+        a5 = self.prog.a5
+        if ea.mode in ("aw", "al", "pcd"):
+            t = ea.addr & 0xFFFFFFFF
+        elif ea.mode == "d16" and ea.reg == 5:
+            t = (a5 + ea.disp) & 0xFFFFFFFF
+        else:
+            return None, None
+        if self.prog.is_jt_region(t):
+            r = self.prog.resolve_jt(t)
+            return ("jt", r) if r is not None else (None, None)
+        if self.prog.segment_at(t):
+            return "code", t
+        return None, None
+
+    def parse_switch(self, kind, ret):
+        def r16(a):
+            return self.prog.read16(a)
+
+        cases = []
+        if kind in ("swtw", "swtl"):
+            n = r16(ret)
+            step = 4 if kind == "swtw" else 6
+            for k in range(n + 1):
+                p = ret + 2 + step * k
+                off = s16(r16(p))
+                if kind == "swtw":
+                    val = s16(r16(p + 2))
+                else:
+                    val = (r16(p + 2) << 16) | r16(p + 4)
+                    if val & 0x80000000:
+                        val -= 1 << 32
+                tgt = None if off == 0 else p + off
+                cases.append((val, tgt))
+            default = cases[-1][1]
+            body = cases[:-1]
+            seen, uniq = set(), []
+            for v, t in body:
+                if v not in seen:
+                    seen.add(v)
+                    uniq.append((v, t))
+            return uniq, default, None
+        lo, hi = s16(r16(ret)), s16(r16(ret + 2))
+        doff = s16(r16(ret + 4))
+        default = None if doff == 0 else ret + 4 + doff
+        cases = []
+        for i in range(hi - lo + 1):
+            p = ret + 6 + 2 * i
+            off = s16(r16(p))
+            cases.append((lo + i, None if off == 0 else p + off))
+        return cases, default, (lo, hi)
+
+    def is_popped_return(self, jmp_addr, areg):
+        """movea.l (a7)+,An ; [addq/lea to drop arguments from a7] ; jmp (An)"""
+        def dec(addr):
+            try:
+                return self.dec.decode(addr)
+            except DecodeError:
+                return None
+
+        def is_pop(i):
+            return (i and i.op == "movea" and i.sz == 4 and i.src.mode == "pi" and i.src.reg == 7
+                    and i.dst.reg == areg)
+
+        def is_sp_adjust(i):
+            return (i and i.op in ("addqa", "lea", "adda") and i.dst.mode == "an" and i.dst.reg == 7
+                    and (i.op != "lea" or (i.src.mode == "d16" and i.src.reg == 7)))
+
+        for plen in (2, 4):
+            p = dec(jmp_addr - plen)
+            if not p or p.addr + p.length != jmp_addr:
+                continue
+            if is_pop(p):
+                return True
+            if is_sp_adjust(p) and is_pop(dec(p.addr - 2)):
+                return True
+        return False
+
+    def inline_jump_table(self, jmp_addr, areg):
+        """Recognise Aztec's inline word-offset jump table:
+             cmp.w #N,Dn ; bhi default ; lea table(pc),An ; add.w Dn,Dn ;
+             adda.w 0(An,Dn.w),An ; jmp (An)
+        Returns the case targets, or None when the pattern does not match."""
+        def dec(addr):
+            try:
+                return self.dec.decode(addr)
+            except DecodeError:
+                return None
+        adda = dec(jmp_addr - 4)
+        if not (adda and adda.op == "adda" and adda.src.mode == "idx"
+                and adda.src.reg == areg and adda.dst.reg == areg):
+            return None
+
+        # The 68000 form explicitly doubles the index:
+        #   lea table(pc),An ; add.w Dn,Dn ; adda.w 0(An,Dn.w),An ; jmp (An)
+        # while the 68020 form uses the scaled index directly:
+        #   lea table(pc),An ; adda.w 0(An,Dn.w*2),An ; jmp (An)
+        add = dec(jmp_addr - 6)
+        if add and add.op == "add" and add.src.mode == "dn" and add.dst.mode == "dn" and add.src.reg == add.dst.reg:
+            lea = dec(jmp_addr - 10)
+            dreg = add.src.reg
+            if adda.src.xscale != 1:
+                return None
+        else:
+            lea = dec(jmp_addr - 8)
+            if adda.src.xscale != 2 or not adda.src.xreg or not adda.src.xreg.startswith("d"):
+                return None
+            dreg = int(adda.src.xreg[1:])
+        if not (lea and lea.op == "lea" and lea.src.mode == "pcd" and lea.dst.reg == areg):
+            return None
+        bound = None
+        for blen in (4, 2):
+            br = dec(lea.addr - blen)
+            if not (br and br.op == "bcc" and br.cond == "hi" and br.addr + br.length == lea.addr):
+                continue
+            for k in (2, 4, 6, 8, 10):
+                cmp = dec(br.addr - k)
+                if not (cmp and cmp.op == "cmp" and cmp.dst.mode == "dn" and cmp.dst.reg == dreg):
+                    continue
+                cmp_bound = None
+                if cmp.src.mode == "imm":
+                    cmp_bound = cmp.src.imm
+                elif cmp.src.mode == "dn":
+                    moveq = dec(cmp.addr - 2)
+                    if (moveq and moveq.op == "moveq" and moveq.src.mode == "imm"
+                            and moveq.dst.mode == "dn" and moveq.dst.reg == cmp.src.reg
+                            and moveq.addr + moveq.length == cmp.addr):
+                        cmp_bound = moveq.src.imm
+                if cmp_bound is None:
+                    continue
+                a, ok = cmp.addr + cmp.length, True
+                while ok and a < br.addr:
+                    mid = dec(a)
+                    ok = mid is not None and mid.op in FLAG_NEUTRAL
+                    a += mid.length if mid else 0
+                if ok and a == br.addr:
+                    bound = cmp_bound
+                    break
+            if bound is not None:
+                break
+        if bound is None:
+            return None
+        table = lea.src.addr
+        return [table + s16(self.prog.read16(table + 2 * i)) for i in range(bound + 1)]
+
+    # ---- descent ------------------------------------------------------------------
+    def build_function(self, entry, weak=False):
+        f = Function(entry, weak)
+        work = [entry]
+        calls = set()
+        while work:
+            a = work.pop()
+            if a in f.insns or a in f.errors:
+                continue
+            if self.prog.segment_at(a) is None or a & 1:
+                f.errors[a] = "jump outside code"
+                continue
+            try:
+                ins = self.dec.decode(a)
+            except DecodeError as e:
+                f.errors[a] = str(e)
+                continue
+            f.insns[a] = ins
+            nxt = a + ins.length
+            op = ins.op
+            succ = []
+            if op == "bcc" or op == "dbcc":
+                succ = [nxt, ins.target]
+                f.branch_targets.add(ins.target)
+            elif op == "bra":
+                succ = [ins.target]
+                f.branch_targets.add(ins.target)
+            elif op == "bsr":
+                calls.add(ins.target)
+                succ = [nxt]
+                f.return_points.add(nxt)
+            elif op == "jsr":
+                kind, t = self.static_target(ins.dst)
+                if kind and t in self.switch_helpers:
+                    sk = self.switch_helpers[t]
+                    cases, default, extra = self.parse_switch(sk, nxt)
+                    f.switches[a] = (sk, cases, default, extra)
+                    for _, tg in cases:
+                        if tg is not None:
+                            succ.append(tg)
+                            f.branch_targets.add(tg)
+                    if default is not None:
+                        succ.append(default)
+                        f.branch_targets.add(default)
+                else:
+                    if kind:
+                        calls.add(t)
+                    succ = [nxt]
+                    f.return_points.add(nxt)
+            elif op == "jmp":
+                kind, t = self.static_target(ins.dst)
+                if kind == "code" and ins.dst.mode == "pcd":
+                    succ = [t]
+                    f.branch_targets.add(t)
+                elif kind:
+                    calls.add(t)
+                elif ins.dst.mode == "ind":
+                    targets = self.inline_jump_table(a, ins.dst.reg)
+                    if targets:
+                        f.jump_tables[a] = targets
+                        succ = list(targets)
+                        f.branch_targets.update(targets)
+                    elif self.is_popped_return(a, ins.dst.reg):
+                        f.popped_returns.add(a)
+            elif op in ("rts", "rtd", "rte", "rtr", "illegal", "stop", "reset"):
+                pass
+            elif op == "aline":
+                if ins.extra not in NORETURN_TRAPS:
+                    succ = [nxt]
+            else:
+                succ = [nxt]
+                if op in ("lea", "pea") and ins.src.mode == "pcd" and self.prog.segment_at(ins.src.addr):
+                    self.weak_candidates.add(ins.src.addr)
+            work.extend(succ)
+        self.functions[entry] = f
+        return calls
+
+    def run(self, extra_entries=()):
+        strong = [t for _, _, t, _ in self.prog.jt] + list(self.extra_entries) + list(extra_entries)
+        pending = list(dict.fromkeys(strong))
+        while pending:
+            e = pending.pop()
+            if e in self.functions:
+                continue
+            for c in self.build_function(e):
+                if c not in self.functions:
+                    pending.append(c)
+        done = set()
+        while True:
+            todo = sorted((self.weak_candidates | weak_calls(self)) - done - set(self.functions))
+            if not todo:
+                break
+            for e in todo:
+                done.add(e)
+                self.build_function(e, weak=True)
+        for e in [e for e, f in self.functions.items() if f.weak and f.errors]:
+            del self.functions[e]
+        return self.functions
+
+
+def weak_calls(an):
+    out = set()
+    for f in list(an.functions.values()):
+        if not f.weak:
+            continue
+        for ins in f.insns.values():
+            if ins.op == "bsr":
+                out.add(ins.target)
+            elif ins.op in ("jsr", "jmp"):
+                kind, t = an.static_target(ins.dst)
+                if kind and not (ins.op == "jmp" and ins.dst.mode == "pcd"):
+                    out.add(t)
+    return out

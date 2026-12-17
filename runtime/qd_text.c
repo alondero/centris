@@ -1,0 +1,425 @@
+/* Font Manager and QuickDraw text: NFNT bitmap fonts from the application's
+ * resources, Windows fonts rasterised (without antialiasing) for system faces. */
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include "qd.h"
+
+static const uint16_t mac_roman_hi[128] = {
+    0x00C4, 0x00C5, 0x00C7, 0x00C9, 0x00D1, 0x00D6, 0x00DC, 0x00E1, 0x00E0, 0x00E2, 0x00E4, 0x00E3, 0x00E5, 0x00E7, 0x00E9, 0x00E8,
+    0x00EA, 0x00EB, 0x00ED, 0x00EC, 0x00EE, 0x00EF, 0x00F1, 0x00F3, 0x00F2, 0x00F4, 0x00F6, 0x00F5, 0x00FA, 0x00F9, 0x00FB, 0x00FC,
+    0x2020, 0x00B0, 0x00A2, 0x00A3, 0x00A7, 0x2022, 0x00B6, 0x00DF, 0x00AE, 0x00A9, 0x2122, 0x00B4, 0x00A8, 0x2260, 0x00C6, 0x00D8,
+    0x221E, 0x00B1, 0x2264, 0x2265, 0x00A5, 0x00B5, 0x2202, 0x2211, 0x220F, 0x03C0, 0x222B, 0x00AA, 0x00BA, 0x03A9, 0x00E6, 0x00F8,
+    0x00BF, 0x00A1, 0x00AC, 0x221A, 0x0192, 0x2248, 0x2206, 0x00AB, 0x00BB, 0x2026, 0x00A0, 0x00C0, 0x00C3, 0x00D5, 0x0152, 0x0153,
+    0x2013, 0x2014, 0x201C, 0x201D, 0x2018, 0x2019, 0x00F7, 0x25CA, 0x00FF, 0x0178, 0x2044, 0x20AC, 0x2039, 0x203A, 0xFB01, 0xFB02,
+    0x2021, 0x00B7, 0x201A, 0x201E, 0x2030, 0x00C2, 0x00CA, 0x00C1, 0x00CB, 0x00C8, 0x00CD, 0x00CE, 0x00CF, 0x00CC, 0x00D3, 0x00D4,
+    0xF8FF, 0x00D2, 0x00DA, 0x00DB, 0x00D9, 0x0131, 0x02C6, 0x02DC, 0x00AF, 0x02D8, 0x02D9, 0x02DA, 0x00B8, 0x02DD, 0x02DB, 0x02C7};
+
+typedef struct { int family, size, face; Strike *s; } StrikeCache;
+static StrikeCache cache[64];
+static int ncache;
+static int fscale_disable;
+
+static uint16_t be16(const uint8_t *p) { return (uint16_t)((p[0] << 8) | p[1]); }
+
+/* ---- NFNT ---------------------------------------------------------------------------- */
+static Strike *strike_from_nfnt(const uint8_t *f) {
+    int first = (int16_t)be16(f + 2), last = (int16_t)be16(f + 4);
+    int kernMax = (int16_t)be16(f + 8);
+    int fh = (int16_t)be16(f + 14);
+    int owtloc = (int)be16(f + 16);
+    int rowWords = (int16_t)be16(f + 24);
+    Strike *s = (Strike *)calloc(1, sizeof(Strike));
+    s->ascent = (int16_t)be16(f + 18);
+    s->descent = (int16_t)be16(f + 20);
+    s->leading = (int16_t)be16(f + 22);
+    s->widMax = (int16_t)be16(f + 6);
+    s->height = fh;
+    const uint8_t *img = f + 26;
+    int rowBytes = rowWords * 2;
+    const uint8_t *loc = img + rowBytes * fh;
+    const uint8_t *ow = f + 16 + owtloc * 2;
+    int nglyph = last - first + 2; /* +1 missing glyph */
+    for (int c = 0; c < 256; c++) {
+        int gi = (c >= first && c <= last) ? c - first : nglyph - 1;
+        uint16_t owv = be16(ow + gi * 2);
+        if (owv == 0xFFFF) {
+            gi = nglyph - 1;
+            owv = be16(ow + gi * 2);
+            if (c < 32) { s->width[c] = 0; continue; }
+        }
+        int x0 = be16(loc + gi * 2), x1 = be16(loc + gi * 2 + 2);
+        int w = x1 - x0;
+        s->width[c] = (int16_t)(owv & 0xFF);
+        s->xoff[c] = (int16_t)(kernMax + (owv >> 8));
+        s->gw[c] = (int16_t)(w < 0 ? 0 : w);
+        if (w > 0) {
+            s->bits[c] = (uint8_t *)calloc((size_t)w * fh, 1);
+            for (int y = 0; y < fh; y++)
+                for (int x = 0; x < w; x++) {
+                    int bx = x0 + x;
+                    s->bits[c][y * w + x] = (img[y * rowBytes + (bx >> 3)] >> (7 - (bx & 7))) & 1;
+                }
+        }
+    }
+    return s;
+}
+
+/* family -> resource NFNT/FONT id via FOND association table */
+static const uint8_t *app_font(int family, int size, int *out_size) {
+    uint32_t len;
+    for (int id = 0; id < 1024; id++) {
+        const uint8_t *fond = rsrc_raw(FOURCC('F', 'O', 'N', 'D'), (int16_t)id, &len);
+        if (!fond) continue;
+        if ((int16_t)be16(fond + 2) != family) continue;
+        int n = (int16_t)be16(fond + 52) + 1;
+        int best = -1, bestd = 1 << 30, bestsize = 0;
+        for (int i = 0; i < n; i++) {
+            const uint8_t *a = fond + 54 + i * 6;
+            int fs = (int16_t)be16(a), st = (int16_t)be16(a + 2), fid = (int16_t)be16(a + 4);
+            if (st != 0) continue;
+            int d = abs(fs - size);
+            if (d < bestd) { bestd = d; best = fid; bestsize = fs; }
+        }
+        if (best < 0) return NULL;
+        const uint8_t *f = rsrc_raw(FOURCC('N', 'F', 'N', 'T'), (int16_t)best, &len);
+        if (!f) f = rsrc_raw(FOURCC('F', 'O', 'N', 'T'), (int16_t)best, &len);
+        if (f) *out_size = bestsize;
+        return f;
+    }
+    return NULL;
+}
+
+/* ---- Windows-rasterised fonts ------------------------------------------------------------ */
+static Strike *strike_from_gdi(int family, int size, int face) {
+    const char *name = "Tahoma";
+    int weight = FW_NORMAL;
+    switch (family) {
+    case 0: name = "Tahoma"; weight = FW_BOLD; break;
+    case 2: case 20: name = "Times New Roman"; break;
+    case 4: case 22: name = "Courier New"; break;
+    case 21: name = "Arial"; break;
+    default: name = "Tahoma"; break;
+    }
+    if (face & 1) weight = FW_BOLD;
+    HDC dc = CreateCompatibleDC(NULL);
+    HFONT f = CreateFontA(-size, 0, 0, 0, weight, (face & 2) ? TRUE : FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                          OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, NONANTIALIASED_QUALITY, DEFAULT_PITCH, name);
+    HGDIOBJ oldf = SelectObject(dc, f);
+    TEXTMETRICA tm;
+    GetTextMetricsA(dc, &tm);
+    Strike *s = (Strike *)calloc(1, sizeof(Strike));
+    s->ascent = tm.tmAscent;
+    s->descent = tm.tmDescent;
+    s->leading = tm.tmExternalLeading;
+    s->widMax = tm.tmMaxCharWidth;
+    s->height = tm.tmHeight;
+    int cw = tm.tmMaxCharWidth * 2 + 16, ch = tm.tmHeight;
+    BITMAPINFO bi = {0};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = cw;
+    bi.bmiHeader.biHeight = -ch;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    void *bits = NULL;
+    HBITMAP bm = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+    HGDIOBJ oldb = SelectObject(dc, bm);
+    SetTextColor(dc, RGB(0, 0, 0));
+    SetBkMode(dc, TRANSPARENT);
+    for (int c = 32; c < 256; c++) {
+        if (c == 127) continue;
+        wchar_t wc = c < 128 ? (wchar_t)c : (wchar_t)mac_roman_hi[c - 128];
+        SIZE sz;
+        GetTextExtentPoint32W(dc, &wc, 1, &sz);
+        s->width[c] = (int16_t)sz.cx;
+        memset(bits, 0xFF, (size_t)cw * ch * 4);
+        TextOutW(dc, 8, 0, &wc, 1);
+        GdiFlush();
+        uint32_t *px = (uint32_t *)bits;
+        int minx = cw, maxx = -1;
+        for (int y = 0; y < ch; y++)
+            for (int x = 0; x < cw; x++)
+                if ((px[y * cw + x] & 0xFFFFFF) != 0xFFFFFF) {
+                    if (x < minx) minx = x;
+                    if (x > maxx) maxx = x;
+                }
+        if (maxx < 0) continue;
+        int w = maxx - minx + 1;
+        s->gw[c] = (int16_t)w;
+        s->xoff[c] = (int16_t)(minx - 8);
+        s->bits[c] = (uint8_t *)calloc((size_t)w * ch, 1);
+        for (int y = 0; y < ch; y++)
+            for (int x = 0; x < w; x++) s->bits[c][y * w + x] = (px[y * cw + minx + x] & 0xFFFFFF) != 0xFFFFFF;
+    }
+    SelectObject(dc, oldb);
+    SelectObject(dc, oldf);
+    DeleteObject(bm);
+    DeleteObject(f);
+    DeleteDC(dc);
+    return s;
+}
+
+const Strike *font_strike(int family, int size, int face) {
+    if (family == 1) family = 3;
+    if (size <= 0) size = 12;
+    if (family == 0) size = 12;
+    face &= 3;
+    for (int i = 0; i < ncache; i++)
+        if (cache[i].family == family && cache[i].size == size && cache[i].face == face) return cache[i].s;
+    Strike *s = NULL;
+    int fsize;
+    const uint8_t *f = app_font(family, size, &fsize);
+    if (f) s = strike_from_nfnt(f);
+    else s = strike_from_gdi(family, size, face);
+    if (ncache < 64) {
+        cache[ncache].family = family;
+        cache[ncache].size = size;
+        cache[ncache].face = face;
+        cache[ncache].s = s;
+        ncache++;
+    }
+    return s;
+}
+
+static int synth_bold(int family, int face) {
+    return (face & 1) && app_font(family == 1 ? 3 : family, 12, &(int){0}) != NULL;
+}
+
+int text_width(int family, int size, int face, const uint8_t *s, int n) {
+    const Strike *st = font_strike(family, size, face);
+    int bold = synth_bold(family, face);
+    int w = 0;
+    for (int i = 0; i < n; i++) w += st->width[s[i]] + bold;
+    return w;
+}
+
+void font_info(int family, int size, int face, int *ascent, int *descent, int *widMax, int *leading) {
+    const Strike *st = font_strike(family, size, face);
+    if (ascent) *ascent = st->ascent;
+    if (descent) *descent = st->descent;
+    if (widMax) *widMax = st->widMax;
+    if (leading) *leading = st->leading;
+}
+
+int ctx_draw_text(DrawCtx *c, int h, int v, const uint8_t *s, int n, int family, int size, int face, int mode) {
+    const Strike *st = font_strike(family, size, face);
+    int bold = synth_bold(family, face);
+    int copy = (mode & 3) == 0; /* srcCopy / notSrcCopy paint the whole character cell */
+    int x = h;
+    for (int i = 0; i < n; i++) {
+        int ch = s[i];
+        const uint8_t *b = st->bits[ch];
+        int w = b ? st->gw[ch] : 0, xoff = st->xoff[ch], adv = st->width[ch] + bold;
+        if (copy) {
+            int left = xoff < 0 ? xoff : 0, right = xoff + w + bold > adv ? xoff + w + bold : adv;
+            for (int y = 0; y < st->height; y++) {
+                int yy = v - st->ascent + y;
+                for (int cx = left; cx < right; cx++) {
+                    int px = x + cx, on = 0;
+                    for (int pass = 0; pass <= bold && !on; pass++) {
+                        int gx = cx - xoff - pass;
+                        on = b && gx >= 0 && gx < w && b[y * w + gx];
+                    }
+                    if (hr_contains(&c->clip, px, yy)) ctx_put_bit(c, px, yy, on, mode);
+                }
+            }
+        } else if (b) {
+            for (int pass = 0; pass <= bold; pass++)
+                for (int y = 0; y < st->height; y++) {
+                    int yy = v - st->ascent + y;
+                    for (int xx = 0; xx < w; xx++) {
+                        if (!b[y * w + xx]) continue;
+                        int px = x + xoff + xx + pass;
+                        if (hr_contains(&c->clip, px, yy)) ctx_put_bit(c, px, yy, 1, mode);
+                    }
+                }
+        }
+        x += adv;
+    }
+    if (face & 4) { /* underline */
+        for (int px = h; px < x; px++)
+            if (hr_contains(&c->clip, px, v + 1)) ctx_put_bit(c, px, v + 1, 1, mode);
+    }
+    return x - h;
+}
+
+int font_family_from_name(const char *name) {
+    static const struct { const char *n; int id; } fams[] = {
+        {"Chicago", 0}, {"New York", 2}, {"Geneva", 3}, {"Monaco", 4}, {"Venice", 5}, {"London", 6},
+        {"Athens", 7}, {"San Francisco", 8}, {"Toronto", 9}, {"Cairo", 11}, {"Los Angeles", 12},
+        {"Times", 20}, {"Helvetica", 21}, {"Courier", 22}, {"Symbol", 23}};
+    for (size_t i = 0; i < sizeof fams / sizeof fams[0]; i++)
+        if (!_stricmp(fams[i].n, name)) return fams[i].id;
+    return -1;
+}
+
+/* ---- port text --------------------------------------------------------------------------- */
+static int port_extra(uint32_t port, int ch) {
+    int e = 0;
+    if (ch == ' ') e += (int32_t)RD32(port + PORT_SPEXTRA) >> 16;
+    if (port_is_color(port)) e += (int16_t)RD16(port + CPORT_CHEXTRA);
+    return e;
+}
+
+int port_text_width(uint32_t port, const uint8_t *s, int n) {
+    int fam = (int16_t)RD16(port + PORT_TXFONT), size = (int16_t)RD16(port + PORT_TXSIZE), face = RD8(port + PORT_TXFACE);
+    int w = text_width(fam, size, face, s, n);
+    for (int i = 0; i < n; i++) w += port_extra(port, s[i]);
+    return w;
+}
+
+void port_draw_text(uint32_t port, const uint8_t *s, int n) {
+    int fam = (int16_t)RD16(port + PORT_TXFONT), size = (int16_t)RD16(port + PORT_TXSIZE), face = RD8(port + PORT_TXFACE);
+    int mode = RD16(port + PORT_TXMODE);
+    int v = (int16_t)RD16(port + PORT_PNLOC), h = (int16_t)RD16(port + PORT_PNLOC + 2);
+    int adv = 0;
+    if (rt_trace_traps) {
+        char t[256];
+        int k = n < 255 ? n : 255;
+        memcpy(t, s, k);
+        t[k] = 0;
+        DrawCtx dc;
+        ctx_from_port(&dc, port);
+        Rect cb = hr_bbox(&dc.clip);
+        rt_log("  text \"%s\" at (%d,%d) port %06X font %d size %d face %d mode %d fg %06X clip (%d,%d,%d,%d) "
+               "surface %06X depth %d bounds (%d,%d)",
+               t, h, v, port, fam, size, face, mode, dc.fg, cb.left, cb.top, cb.right, cb.bottom, dc.s.base,
+               dc.s.depth, dc.s.bounds.left, dc.s.bounds.top);
+        ctx_free(&dc);
+    }
+    if ((int16_t)RD16(port + PORT_PNVIS) >= 0) {
+        DrawCtx c;
+        ctx_from_port(&c, port);
+        for (int i = 0; i < n; i++) {
+            adv += ctx_draw_text(&c, h + adv, v, s + i, 1, fam, size, face, mode);
+            adv += port_extra(port, s[i]);
+        }
+        ctx_free(&c);
+    } else {
+        adv = port_text_width(port, s, n);
+    }
+    WR16(port + PORT_PNLOC + 2, (uint16_t)(h + adv));
+}
+
+/* ---- traps ------------------------------------------------------------------------------------ */
+static uint32_t cur(void) {
+    uint32_t p = qd_port();
+    if (!p) rt_fatal("text call with no port");
+    return p;
+}
+
+static void draw_mem_text(uint32_t addr, int n) {
+    uint8_t buf[512];
+    if (n > 512) n = 512;
+    if (n <= 0) return;
+    for (int i = 0; i < n; i++) buf[i] = (uint8_t)RD8(addr + i);
+    port_draw_text(cur(), buf, n);
+}
+
+static int mem_text_width(uint32_t addr, int n) {
+    uint8_t buf[512];
+    if (n > 512) n = 512;
+    if (n <= 0) return 0;
+    for (int i = 0; i < n; i++) buf[i] = (uint8_t)RD8(addr + i);
+    return port_text_width(cur(), buf, n);
+}
+
+void t_DrawChar(uint32_t op) { (void)op; uint8_t ch = (uint8_t)pop_char(); port_draw_text(cur(), &ch, 1); }
+void t_DrawString(uint32_t op) { (void)op; uint32_t s = pop_l(); draw_mem_text(s + 1, RD8(s)); }
+void t_DrawText(uint32_t op) {
+    (void)op;
+    int16_t count = pop_w(), first = pop_w();
+    uint32_t buf = pop_l();
+    if (rt_trace_traps) {
+        char t[40];
+        for (int i = 0; i < 32; i++) {
+            uint8_t ch = (uint8_t)RD8(buf + i);
+            t[i] = ch >= 32 && ch < 127 ? (char)ch : '.';
+        }
+        t[32] = 0;
+        rt_log("  DrawText buf %06X first %d count %d [%s] caller %06X", buf, first, count, t, RD32(A(6) + 4));
+    }
+    draw_mem_text(buf + first, count);
+}
+void t_StdText(uint32_t op) {
+    (void)op;
+    pop_l();
+    pop_l();
+    uint32_t buf = pop_l();
+    int16_t count = pop_w();
+    draw_mem_text(buf, count);
+}
+void t_TextWidth(uint32_t op) {
+    (void)op;
+    int16_t count = pop_w(), first = pop_w();
+    uint32_t buf = pop_l();
+    ret_w((uint16_t)mem_text_width(buf + first, count));
+}
+void t_StringWidth(uint32_t op) { (void)op; uint32_t s = pop_l(); ret_w((uint16_t)mem_text_width(s + 1, RD8(s))); }
+void t_CharWidth(uint32_t op) {
+    (void)op;
+    uint8_t ch = (uint8_t)pop_char();
+    ret_w((uint16_t)port_text_width(cur(), &ch, 1));
+}
+void t_TextFont(uint32_t op) { (void)op; WR16(cur() + PORT_TXFONT, (uint16_t)pop_w()); }
+void t_TextFace(uint32_t op) { (void)op; WR8(cur() + PORT_TXFACE, POP16() & 0xFF); }
+void t_TextMode(uint32_t op) { (void)op; WR16(cur() + PORT_TXMODE, (uint16_t)pop_w()); }
+void t_TextSize(uint32_t op) { (void)op; WR16(cur() + PORT_TXSIZE, (uint16_t)pop_w()); }
+void t_SpaceExtra(uint32_t op) { (void)op; WR32(cur() + PORT_SPEXTRA, pop_l()); }
+void t_GetFontInfo(uint32_t op) {
+    (void)op;
+    uint32_t info = pop_l(), p = cur();
+    int a, d, w, l;
+    font_info((int16_t)RD16(p + PORT_TXFONT), (int16_t)RD16(p + PORT_TXSIZE), RD8(p + PORT_TXFACE), &a, &d, &w, &l);
+    WR16(info, (uint16_t)a);
+    WR16(info + 2, (uint16_t)d);
+    WR16(info + 4, (uint16_t)w);
+    WR16(info + 6, (uint16_t)l);
+}
+void t_InitFonts(uint32_t op) { (void)op; }
+void t_GetFNum(uint32_t op) {
+    (void)op;
+    uint32_t num = pop_l(), name = pop_l();
+    char n[256];
+    pstr_to_c(name, n, sizeof n);
+    int id = font_family_from_name(n);
+    WR16(num, (uint16_t)(id < 0 ? 0 : id));
+}
+void t_GetFontName(uint32_t op) {
+    (void)op;
+    uint32_t name = pop_l();
+    int16_t id = pop_w();
+    const char *n = id == 0 ? "Chicago" : id == 3 || id == 1 ? "Geneva" : id == 4 ? "Monaco" : id == 2 ? "New York" : "";
+    c_to_pstr(n, name);
+}
+void t_RealFont(uint32_t op) { (void)op; pop_w(); pop_w(); ret_bool(1); }
+void t_SetFScaleDisable(uint32_t op) { (void)op; fscale_disable = pop_bool(); }
+void t_SetFontLock(uint32_t op) { (void)op; pop_bool(); }
+void t_CharExtra(uint32_t op) {
+    (void)op;
+    int32_t e = (int32_t)pop_l();
+    uint32_t p = cur();
+    if (port_is_color(p)) WR16(p + CPORT_CHEXTRA, (uint16_t)(e >> 16));
+}
+
+void text_register(void) {
+    TB(0xA883, t_DrawChar);
+    TB(0xA884, t_DrawString);
+    TB(0xA885, t_DrawText);
+    TB(0xA882, t_StdText);
+    TB(0xA886, t_TextWidth);
+    TB(0xA88C, t_StringWidth);
+    TB(0xA88D, t_CharWidth);
+    TB(0xA887, t_TextFont);
+    TB(0xA888, t_TextFace);
+    TB(0xA889, t_TextMode);
+    TB(0xA88A, t_TextSize);
+    TB(0xA88E, t_SpaceExtra);
+    TB(0xA88B, t_GetFontInfo);
+    TB(0xA8FE, t_InitFonts);
+    TB(0xA900, t_GetFNum);
+    TB(0xA8FF, t_GetFontName);
+    TB(0xA902, t_RealFont);
+    TB(0xA834, t_SetFScaleDisable);
+    TB(0xA903, t_SetFontLock);
+    TB(0xAA23, t_CharExtra);
+}

@@ -1,0 +1,123 @@
+"""Which Toolbox calls does a program use, and which of them does the runtime not implement yet?
+
+This is the first thing to run on a new game: it needs no compiler, only the game's files.
+
+- 68k programs call the Toolbox through A-line traps (opcodes 0xA000-0xAFFF); some traps are
+  dispatchers that take a routine selector, which is reported when it can be read off the code.
+- PowerPC programs import named functions from shared libraries (InterfaceLib, MathLib).
+"""
+import os
+import re
+
+from . import build as build_mod
+from . import extract
+from .layout import Layout
+from .traps import trap_name
+
+RUNTIME = build_mod.RUNTIME
+
+# traps whose routine selector is pushed as the last word argument
+STACK_SELECTOR = {0xA9E7, 0xA9EA, 0xA9EB, 0xA9EE, 0xA9ED, 0xA82E}
+# traps whose selector is in D0
+D0_SELECTOR = {0xAB1D, 0xAA52, 0xA060, 0xA8B5, 0xA0DD}
+
+
+def _selector(f, addrs, i, trap):
+    for back in range(1, 6):
+        if i - back < 0:
+            break
+        p = f.insns[addrs[i - back]]
+        if trap in STACK_SELECTOR and p.op == "move" and p.sz == 2 and p.src.mode == "imm" \
+                and p.dst.mode == "pd" and p.dst.reg == 7:
+            return p.src.imm
+        if trap in D0_SELECTOR and p.op in ("moveq", "move") and p.dst.mode == "dn" and p.dst.reg == 0 \
+                and p.src.mode == "imm":
+            return p.src.imm & 0xFFFFFFFF
+    return None
+
+
+def trap_uses(funcs):
+    """{trap: set(selectors)} for 68k functions; None in a set marks an unresolved selector."""
+    uses = {}
+    for f in funcs.values():
+        addrs = sorted(f.insns)
+        for i, a in enumerate(addrs):
+            ins = f.insns[a]
+            if ins.op != "aline":
+                continue
+            sels = uses.setdefault(ins.extra, set())
+            if ins.extra in STACK_SELECTOR or ins.extra in D0_SELECTOR:
+                sels.add(_selector(f, addrs, i, ins.extra))
+    return uses
+
+
+def _sources(game):
+    paths = [os.path.join(RUNTIME, f) for f in sorted(os.listdir(RUNTIME)) if f.endswith((".c", ".inc"))]
+    return paths + [game.path(h) for h in game.hooks if os.path.exists(game.path(h))]
+
+
+def implemented_traps(game):
+    """Traps registered by the runtime or the game's hooks, read from the C sources.
+
+    The dispatcher is keyed like the Mac's: Toolbox traps by their low 10 bits, OS traps by
+    their low 8 bits (the bits above are flags), so traps are normalised the same way."""
+    found = set()
+    for path in _sources(game):
+        with open(path, encoding="utf-8") as f:
+            for m in re.finditer(r"\b(?:TB|trap_register)\(\s*0x([0-9A-Fa-f]{4})\s*,", f.read()):
+                found.add(normalise(int(m.group(1), 16)))
+    return found
+
+
+def normalise(op):
+    return (0xA800 | (op & 0x3FF)) if op & 0x0800 else (0xA000 | (op & 0xFF))
+
+
+def implemented_imports(game):
+    """PowerPC imports bound by the runtime or the game's hooks."""
+    found = set()
+    for path in _sources(game):
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        found.update(re.findall(r"^IMPORT_(?:BRIDGE|BRIDGE_AS|NATIVE)\(\s*(\w+)", text, re.M))
+        found.update(re.findall(r"\bppc_import_(?:register|bridge)\(\s*\"(\w+)\"", text))
+    return found
+
+
+def analyse(game, source=None):
+    """Returns (cpu, used, missing): for 68k, used is {trap: selectors} and missing a sorted list
+    of traps; for PowerPC, used is {import name: library} and missing a sorted list of names."""
+    rsrc_path, data_path = extract.ensure_inputs(game, source)
+    cpu = build_mod.detect_cpu(game, data_path)
+    layout = Layout()
+    if cpu == "ppc":
+        from .ppc.gen import load
+        with open(data_path, "rb") as f:
+            an = load(f.read(), layout, game.ppc)
+        used = dict(zip(an.import_names, an.import_libraries, strict=True))
+        have = implemented_imports(game)
+        return cpu, used, sorted(n for n in used if n not in have)
+    from .m68k.gen import load
+    with open(rsrc_path, "rb") as f:
+        _, _, funcs = load(f.read(), layout, game.m68k)
+    used = trap_uses(funcs)
+    have = implemented_traps(game)
+    return cpu, used, sorted(t for t in used if normalise(t) not in have)
+
+
+def report(game, source=None, show_all=False):
+    cpu, used, missing = analyse(game, source)
+    if cpu == "ppc":
+        print(f"{game.name}: PowerPC, {len(used)} imported functions, {len(missing)} not implemented")
+        for name in sorted(used, key=str.lower):
+            if show_all or name in missing:
+                print(f"  {'MISSING' if name in missing else 'ok     '} {name:28s} {used[name]}")
+    else:
+        print(f"{game.name}: 68k, {len(used)} traps used, {len(missing)} not implemented")
+        for trap in sorted(used):
+            if show_all or trap in missing:
+                sels = " ".join("?" if x is None else hex(x) for x in sorted(used[trap], key=lambda v: -1 if v is None else v))
+                print(f"  {'MISSING' if trap in missing else 'ok     '} {trap:04X} {trap_name(trap):24s} {sels}")
+    if missing:
+        print("\nImplement the missing calls in runtime/ (or in the game's hooks) before the game can run that code.")
+    return 1 if missing else 0

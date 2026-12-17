@@ -1,0 +1,496 @@
+#if RT_CPU_PPC
+/* PPC-ABI wrappers for InterfaceLib / MathLib imports that need custom
+ * handling (register-based arguments, high-level File Manager, Time Manager,
+ * text utilities, QuickDraw region capture, memory manager, etc.). */
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <math.h>
+#include <time.h>
+#include <string.h>
+#include "runtime.h"
+#include "qd.h"
+
+/* Legacy stack-based implementations invoked through ppc_bridge. */
+extern void t_FrameRoundRect(uint32_t);
+extern void t_NewCWindow(uint32_t);
+extern void t_GetNewCWindow(uint32_t);
+extern void t_GetNewWindow(uint32_t);
+extern void t_TENew(uint32_t);
+extern void t_FrameOval(uint32_t);
+extern void t_InvertRgn(uint32_t);
+extern void t_SetDItem(uint32_t);
+extern void t_GetDItem(uint32_t);
+extern void t_SetIText(uint32_t);
+extern void t_GetIText(uint32_t);
+extern void t_SelIText(uint32_t);
+extern void t_SetCtlValue(uint32_t);
+extern void t_GetCtlValue(uint32_t);
+extern void t_SetCtlMax(uint32_t);
+extern void t_SetCTitle(uint32_t);
+extern void t_SndDoCommand(uint32_t);
+extern void t_GetResource(uint32_t);
+extern void t_ClosePort(uint32_t);
+extern void t_GetDblTime(uint32_t);
+extern void t_GetToolTrapAddress(uint32_t);
+extern void t_Delay(uint32_t);
+extern void t_FlushEvents(uint32_t);
+
+
+/* ---- math library (double in f1/f2, result in f1) -------------------------------- */
+void ppc_custom_atan(void) { ppc_fs(1, atan(ppc_fd(1))); }
+void ppc_custom_cos(void) { ppc_fs(1, cos(ppc_fd(1))); }
+void ppc_custom_sqrt(void) { ppc_fs(1, sqrt(ppc_fd(1))); }
+void ppc_custom_sin(void) { ppc_fs(1, sin(ppc_fd(1))); }
+void ppc_custom_atan2(void) { ppc_fs(1, atan2(ppc_fd(1), ppc_fd(2))); }
+
+void ppc_custom_SndSoundManagerVersion(void) { ppc.r[3] = 0x00030001u; }
+
+/* ---- memory manager -------------------------------------------------------------- */
+void ppc_custom_NewPtr(void) {
+    ppc.r[3] = mm_new_ptr(ppc.r[3]);
+}
+void ppc_custom_NewPtrClear(void) {
+    uint32_t n = ppc.r[3], p = mm_new_ptr(n);
+    if (p) memset(mem + p, 0, n);
+    ppc.r[3] = p;
+}
+void ppc_custom_DisposePtr(void) {
+    mm_dispose_ptr(ppc.r[3]);
+}
+void ppc_custom_NewHandle(void) {
+    ppc.r[3] = mm_new_handle(ppc.r[3]);
+}
+void ppc_custom_DisposeHandle(void) {
+    mm_dispose_handle(ppc.r[3]);
+}
+void ppc_custom_HLock(void) {
+    uint32_t h = ppc.r[3];
+    mm_set_state(h, (uint8_t)(mm_get_state(h) | 0x80));
+    mm_set_err(0);
+}
+void ppc_custom_HUnlock(void) {
+    uint32_t h = ppc.r[3];
+    mm_set_state(h, (uint8_t)(mm_get_state(h) & ~0x80));
+    mm_set_err(0);
+}
+void ppc_custom_HGetState(void) {
+    ppc.r[3] = mm_get_state(ppc.r[3]) & 0xFF;
+    mm_set_err(0);
+}
+void ppc_custom_HSetState(void) {
+    uint32_t h = ppc.r[3], st = ppc.r[4];
+    uint8_t old = mm_get_state(h);
+    mm_set_state(h, (uint8_t)st);
+    mm_set_err(0);
+    ppc.r[3] = old;
+}
+void ppc_custom_MaxApplZone(void) {}
+void ppc_custom_MoreMasters(void) {}
+void ppc_custom_MemError(void) {
+    ppc.r[3] = (uint32_t)(int32_t)(int16_t)RD16(LM_MemErr);
+}
+void ppc_custom_HandToHand(void) {
+    uint32_t hp = ppc.r[3];
+    uint32_t h = hp ? RD32(hp) : 0;
+    if (!h) { ppc.r[3] = (uint32_t)(int32_t)paramErr; return; }
+    uint32_t n = mm_handle_size(h);
+    uint32_t nh = mm_new_handle(n);
+    if (!nh) { ppc.r[3] = (uint32_t)(int32_t)memFullErr; return; }
+    if (n) memcpy(mem + RD32(nh), mem + RD32(h), n);
+    WR32(hp, nh);
+    ppc.r[3] = 0;
+}
+void ppc_custom_BlockMove(void) {
+    uint32_t src = ppc.r[3], dst = ppc.r[4], n = ppc.r[5];
+    if ((int32_t)n > 0) memmove(mem + (dst & ADDR_MASK), mem + (src & ADDR_MASK), n);
+}
+
+/* ---- QuickDraw / regions / text face --------------------------------------------- */
+void ppc_custom_OpenRgn(void) { qd_rgn_open(); }
+void ppc_custom_CloseRgn(void) { qd_rgn_close(ppc.r[3]); }
+void ppc_custom_FrameRoundRect(void) { ppc_bridge(t_FrameRoundRect, "LWW", 'V'); }
+void ppc_custom_InvertRgn(void) { ppc_bridge(t_InvertRgn, "L", 'V'); }
+void ppc_custom_TextFace(void) {
+    uint32_t p = qd_port();
+    if (p) WR8(p + PORT_TXFACE, (uint8_t)(ppc.r[3] & 0xFF));
+}
+void ppc_custom_SetPortBits(void) {
+    uint32_t port = qd_port(), bm = ppc.r[3];
+    if (!port || !bm) return;
+    if (port_is_color(port)) {
+        uint32_t pm = deref(RD32(port + CPORT_PIXMAP));
+        if (pm) memcpy(mem + pm, mem + bm, 14);
+    } else {
+        memcpy(mem + port + 2, mem + bm, 14);
+    }
+}
+void ppc_custom_GetGrayRgn(void) { ppc.r[3] = RD32(LM_GrayRgn); }
+void ppc_custom_LMGetGrayRgn(void) { ppc.r[3] = RD32(LM_GrayRgn); }
+void ppc_custom_LMSetGrayRgn(void) { WR32(LM_GrayRgn, ppc.r[3]); }
+void ppc_custom_LMGetMBarHeight(void) {
+    ppc.r[3] = (uint32_t)(int32_t)(int16_t)RD16(LM_MBarHeight);
+}
+void ppc_custom_LMSetMBarHeight(void) { WR16(LM_MBarHeight, (uint16_t)ppc.r[3]); }
+void ppc_custom_GetCCursor(void) { ppc.r[3] = 0; }
+void ppc_custom_SetCCursor(void) {}
+void ppc_custom_DisposeCCursor(void) {}
+void ppc_custom_HasDepth(void) {
+    /* HasDepth(GDHandle, short depth, short whichFlags, short wantFlags) -> Boolean */
+    int depth = (int16_t)ppc.r[4];
+    ppc.r[3] = (depth == 1 || depth == 2 || depth == 4 || depth == 8 ||
+                depth == 16 || depth == 32) ? 1u : 0u;
+}
+void ppc_custom_SetDepth(void) { ppc.r[3] = 0; }
+void ppc_custom_TestDeviceAttribute(void) { ppc.r[3] = 1; }
+void ppc_custom_GetNewPalette(void) {
+    int16_t id = (int16_t)ppc.r[3];
+    uint32_t len;
+    const uint8_t *d = rsrc_raw(FOURCC('p', 'l', 't', 't'), id, &len);
+    ppc.r[3] = d ? rsrc_get(FOURCC('p', 'l', 't', 't'), id) : 0;
+}
+void ppc_custom_GetPalette(void) {}
+void ppc_custom_SetPalette(void) {}
+void ppc_custom_ActivatePalette(void) {}
+void ppc_custom_CloseCPort(void) { ppc_bridge(t_ClosePort, "L", 'V'); }
+void ppc_custom_ObscureCursor(void) {}
+void ppc_custom_GetDblTime(void) { ppc.r[3] = 60; }
+
+/* ---- windows, controls, dialogs, menus ------------------------------------------- */
+void ppc_custom_GetNewCWindow(void) { ppc_bridge(t_GetNewCWindow, "WLL", 'L'); }
+void ppc_custom_GetNewWindow(void) { ppc_bridge(t_GetNewWindow, "WLL", 'L'); }
+void ppc_custom_NewCWindow(void) { ppc_bridge(t_NewCWindow, "LLLBWLBL", 'L'); }
+void ppc_custom_SetDialogItem(void) { ppc_bridge(t_SetDItem, "LWWLL", 'V'); }
+void ppc_custom_GetDialogItem(void) { ppc_bridge(t_GetDItem, "LWLLL", 'V'); }
+void ppc_custom_GetDialogItemText(void) { ppc_bridge(t_GetIText, "LL", 'V'); }
+void ppc_custom_SetDialogItemText(void) { ppc_bridge(t_SetIText, "LL", 'V'); }
+void ppc_custom_SelectDialogItemText(void) { ppc_bridge(t_SelIText, "LWWW", 'V'); }
+void ppc_custom_SetControlValue(void) { ppc_bridge(t_SetCtlValue, "LW", 'V'); }
+void ppc_custom_GetControlValue(void) { ppc_bridge(t_GetCtlValue, "L", 'W'); }
+void ppc_custom_SetControlMaximum(void) { ppc_bridge(t_SetCtlMax, "LW", 'V'); }
+void ppc_custom_SetControlTitle(void) { ppc_bridge(t_SetCTitle, "LL", 'V'); }
+void ppc_custom_FindDialogItem(void) {
+    Point p = pt_from_l(ppc.r[4]);
+    ppc.r[3] = (uint32_t)(int32_t)dialog_find_item(ppc.r[3], p);
+}
+void ppc_custom_StopAlert(void) {
+    if (rt_trace_traps) rt_log("StopAlert id=%d", (int)(int16_t)ppc.r[3]);
+    plat_beep();
+    ppc.r[3] = 1;
+}
+void ppc_custom_DrawMenuBar(void) { plat_menu_changed(); }
+
+/* ---- TextEdit ---------------------------------------------------------------- */
+void ppc_custom_TEStyleNew(void) { ppc_bridge(t_TENew, "LL", 'L'); }
+void ppc_custom_TESetAlignment(void) {
+    uint32_t h = ppc.r[4];
+    if (h && deref(h)) WR16(deref(h) + 58, (uint16_t)ppc.r[3]);
+}
+void ppc_custom_TEUseStyleScrap(void) {}
+void ppc_custom_TEStyleInsert(void) {}
+void ppc_custom_TEScroll(void) {}
+void ppc_custom_TETextBox(void) {
+    uint32_t text = ppc.r[3], boxp = ppc.r[5];
+    int len = (int32_t)ppc.r[4], just = (int16_t)ppc.r[6];
+    uint32_t port = qd_port();
+    if (!port || !text || !boxp) return;
+    Rect box = rd_rect(boxp);
+    DrawCtx c;
+    ctx_from_port(&c, port);
+    int font = (int16_t)RD16(port + PORT_TXFONT), size = (int16_t)RD16(port + PORT_TXSIZE);
+    int face = RD8(port + PORT_TXFACE);
+    int asc, desc, wid, lead;
+    font_info(font, size, face, &asc, &desc, &wid, &lead);
+    int lh = asc + desc + lead;
+    if (lh <= 0) lh = size + 2;
+    int y = box.top + asc;
+    int i = 0;
+    while (i < len && y - asc < box.bottom) {
+        int j = i;
+        while (j < len && RD8(text + j) != '\r') j++;
+        int n = j - i;
+        int x = box.left;
+        if (just == 1) {
+            int w = text_width(font, size, face, mem + text + i, n);
+            x = (box.left + box.right - w) / 2;
+        } else if (just == -1) {
+            int w = text_width(font, size, face, mem + text + i, n);
+            x = box.right - w;
+        }
+        if (n > 0) ctx_draw_text(&c, x, y, mem + text + i, n, font, size, face, RD16(port + PORT_TXMODE));
+        i = j + 1;
+        y += lh;
+    }
+    ctx_free(&c);
+}
+void ppc_custom_UprText(void) {
+    uint32_t p = ppc.r[3];
+    int n = (int32_t)ppc.r[4];
+    for (int i = 0; i < n; i++) {
+        uint8_t ch = RD8(p + i);
+        if (ch >= 'a' && ch <= 'z') WR8(p + i, (uint8_t)(ch - 32));
+    }
+}
+
+/* ---- strings, dates, resources --------------------------------------------------- */
+void ppc_custom_NumToString(void) {
+    char buf[32];
+    snprintf(buf, sizeof buf, "%d", (int32_t)ppc.r[3]);
+    c_to_pstr(buf, ppc.r[4]);
+}
+void ppc_custom_StringToNum(void) {
+    char buf[256];
+    pstr_to_c(ppc.r[3], buf, sizeof buf);
+    WR32(ppc.r[4], (uint32_t)(int32_t)strtol(buf, NULL, 10));
+}
+void ppc_custom_GetDateTime(void) {
+    if (ppc.r[3]) WR32(ppc.r[3], (uint32_t)(time(NULL) + 2082844800LL));
+}
+void ppc_custom_IUDatePString(void) {
+    int32_t dt = (int32_t)ppc.r[3];
+    int longFlag = (int16_t)ppc.r[4];
+    uint32_t out = ppc.r[5];
+    time_t t = (time_t)((int64_t)dt - 2082844800LL);
+    struct tm tmv;
+    localtime_s(&tmv, &t);
+    char buf[128];
+    if (longFlag)
+        strftime(buf, sizeof buf, "%A, %B %d, %Y", &tmv);
+    else
+        strftime(buf, sizeof buf, "%m/%d/%y", &tmv);
+    c_to_pstr(buf, out);
+}
+void ppc_custom_GetIndString(void) {
+    uint32_t out = ppc.r[3];
+    int16_t resID = (int16_t)ppc.r[4];
+    int index = (int16_t)ppc.r[5];
+    uint32_t len;
+    const uint8_t *d = rsrc_raw(FOURCC('S', 'T', 'R', '#'), resID, &len);
+    if (!d || len < 2) { WR8(out, 0); return; }
+    int count = (d[0] << 8) | d[1];
+    int pos = 2;
+    for (int i = 1; i <= count && pos < (int)len; i++) {
+        int n = d[pos];
+        if (i == index) {
+            if (pos + 1 + n > (int)len) n = (int)len - pos - 1;
+            if (n < 0) n = 0;
+            WR8(out, (uint8_t)n);
+            for (int k = 0; k < n; k++) WR8(out + 1 + k, d[pos + 1 + k]);
+            return;
+        }
+        pos += 1 + n;
+    }
+    WR8(out, 0);
+}
+void ppc_custom_GetString(void) {
+    int16_t id = (int16_t)ppc.r[3];
+    /* GetString(stringID) returns a Handle to the STR resource. */
+    ppc.r[3] = rsrc_get(FOURCC('S', 'T', 'R', ' '), id);
+}
+void ppc_custom_GetIndPattern(void) {
+    uint32_t out = ppc.r[3];
+    int16_t patID = (int16_t)ppc.r[4];
+    int index = (int16_t)ppc.r[5];
+    uint32_t len;
+    const uint8_t *d = rsrc_raw(FOURCC('P', 'A', 'T', '#'), patID, &len);
+    memset(mem + out, 0, 8);
+    if (!d || len < 2) return;
+    int off = 2 + (index - 1) * 8;
+    if (off + 8 <= (int)len) memcpy(mem + out, d + off, 8);
+}
+void ppc_custom_Get1Resource(void) { ppc_bridge(t_GetResource, "LW", 'L'); }
+void ppc_custom_GetResourceSizeOnDisk(void) {
+    uint32_t len = 0;
+    const uint8_t *d = rsrc_raw(ppc.r[3], (int16_t)ppc.r[4], &len);
+    if (d) { WR16(LM_ResErr, 0); ppc.r[3] = len; }
+    else { WR16(LM_ResErr, (uint16_t)resNotFound); ppc.r[3] = 0; }
+}
+void ppc_custom_GetIntlResource(void) { ppc.r[3] = 0; }
+void ppc_custom_GetToolTrapAddress(void) {
+    (void)t_GetToolTrapAddress;
+    ppc.r[3] = 0x00FD0000u;
+}
+
+/* ---- standard file / file manager ------------------------------------------------ */
+void ppc_custom_FSpOpenDF(void) {
+    ppc.r[3] = (uint32_t)(int32_t)ppc_FSpOpenDF(ppc.r[3], (int)(int16_t)ppc.r[4], ppc.r[5]);
+}
+void ppc_custom_FSpCreate(void) {
+    ppc.r[3] = (uint32_t)(int32_t)ppc_FSpCreate(ppc.r[3], ppc.r[4], ppc.r[5], (int)(int16_t)ppc.r[6]);
+}
+void ppc_custom_FSpDelete(void) {
+    ppc.r[3] = (uint32_t)(int32_t)ppc_FSpDelete(ppc.r[3]);
+}
+void ppc_custom_FSpGetFInfo(void) {
+    ppc.r[3] = (uint32_t)(int32_t)ppc_FSpGetFInfo(ppc.r[3], ppc.r[4]);
+}
+void ppc_custom_HOpen(void) {
+    ppc.r[3] = (uint32_t)(int32_t)ppc_HOpen((int16_t)ppc.r[3], (int32_t)ppc.r[4], ppc.r[5],
+                                           (int)(int16_t)ppc.r[6], ppc.r[7]);
+}
+void ppc_custom_HCreate(void) {
+    ppc.r[3] = (uint32_t)(int32_t)ppc_HCreate((int16_t)ppc.r[3], (int32_t)ppc.r[4], ppc.r[5],
+                                              ppc.r[6], ppc.r[7]);
+}
+void ppc_custom_HDelete(void) {
+    ppc.r[3] = (uint32_t)(int32_t)ppc_HDelete((int16_t)ppc.r[3], (int32_t)ppc.r[4], ppc.r[5]);
+}
+void ppc_custom_HGetFInfo(void) {
+    ppc.r[3] = (uint32_t)(int32_t)ppc_HGetFInfo((int16_t)ppc.r[3], (int32_t)ppc.r[4], ppc.r[5], ppc.r[6]);
+}
+void ppc_custom_HSetFInfo(void) {
+    ppc.r[3] = (uint32_t)(int32_t)ppc_HSetFInfo((int16_t)ppc.r[3], (int32_t)ppc.r[4], ppc.r[5], ppc.r[6]);
+}
+void ppc_custom_FSRead(void) {
+    ppc.r[3] = (uint32_t)(int32_t)ppc_FSRead((int16_t)ppc.r[3], ppc.r[4], ppc.r[5]);
+}
+void ppc_custom_FSWrite(void) {
+    ppc.r[3] = (uint32_t)(int32_t)ppc_FSWrite((int16_t)ppc.r[3], ppc.r[4], ppc.r[5]);
+}
+void ppc_custom_FSClose(void) {
+    ppc.r[3] = (uint32_t)(int32_t)ppc_FSClose((int16_t)ppc.r[3]);
+}
+void ppc_custom_GetEOF(void) {
+    ppc.r[3] = (uint32_t)(int32_t)ppc_GetEOF((int16_t)ppc.r[3], ppc.r[4]);
+}
+void ppc_custom_SetFPos(void) {
+    ppc.r[3] = (uint32_t)(int32_t)ppc_SetFPos((int16_t)ppc.r[3], (int16_t)ppc.r[4], (int32_t)ppc.r[5]);
+}
+void ppc_custom_FindFolder(void) {
+    ppc.r[3] = (uint32_t)(int32_t)ppc_FindFolder((int16_t)ppc.r[3], ppc.r[4],
+                                                (int)ppc.r[5], ppc.r[6], ppc.r[7]);
+}
+static int file_exists(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (f) { fclose(f); return 1; }
+    return 0;
+}
+
+int (*rt_headless_open_hook)(char *out, int max);
+
+void ppc_custom_CustomGetFile(void) {
+    /* CustomGetFile(fileFilter, numTypes, typeList, reply, dlgID, where, dlgHook,
+       filterProc, activeList, activateProc, yourDataPtr) */
+    uint32_t reply = ppc.r[6];
+    char out[MAX_PATH] = "";
+    int ok = 0;
+    if (plat_headless) {
+        ok = rt_headless_open_hook ? rt_headless_open_hook(out, sizeof out) : 0;
+    } else {
+        ok = plat_file_dialog(0, "Open", "", out, sizeof out);
+    }
+    ppc_fill_std_reply(reply, ok ? out : NULL, 0);
+    ppc.r[3] = 0;
+}
+
+void ppc_custom_CustomPutFile(void) {
+    /* CustomPutFile(prompt, defaultName, reply, dlgID, where, dlgHook, filterProc,
+       activeList, activateProc, yourDataPtr) */
+    uint32_t prompt = ppc.r[3], defname = ppc.r[4], reply = ppc.r[5];
+    char pr[256] = "", def[256] = "";
+    if (prompt) pstr_to_c(prompt, pr, sizeof pr);
+    if (defname) pstr_to_c(defname, def, sizeof def);
+    if (!def[0]) snprintf(def, sizeof def, "%s", rt_game.default_save);
+    char out[MAX_PATH] = "";
+    int ok = 0;
+    if (plat_headless) {
+        snprintf(out, sizeof out, "%s\\%s", plat_data_dir(), def);
+        ok = 1;
+    } else {
+        ok = plat_file_dialog(1, pr, def, out, sizeof out);
+    }
+    int replacing = ok && file_exists(out);
+    ppc_fill_std_reply(reply, ok ? out : NULL, replacing);
+    ppc.r[3] = 0;
+}
+
+/* ---- printing (unused in the port) ----------------------------------------------- */
+void ppc_custom_PrOpen(void) {}
+void ppc_custom_PrClose(void) {}
+void ppc_custom_PrCloseDoc(void) {}
+void ppc_custom_PrOpenDoc(void) {}
+void ppc_custom_PrPicFile(void) {}
+void ppc_custom_PrOpenPage(void) {}
+void ppc_custom_PrClosePage(void) {}
+void ppc_custom_PrValidate(void) { ppc.r[3] = 0; }
+void ppc_custom_PrJobDialog(void) { ppc.r[3] = 0; }
+void ppc_custom_PrError(void) { ppc.r[3] = 0; }
+void ppc_custom_PrintDefault(void) {}
+void ppc_custom_PrDefault(void) {}
+
+/* ---- AppleEvents (never delivered in the port) ----------------------------------- */
+void ppc_custom_AEInstallEventHandler(void) { ppc.r[3] = 0; }
+void ppc_custom_AEProcessAppleEvent(void) { ppc.r[3] = 0; }
+void ppc_custom_AEGetNthPtr(void) { ppc.r[3] = (uint32_t)(int32_t)fnfErr; }
+void ppc_custom_AEGetParamDesc(void) { ppc.r[3] = (uint32_t)(int32_t)fnfErr; }
+void ppc_custom_AECountItems(void) {
+    if (ppc.r[4]) WR32(ppc.r[4], 0);
+    ppc.r[3] = 0;
+}
+void ppc_custom_AEDisposeDesc(void) { ppc.r[3] = 0; }
+
+/* ---- sound ----------------------------------------------------------------------- */
+void ppc_custom_SndDoImmediate(void) {
+    ppc.r[5] = 1;
+    ppc_bridge(t_SndDoCommand, "LLB", 'W');
+}
+
+/* ---- Time Manager ---------------------------------------------------------------- */
+typedef struct TmTask { uint32_t task; uint32_t fire_tick; int active; } TmTask;
+static TmTask tm_tasks[16];
+static int tm_count;
+
+void ppc_custom_InsTime(void) {
+    uint32_t task = ppc.r[3];
+    for (int i = 0; i < tm_count; i++)
+        if (tm_tasks[i].task == task) { tm_tasks[i].active = 0; return; }
+    if (tm_count < 16) { tm_tasks[tm_count].task = task; tm_tasks[tm_count].active = 0; tm_count++; }
+}
+void ppc_custom_PrimeTime(void) {
+    uint32_t task = ppc.r[3];
+    int32_t count = (int32_t)ppc.r[4];
+    for (int i = 0; i < tm_count; i++)
+        if (tm_tasks[i].task == task) {
+            tm_tasks[i].active = 1;
+            tm_tasks[i].fire_tick = plat_ticks() + (count > 0 ? (uint32_t)count : 10);
+            return;
+        }
+    if (tm_count < 16) {
+        tm_tasks[tm_count].task = task;
+        tm_tasks[tm_count].active = 1;
+        tm_tasks[tm_count].fire_tick = plat_ticks() + (count > 0 ? (uint32_t)count : 10);
+        tm_count++;
+    }
+}
+void ppc_custom_RmvTime(void) {
+    uint32_t task = ppc.r[3];
+    for (int i = 0; i < tm_count; i++)
+        if (tm_tasks[i].task == task) tm_tasks[i].active = 0;
+}
+
+/* ---- misc ------------------------------------------------------------------------ */
+void ppc_custom_Delay(void) {
+    cpu.a[0] = ppc.r[3];
+    t_Delay(0);
+}
+void ppc_custom_FlushEvents(void) {
+    cpu.d[0] = ppc.r[3] & 0xFFFF;
+    t_FlushEvents(0);
+}
+void ppc_custom_SetCurrentA5(void) {}
+void ppc_custom_NewRoutineDescriptor(void) {
+    /* Every ProcPtr in this PPC image is already a transition vector. */
+    ppc.r[3] = ppc.r[3];
+}
+void ppc_custom_Gestalt(void) {
+    uint32_t sel = ppc.r[3], resp = ppc.r[4];
+    if (sel == FOURCC('s', 'y', 's', 'v')) {
+        if (resp) WR32(resp, 0x00000880u);
+        ppc.r[3] = 0;
+    } else if (sel == FOURCC('q', 'd', ' ', ' ')) {
+        if (resp) WR32(resp, 0);
+        ppc.r[3] = 0;
+    } else {
+        ppc.r[3] = (uint32_t)(int32_t)-5551; /* gestaltUnknownErr */
+    }
+}
+#endif

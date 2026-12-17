@@ -1,0 +1,27 @@
+# Program files must never be committed: the originals are the publishers' copyrighted work, and
+# the extracted or built files contain it. These patterns catch the usual kinds, as a safety net.
+*.sit
+*.sea
+*.hqx
+*.img
+*.dsk
+*.rsrc
+*.pef
+game.local.toml
+build/
+*.exe
+*.dll
+
+# Notes and settings that belong to one machine or one assistant session
+CLAUDE.local.md
+.claude/
+
+# Tools downloaded on demand (The Unarchiver's command-line tools)
+tools/unar/
+
+# Python and editor leftovers
+.venv/
+__pycache__/
+*.pyc
+.ruff_cache/
+*.stackdump

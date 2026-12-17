@@ -1,0 +1,138 @@
+# Architecture
+
+```
+your copy of the game (.sit, disk image, ...)
+        │  centris/extract.py, formats/        unpack, find the application
+        ▼
+<game>/build/app.rsrc, app.data, files/
+        │  centris/m68k/  or  centris/ppc/   decode → analyse → emit C
+        ▼
+<game>/build/gen/*.c, layout.h, game.c     one C function per original function
+        │  gcc, together with runtime/*.c and the game's hooks
+        ▼
+<game>/<game>.exe                          a native program; no emulator inside
+```
+
+## The two halves
+
+**The recompiler (`centris/`, Python)** runs at build time.
+
+| Module | Job |
+| --- | --- |
+| `config.py` | reads `game.toml` (+ `game.local.toml`) into a `Game` object |
+| `formats/archive.py` | opens StuffIt/Compact Pro archives (through `unar`), DiskCopy and HFS disk images, AppleDouble files; finds applications |
+| `formats/rsrc.py`, `formats/pef.py` | parse a resource fork; parse a PEF container (the PowerPC executable format) |
+| `extract.py` | puts the application's forks and data files into `build/` |
+| `layout.py` | the emulated address space, shared with the runtime through the generated `layout.h` |
+| `m68k/` | 68000/68020: `program` (segments, jump table, A5 world), `decode`, `analyze` (functions, jump tables), `emit` |
+| `ppc/` | PowerPC: `decode`, `analyze` (relocations, import glue, transition vectors, switches), `emit` |
+| `gen.py` | files common to both CPUs: embedded images, trap names, the `rt_game` settings |
+| `build.py` | drives extract → generate → compile → link |
+| `survey.py` | which Toolbox calls a game uses, and which the runtime lacks |
+| `scaffold.py` | `centris new` |
+| `testing.py` | test harness: build a game, run scripts, inspect screenshots |
+
+**The runtime (`runtime/`, C)** is compiled into every game.
+
+| Files | Job |
+| --- | --- |
+| `core.c` | start-up, command line, trap dispatch, logging |
+| `core_m68k.c` / `core_ppc.c` | the CPU-specific part: register state, indirect calls, calls back into the game, PowerPC import binding |
+| `cpu.h`, `ppc.h` | what the generated C is written in: register macros, big-endian memory access, flag helpers |
+| `mm.c`, `rsrc.c`, `file.c` | Memory, Resource and File Managers |
+| `qd.c`, `qd_region.c`, `qd_text.c` | QuickDraw: ports, pixel maps, regions, pictures, text |
+| `wm.c`, `menu.c`, `dialog.c`, `control.c`, `te.c`, `list.c`, `event.c` | windows, menus, dialogs, controls, text editing, lists, events |
+| `sound.c`, `sane.c`, `misc.c`, `extras.c` | Sound Manager, numerics, the long tail of small traps |
+| `ppc_imports.inc`, `ppc_custom.c` | PowerPC: the system library functions by name |
+| `plat_host_win32.inc`, `plat_win32.c`, `plat_sdl.c` | the host: native windows and menus, input, sound output, the script driver |
+
+The runtime is compiled per game rather than shipped as a prebuilt library, because two things
+are fixed at compile time: the CPU (`-DRT_CPU_PPC=0/1`) and the game's memory layout (`layout.h`).
+
+## How recompiled code works
+
+The original code is translated instruction by instruction into C that operates on an emulated
+CPU state and an emulated, big-endian memory image:
+
+```c
+void f_0285A2(void) {              /* the function that was at address 0x285A2 */
+    D(0) = RD16(A(5) - 0x1234);    /* move.w -$1234(a5),d0 */
+    ...
+    f_021F00();                    /* jsr: a direct C call */
+    if (...) goto L_0285CC;        /* branches inside a function are gotos */
+    TRAP(0xA9A0);                  /* an A-line trap: a call into the runtime */
+}
+```
+
+- **Direct calls** become C calls. **Indirect calls** (function pointers, jump tables the analysis
+  could not resolve) go through `rt_call(address)`, a binary search over the table of all
+  recompiled functions.
+- **68k programs call the system through A-line traps** (opcodes `0xA000`–`0xAFFF`). `TRAP(op)`
+  looks up a handler `t_Name(op)`, which takes its arguments from the emulated 68k stack exactly
+  as the Pascal calling convention put them there.
+- **PowerPC programs import named functions** from shared libraries. Each import is bound by
+  name, either to a native function that reads its arguments from registers `r3…`, or through a
+  *bridge* to the same `t_Name` handler the 68k side uses: the bridge lays the register arguments
+  out as a Pascal stack frame. That is why one Toolbox implementation serves both CPUs.
+- **Calls back into the game** (a dialog's filter procedure, a control's action procedure, a
+  sound completion routine) use `guest_call(proc, ret, "LW", a, b)`, which hides the difference
+  between the 68k stack convention and PowerPC registers.
+
+## The address space
+
+Recompiled code contains absolute addresses, so recompiler and runtime must agree on where
+everything is. `centris/layout.py` is the single source; it writes `layout.h`.
+
+| Area | Default address | Contents |
+| --- | --- | --- |
+| low memory | `0x000000` | the Mac's system globals that games read directly |
+| code | `0x020000` | 68k `CODE` segments, or the PowerPC code then data sections |
+| SYS | `0x080000` | structures the runtime owns (fonts, the Window Manager port) |
+| screen | `0x100000` | 640×480 32-bit pixels |
+| heap | `0x240000` | the application heap (`NewHandle`, `NewPtr`) |
+| stack, A5 world | `0xEFFF00`, `0xF00000` | the stack; 68k globals below A5 and the jump table above it |
+| window pixels | `0x1000000`+ | one 32-bit buffer per window, outside the 24-bit space |
+
+A program with more code than fits before SYS gets the later areas moved up automatically
+(`Layout.fit_code`).
+
+## Drawing and the host interface
+
+QuickDraw is implemented in software. Every window owns a 32-bit pixel buffer; drawing calls
+write into it and mark it dirty. The host layer shows each Mac window as a real native window,
+scaled by an integer factor, and the Mac menu bar as a real native menu bar.
+
+Everything the runtime needs from the operating system goes through the `plat_*` functions
+declared in `runtime.h` (create/move/show a window, present its pixels, post an event, play
+samples, show a file dialog, the clock). `plat_host_win32.inc` implements them for Win32, with an
+SDL2 variant for window contents. A port to another host, or a different presenter (filtering,
+GPU upscaling), replaces only this layer. See `docs/prior-art.md` for why the renderer is not a
+separate library.
+
+## Where game-specific behaviour goes
+
+The runtime has one default for each policy and lets a game override it. In order of preference:
+
+1. **`game.toml`**: name, look of the controls, reported screen depth, byte patches, extra
+   function entry points.
+2. **An init hook** (`[runtime] hooks` and `init`): a C function that sets runtime hook
+   variables. The existing ones:
+
+   | Hook | Purpose |
+   | --- | --- |
+   | `rt_resolve_hook` | redirect indirect calls, for example to dispatch a program's own method tables |
+   | `wm_main_rank_hook` | choose which window carries the menu bar |
+   | `wm_all_dialogs_modal` | make every dialog block the other windows |
+   | `rt_button_breaks_waits` | let a pending close or menu choice end a `while (!Button())` loop |
+   | `rt_headless_open_hook` | choose the file an Open dialog returns in scripted runs |
+   | `trap_register`, `ppc_import_register`, `ppc_import_bridge` | add or replace a system call |
+
+3. **A change to the runtime**, when the behaviour is simply what a real Mac did.
+
+A new `if (game == …)` in the runtime is never the answer; add a hook instead.
+
+## Determinism
+
+In `--headless` runs time is virtual: it advances only when the game waits for an event, sleeps,
+or polls the clock (one millisecond per poll). The wall clock is never read, so a scripted run
+produces the same screenshots on any machine, which lets tests compare images exactly.

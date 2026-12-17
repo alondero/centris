@@ -1,0 +1,41 @@
+# Contributing to Centris
+
+Thank you for helping. The short version: keep the library generic, keep the tests green, and never
+commit anything from a game.
+
+## Before you start
+
+- Read [docs/architecture.md](docs/architecture.md) for how the pieces fit together.
+- For a new program, read [docs/porting-guide.md](docs/porting-guide.md).
+
+## Checks
+
+Run both before you open a pull request:
+
+```powershell
+.venv\Scripts\python -m unittest discover -s tests -v
+.venv\Scripts\python -m ruff check .
+```
+
+If you change the runtime, also build and run a project that uses it, because the runtime serves
+every project.
+
+## Ground rules
+
+- **The library is generic.** Nothing in this repository may name a particular program, or hold a
+  program's files, configuration or tests. Put program-specific behaviour in that program's own
+  project, using one of the hook variables documented in the architecture guide. The library's test
+  suite fails if a program's name appears here.
+- **Fix bugs test-first.** Write a test that fails for the bug, see it fail, then make it pass.
+- **Headless runs are deterministic.** Time advances only when the program waits, so screenshots must
+  match exactly from run to run. Do not add reads of the real clock to the headless path.
+- **Never commit program files.** That includes archives, extracted resources, built executables,
+  data files and screenshots taken from a program. The `.gitignore` covers the usual cases; check
+  `git status` before you commit.
+- **Use the layout module for addresses.** Addresses shared by the recompiler and the runtime come
+  from `centris/layout.py`; never hard-code one in C.
+
+## Licence
+
+By contributing you agree that your contribution is released under the MIT licence in
+[LICENSE](LICENSE).

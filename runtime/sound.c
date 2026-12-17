@@ -1,0 +1,268 @@
+/* Sound Manager: sampled 'snd ' playback through waveOut, with callBackCmd support. */
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <mmsystem.h>
+#include "runtime.h"
+
+enum { nullCmd = 0, quietCmd = 3, flushCmd = 4, callBackCmd = 13, soundCmd = 80, bufferCmd = 81 };
+
+typedef struct {
+    uint32_t chan;           /* SndChannel pointer in 68k memory */
+    uint32_t user_routine;
+    int dev;
+    WAVEHDR hdr;
+    int prepared;
+    uint8_t *pcm;
+    int playing;
+    uint32_t done_tick;      /* headless: tick at which playback ends */
+    uint8_t pending[8][8];   /* commands waiting for playback to finish */
+    int npending;
+} Chan;
+
+#define MAXCHAN 8
+static Chan chans[MAXCHAN];
+
+typedef struct {
+    HWAVEOUT wo;
+    uint32_t rate;
+    int inuse;
+} WaveDevice;
+
+#define MAXWAVEDEV 8
+static WaveDevice wave_devs[MAXWAVEDEV];
+
+static int acquire_wave_device(uint32_t rate) {
+    int empty = -1, reusable = -1;
+    for (int i = 0; i < MAXWAVEDEV; i++) {
+        if (wave_devs[i].inuse) continue;
+        if (wave_devs[i].wo && wave_devs[i].rate == rate) {
+            wave_devs[i].inuse = 1;
+            return i;
+        }
+        if (!wave_devs[i].wo && empty < 0) empty = i;
+        else if (reusable < 0) reusable = i;
+    }
+    int slot = empty >= 0 ? empty : reusable;
+    if (slot < 0) return -1;
+    if (wave_devs[slot].wo) waveOutClose(wave_devs[slot].wo);
+    wave_devs[slot].wo = NULL;
+    WAVEFORMATEX fmt = {WAVE_FORMAT_PCM, 1, rate, rate, 1, 8, 0};
+    if (waveOutOpen(&wave_devs[slot].wo, WAVE_MAPPER, &fmt, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR) return -1;
+    wave_devs[slot].rate = rate;
+    wave_devs[slot].inuse = 1;
+    return slot;
+}
+
+static Chan *chan_of(uint32_t p) {
+    for (int i = 0; i < MAXCHAN; i++)
+        if (chans[i].chan == p && p) return &chans[i];
+    return NULL;
+}
+
+static void stop(Chan *c) {
+    if (c->dev >= 0) {
+        WaveDevice *wd = &wave_devs[c->dev];
+        waveOutReset(wd->wo);
+        if (c->prepared) waveOutUnprepareHeader(wd->wo, &c->hdr, sizeof c->hdr);
+        c->prepared = 0;
+        wd->inuse = 0;
+        c->dev = -1;
+    }
+    free(c->pcm);
+    c->pcm = NULL;
+    c->playing = 0;
+}
+
+static int finished(Chan *c) {
+    if (!c->playing) return 1;
+    if (plat_headless || c->dev < 0) return plat_ticks() >= c->done_tick;
+    return (c->hdr.dwFlags & WHDR_DONE) != 0;
+}
+
+/* Locate the sampled-sound header inside a 'snd ' resource. */
+static int find_sound_header(const uint8_t *d, uint32_t len, uint32_t *hdr_off) {
+#define B16(o) ((uint32_t)((d[o] << 8) | d[(o) + 1]))
+#define B32(o) ((B16(o) << 16) | B16((o) + 2))
+    uint32_t p;
+    if (len < 6) return 0;
+    if (B16(0) == 1) {
+        int nmods = (int)B16(2);
+        p = 4 + 6 * nmods;
+    } else if (B16(0) == 2) {
+        p = 4;
+    } else {
+        return 0;
+    }
+    int ncmds = (int)B16(p);
+    p += 2;
+    for (int i = 0; i < ncmds && p + 8 <= len; i++, p += 8) {
+        int cmd = (int)(B16(p) & 0x7FFF);
+        if (cmd == soundCmd || cmd == bufferCmd) {
+            *hdr_off = B32(p + 4);
+            return *hdr_off + 22 <= len;
+        }
+    }
+    return 0;
+#undef B16
+#undef B32
+}
+
+static void start(Chan *c, const uint8_t *d, uint32_t len) {
+    uint32_t h;
+    if (!find_sound_header(d, len, &h)) {
+        rt_warn_once("sndfmt", "unsupported 'snd ' resource layout");
+        return;
+    }
+    const uint8_t *sh = d + h;
+    uint32_t n = ((uint32_t)sh[4] << 24) | ((uint32_t)sh[5] << 16) | ((uint32_t)sh[6] << 8) | sh[7];
+    uint32_t rate = (((uint32_t)sh[8] << 8) | sh[9]);
+    int encode = sh[20];
+    const uint8_t *samples = sh + 22;
+    if (encode != 0) {
+        rt_warn_once("sndenc", "unsupported sound encoding %d", encode);
+        return;
+    }
+    if (samples + n > d + len) n = (uint32_t)(d + len - samples);
+    if (rate < 1000) rate = 22254;
+    stop(c);
+    c->playing = 1;
+    c->done_tick = plat_ticks() + (n * 60) / rate + 1;
+    if (rt_trace_traps) rt_log("sound start samples=%u rate=%u ticks=%u", n, rate, (n * 60) / rate + 1);
+    if (plat_headless) return;
+    rt_lag("snd acquire before");
+    c->dev = acquire_wave_device(rate);
+    rt_lag("snd acquire dev=%d", c->dev);
+    if (c->dev < 0) return;
+    c->pcm = (uint8_t *)malloc(n ? n : 1);
+    memcpy(c->pcm, samples, n);
+    memset(&c->hdr, 0, sizeof c->hdr);
+    c->hdr.lpData = (LPSTR)c->pcm;
+    c->hdr.dwBufferLength = n;
+    rt_lag("snd prepare before");
+    if (waveOutPrepareHeader(wave_devs[c->dev].wo, &c->hdr, sizeof c->hdr) != MMSYSERR_NOERROR) {
+        stop(c);
+        c->playing = 1;
+        return;
+    }
+    c->prepared = 1;
+    rt_lag("snd write before");
+    waveOutWrite(wave_devs[c->dev].wo, &c->hdr, sizeof c->hdr);
+    rt_lag("snd write after");
+}
+
+static void run_callback(Chan *c, const uint8_t cmd[8]) {
+    if (!c->user_routine) return;
+    static uint32_t cmd_addr;
+    if (!cmd_addr) cmd_addr = sys_alloc(8);
+    for (int i = 0; i < 8; i++) WR8(cmd_addr + i, cmd[i]);
+    GuestState *saved = guest_state_save();
+    guest_call(c->user_routine, 'V', "LL", c->chan, cmd_addr);
+    guest_state_restore(saved);
+}
+
+static int in_idle;
+
+void sound_idle(void) {
+    if (in_idle) return;
+    in_idle = 1;
+    for (int i = 0; i < MAXCHAN; i++) {
+        Chan *c = &chans[i];
+        if (!c->chan || !finished(c)) continue;
+        if (c->playing) stop(c);
+        while (c->npending > 0 && finished(c)) {
+            uint8_t cmd[8];
+            memcpy(cmd, c->pending[0], 8);
+            memmove(c->pending[0], c->pending[1], 8 * (c->npending - 1));
+            c->npending--;
+            if (((cmd[0] << 8) | cmd[1]) == callBackCmd) run_callback(c, cmd);
+        }
+    }
+    in_idle = 0;
+}
+
+/* ---- traps ---------------------------------------------------------------------------------- */
+void t_SndNewChannel(uint32_t op) {
+    (void)op;
+    uint32_t routine = pop_l();
+    pop_l();
+    pop_w();
+    uint32_t chanp = pop_l();
+    Chan *c = NULL;
+    for (int i = 0; i < MAXCHAN; i++)
+        if (!chans[i].chan) { c = &chans[i]; break; }
+    if (!c) { ret_w((uint16_t)-205); return; }
+    memset(c, 0, sizeof *c);
+    c->dev = -1;
+    uint32_t ch = RD32(chanp);
+    if (!ch) {
+        ch = mm_new_ptr(1060);
+        memset(mem + ch, 0, 1060);
+        WR32(chanp, ch);
+    }
+    WR32(ch + 8, routine);
+    c->chan = ch;
+    c->user_routine = routine;
+    ret_w(0);
+}
+
+void t_SndDisposeChannel(uint32_t op) {
+    (void)op;
+    pop_bool();
+    uint32_t ch = pop_l();
+    Chan *c = chan_of(ch);
+    if (c) {
+        stop(c);
+        c->chan = 0;
+    }
+    ret_w(0);
+}
+
+void t_SndPlay(uint32_t op) {
+    (void)op;
+    rt_lag("SndPlay begin");
+    int async = pop_bool();
+    uint32_t snd = pop_l(), ch = pop_l();
+    uint32_t len = mm_handle_size(snd);
+    const uint8_t *d = mem + deref(snd);
+    Chan tmp = {.dev = -1}, *c = ch ? chan_of(ch) : &tmp;
+    if (!c) { ret_w((uint16_t)-205); return; }
+    start(c, d, len);
+    if (!async || !ch) {
+        while (!finished(c)) {
+            plat_pump(5);
+            if (plat_headless) plat_sleep_ms(1);
+        }
+        stop(c);
+    }
+    rt_lag("SndPlay end");
+    ret_w(0);
+}
+
+void t_SndDoCommand(uint32_t op) {
+    (void)op;
+    pop_bool();
+    uint32_t cmdp = pop_l(), ch = pop_l();
+    Chan *c = chan_of(ch);
+    if (!c) { ret_w((uint16_t)-205); return; }
+    int cmd = (int)RD16(cmdp);
+    if (rt_trace_traps) rt_log("SndDoCommand cmd=%d param1=%d param2=%08X", cmd, (int16_t)RD16(cmdp + 2), RD32(cmdp + 4));
+    if (cmd == quietCmd || cmd == flushCmd) {
+        stop(c);
+        c->npending = 0;
+    } else if (cmd == callBackCmd && c->npending < 8) {
+        for (int i = 0; i < 8; i++) c->pending[c->npending][i] = (uint8_t)RD8(cmdp + i);
+        c->npending++;
+    }
+    ret_w(0);
+}
+
+void t_SysBeep(uint32_t op) { (void)op; pop_w(); plat_beep(); }
+
+void sound_register(void) {
+    TB(0xA807, t_SndNewChannel);
+    TB(0xA801, t_SndDisposeChannel);
+    TB(0xA805, t_SndPlay);
+    TB(0xA803, t_SndDoCommand);
+    TB(0xA804, t_SndDoCommand);
+    TB(0xA9C8, t_SysBeep);
+}

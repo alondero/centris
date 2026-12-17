@@ -1,0 +1,169 @@
+"""game.toml: everything that differs between one recompiled game and the next.
+
+A game project is a folder holding game.toml and, optionally, C hooks, a custom extractor and
+test scripts. See docs/porting-guide.md for the walk-through and docs/game-toml.md for every key.
+"""
+import os
+import re
+import tomllib
+from dataclasses import dataclass, field
+
+from .m68k.program import Patch
+
+
+class ConfigError(Exception):
+    pass
+
+
+@dataclass
+class Source:
+    archive: str | None = None      # the user's copy of the original game (never committed)
+    app: str | None = None          # the application inside it, e.g. "Example App 1.0:Example App"
+    extract: str | None = None      # custom extractor script, for unusual installers
+    files: list = field(default_factory=list)   # [{from = "Maps:*", to = "maps"}]
+
+
+@dataclass
+class M68kConfig:
+    patches: list = field(default_factory=list)
+    switch_helpers: dict | None = None          # None: Aztec C defaults when the program is Aztec C
+    extra_entries: list = field(default_factory=list)
+
+
+@dataclass
+class PpcConfig:
+    patches: list = field(default_factory=list)
+
+
+@dataclass
+class Game:
+    dir: str
+    name: str
+    exe: str
+    data_dir: str
+    default_save: str
+    cpu: str | None                 # "m68k", "ppc" or None to detect from the application
+    scale: int
+    controls: str
+    backend: str
+    enhancements_menu: bool
+    screen_depth: int
+    hooks: list
+    init: str | None
+    source: Source
+    m68k: M68kConfig
+    ppc: PpcConfig
+
+    @property
+    def build_dir(self):
+        return os.path.join(self.dir, "build")
+
+    @property
+    def exe_path(self):
+        return os.path.join(self.dir, self.exe + ".exe")
+
+    def path(self, rel):
+        return rel if os.path.isabs(rel) else os.path.join(self.dir, rel)
+
+
+def _hex_bytes(value, where):
+    try:
+        return bytes.fromhex(value.replace(" ", ""))
+    except ValueError:
+        raise ConfigError(f"{where}: not a hex string: {value!r}") from None
+
+
+def _patches(items, where):
+    out = []
+    for i, p in enumerate(items):
+        at = f"{where}[{i}]"
+        for key in ("address", "expect", "replace"):
+            if key not in p:
+                raise ConfigError(f"{at}: missing '{key}'")
+        out.append(Patch(int(p["address"]), _hex_bytes(p["expect"], at), _hex_bytes(p["replace"], at),
+                         p.get("comment", "")))
+    return out
+
+
+def _check_keys(table, allowed, where):
+    unknown = sorted(set(table) - set(allowed))
+    if unknown:
+        raise ConfigError(f"{where}: unknown key(s) {', '.join(unknown)} (allowed: {', '.join(sorted(allowed))})")
+
+
+def _merge(base, over):
+    out = dict(base)
+    for k, v in over.items():
+        out[k] = _merge(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else v
+    return out
+
+
+def load(path):
+    """Load game.toml (a file or the folder holding it), overlaid with game.local.toml if present.
+
+    game.local.toml is for machine-specific settings such as where your copy of the game is; it
+    is not meant to be committed."""
+    if os.path.isdir(path):
+        path = os.path.join(path, "game.toml")
+    if not os.path.exists(path):
+        raise ConfigError(f"{path} not found")
+    with open(path, "rb") as f:
+        raw = tomllib.load(f)
+    game_dir = os.path.dirname(os.path.abspath(path))
+    local = os.path.join(game_dir, "game.local.toml")
+    if os.path.exists(local):
+        with open(local, "rb") as f:
+            raw = _merge(raw, tomllib.load(f))
+
+    _check_keys(raw, {"game", "source", "runtime", "m68k", "ppc"}, "game.toml")
+    g = raw.get("game", {})
+    _check_keys(g, {"name", "exe", "data_dir", "default_save", "cpu"}, "[game]")
+    if "name" not in g:
+        raise ConfigError("[game]: missing 'name'")
+    name = g["name"]
+    slug = re.sub(r"[^a-z0-9]+", "", name.lower()) or "game"
+    cpu = g.get("cpu")
+    if cpu not in (None, "m68k", "ppc"):
+        raise ConfigError("[game] cpu must be \"m68k\" or \"ppc\"")
+
+    s = raw.get("source", {})
+    _check_keys(s, {"archive", "app", "extract", "files"}, "[source]")
+    for i, item in enumerate(s.get("files", [])):
+        _check_keys(item, {"from", "to"}, f"[[source.files]][{i}]")
+        if "from" not in item:
+            raise ConfigError(f"[[source.files]][{i}]: missing 'from'")
+    source = Source(s.get("archive"), s.get("app"), s.get("extract"), list(s.get("files", [])))
+
+    r = raw.get("runtime", {})
+    _check_keys(r, {"scale", "controls", "backend", "hooks", "init", "enhancements_menu", "screen_depth"}, "[runtime]")
+    controls = r.get("controls", "classic")
+    if controls not in ("classic", "modern"):
+        raise ConfigError("[runtime] controls must be \"classic\" or \"modern\"")
+    backend = r.get("backend", "win32")
+    if backend not in ("win32", "sdl2"):
+        raise ConfigError("[runtime] backend must be \"win32\" or \"sdl2\"")
+
+    screen_depth = int(r.get("screen_depth", 32))
+    if screen_depth not in (8, 32):
+        raise ConfigError("[runtime] screen_depth must be 8 or 32")
+
+    m = raw.get("m68k", {})
+    _check_keys(m, {"patch", "switch_helpers", "extra_entries"}, "[m68k]")
+    helpers = m.get("switch_helpers")
+    if helpers is not None:
+        for off, kind in helpers.items():
+            if kind not in ("swtw", "swtl", "swtr"):
+                raise ConfigError(f"[m68k.switch_helpers] {off}: kind must be swtw, swtl or swtr")
+        helpers = {int(off, 0): kind for off, kind in helpers.items()}
+    m68k = M68kConfig(_patches(m.get("patch", []), "[[m68k.patch]]"), helpers,
+                      [int(e) for e in m.get("extra_entries", [])])
+
+    p = raw.get("ppc", {})
+    _check_keys(p, {"patch"}, "[ppc]")
+    ppc = PpcConfig(_patches(p.get("patch", []), "[[ppc.patch]]"))
+
+    return Game(dir=game_dir, name=name, exe=g.get("exe", slug), data_dir=g.get("data_dir", name.replace(" ", "") + "Data"),
+                default_save=g.get("default_save", name.replace(" ", "") + ".save"), cpu=cpu,
+                scale=int(r.get("scale", 2)), controls=controls, backend=backend,
+                enhancements_menu=bool(r.get("enhancements_menu", False)), screen_depth=screen_depth,
+                hooks=list(r.get("hooks", [])), init=r.get("init"), source=source, m68k=m68k, ppc=ppc)

@@ -1,0 +1,645 @@
+/* Dialog Manager: DLOG/DITL dialogs driven by ModalDialog. */
+#include "wm.h"
+#include "ui_theme.h"
+
+#define D_ITEMS 156
+#define D_TEXTH 160
+#define D_EDITFIELD 164
+#define D_EDITOPEN 166
+#define D_DEFITEM 168
+#define D_SIZE 170
+
+enum { userItem = 0, btnCtrl = 4, chkCtrl = 5, radCtrl = 6, resCtrl = 7, statText = 8, editText = 16,
+       iconItem = 32, picItem = 64, itemDisable = 128 };
+
+typedef struct {
+    uint32_t w;
+    int sel_start, sel_end;
+} DlgInfo;
+
+#define MAXDLG 16
+static DlgInfo dlgs[MAXDLG];
+static int ndlgs;
+static uint32_t ev_rec;
+
+static DlgInfo *dinfo(uint32_t w) {
+    for (int i = 0; i < ndlgs; i++)
+        if (dlgs[i].w == w) return &dlgs[i];
+    return NULL;
+}
+
+int dialog_is(uint32_t w) { return dinfo(w) != NULL; }
+
+/* ---- item list access ---------------------------------------------------------------- */
+static int item_count(uint32_t d) { return (int16_t)RD16(deref(RD32(d + D_ITEMS))) + 1; }
+
+static uint32_t item_at(uint32_t d, int item) {
+    uint32_t q = deref(RD32(d + D_ITEMS)) + 2;
+    for (int i = 1; i < item; i++) {
+        int len = RD8(q + 13);
+        q += 14 + len + (len & 1);
+    }
+    return q;
+}
+
+static int item_type(uint32_t d, int i) { return RD8(item_at(d, i) + 12); }
+static uint32_t item_handle(uint32_t d, int i) { return RD32(item_at(d, i)); }
+static Rect item_rect(uint32_t d, int i) { return rd_rect(item_at(d, i) + 4); }
+
+static int handle_text(uint32_t h, char *out, int max) {
+    int n = h ? (int)mm_handle_size(h) : 0;
+    if (n > max - 1) n = max - 1;
+    if (n > 0) memcpy(out, mem + deref(h), n);
+    out[n < 0 ? 0 : n] = 0;
+    return n;
+}
+
+static void param_subst(const char *in, char *out, int max) {
+    int o = 0;
+    for (const char *s = in; *s && o < max - 1; s++) {
+        if (s[0] == '^' && s[1] >= '0' && s[1] <= '3') {
+            uint32_t h = RD32(LM_DAStrings + 4 * (s[1] - '0'));
+            if (h && deref(h)) {
+                uint32_t p = deref(h);
+                for (int k = 0; k < RD8(p) && o < max - 1; k++) out[o++] = (char)RD8(p + 1 + k);
+            }
+            s++;
+        } else {
+            out[o++] = *s;
+        }
+    }
+    out[o] = 0;
+}
+
+/* ---- text layout ---------------------------------------------------------------------- */
+void text_box(DrawCtx *c, Rect r, const uint8_t *s, int n, int font, int size, int face) {
+    int asc, desc, wid, lead;
+    font_info(font, size, face, &asc, &desc, &wid, &lead);
+    int lh = asc + desc + lead, y = r.top + asc, w = r.right - r.left;
+    int i = 0;
+    while (i < n && y - asc < r.bottom) {
+        int line_end = i, last_break = -1, j = i;
+        while (j < n && s[j] != '\r') {
+            if (text_width(font, size, face, s + i, j - i + 1) > w && j > i) break;
+            if (s[j] == ' ') last_break = j;
+            j++;
+        }
+        if (j < n && s[j] != '\r' && last_break > i) line_end = last_break;
+        else line_end = j;
+        ctx_draw_text(c, r.left, y, s + i, line_end - i, font, size, face, 1);
+        i = line_end;
+        if (i < n && (s[i] == '\r' || s[i] == ' ')) i++;
+        y += lh;
+    }
+}
+
+/* ---- drawing ---------------------------------------------------------------------------- */
+static void erase_rect(uint32_t w, DrawCtx *c, Rect r) {
+    if (rt_game.modern_controls) {
+        ctx_solid_rect(c, r, UI_DIALOG_BG);
+        return;
+    }
+    Pat bk = port_bk_pat(w);
+    ctx_fill_rect(c, r, &bk, 8);
+    pat_free(&bk);
+}
+
+/* Colour icons for icon items, built once per resource ID like GetCIcon would. */
+static uint32_t dialog_cicn(int16_t id) {
+    static struct { int16_t id; uint32_t h; } cache[16];
+    static int n;
+    for (int i = 0; i < n; i++)
+        if (cache[i].id == id) return cache[i].h;
+    uint32_t h = qd_get_cicn(id);
+    if (h && n < 16) {
+        cache[n].id = id;
+        cache[n++].h = h;
+    }
+    return h;
+}
+
+static int text_x_of(const char *t, int idx) { return text_width(0, 12, 0, (const uint8_t *)t, idx); }
+
+static void draw_item(uint32_t d, int i) {
+    DlgInfo *di = dinfo(d);
+    int type = item_type(d, i) & 0x7F;
+    Rect r = item_rect(d, i);
+    uint32_t h = item_handle(d, i);
+    DrawCtx c;
+    ctx_from_port(&c, d);
+    char raw[1024], txt[1024];
+    switch (type) {
+    case btnCtrl:
+    case chkCtrl:
+    case radCtrl:
+    case resCtrl:
+        if (h) ctl_redraw(h, 0);
+        break;
+    case statText:
+        handle_text(h, raw, sizeof raw);
+        param_subst(raw, txt, sizeof txt);
+        erase_rect(d, &c, r);
+        text_box(&c, r, (const uint8_t *)txt, (int)strlen(txt), 0, 12, 0);
+        break;
+    case editText: {
+        int n = handle_text(h, txt, sizeof txt);
+        Rect f = mkrect(r.top - 3, r.left - 3, r.bottom + 3, r.right + 3);
+        erase_rect(d, &c, f);
+        if (rt_game.modern_controls) {
+            ctx_solid_rect(&c, f, UI_FIELD_BG);
+            ctx_frame_rect(&c, f, 1, 1, UI_FIELD_EDGE);
+        } else {
+            ctx_frame_rect(&c, f, 1, 1, 0);
+        }
+        DrawCtx inner;
+        ctx_from_port(&inner, d);
+        hr_sect_rect(&inner.clip, r);
+        int asc, desc, wid, lead;
+        font_info(0, 12, 0, &asc, &desc, &wid, &lead);
+        ctx_draw_text(&inner, r.left, r.top + asc, (const uint8_t *)txt, n, 0, 12, 0, 1);
+        if (di && (int16_t)RD16(d + D_EDITFIELD) == i - 1) {
+            int a = di->sel_start, b = di->sel_end;
+            if (a > n) a = n;
+            if (b > n) b = n;
+            int xa = r.left + text_x_of(txt, a), xb = r.left + text_x_of(txt, b);
+            if (a == b) ctx_solid_rect(&inner, mkrect(r.top, xa, r.top + asc + desc, xa + 1), 0);
+            else ctx_invert_rect(&inner, mkrect(r.top, xa, r.top + asc + desc + lead, xb));
+        }
+        ctx_free(&inner);
+        break;
+    }
+    case iconItem: {
+        int16_t id = (int16_t)RD16(item_at(d, i) + 14);
+        uint32_t ci = dialog_cicn(id);
+        if (ci) {
+            ctx_free(&c);
+            qd_plot_cicn(ci, r);
+            return;
+        }
+        uint32_t len;
+        const uint8_t *ic = rsrc_raw(FOURCC('I', 'C', 'O', 'N'), id, &len);
+        if (ic && len >= 128)
+            for (int y = 0; y < 32; y++)
+                for (int x = 0; x < 32; x++)
+                    if (ic[y * 4 + x / 8] & (0x80 >> (x & 7)))
+                        ctx_solid_rect(&c, mkrect(r.top + y, r.left + x, r.top + y + 1, r.left + x + 1), 0);
+        break;
+    }
+    case picItem:
+        if (h) {
+            ctx_free(&c);
+            qd_draw_picture(h, r);
+            return;
+        }
+        break;
+    case userItem:
+        if (h) {
+            guest_call(h, 'V', "LW", d, (uint32_t)i);
+        }
+        break;
+    }
+    ctx_free(&c);
+}
+
+void dialog_draw(uint32_t d) {
+    int n = item_count(d);
+    for (int i = 1; i <= n; i++) draw_item(d, i);
+}
+
+static void redraw_item_handle(uint32_t h) {
+    for (int k = 0; k < ndlgs; k++) {
+        uint32_t d = dlgs[k].w;
+        int n = item_count(d);
+        for (int i = 1; i <= n; i++)
+            if (item_handle(d, i) == h) {
+                draw_item(d, i);
+                return;
+            }
+    }
+}
+
+/* ---- creation --------------------------------------------------------------------------- */
+static void set_edit_field(uint32_t d, int item, int sel_all) {
+    DlgInfo *di = dinfo(d);
+    int old = (int16_t)RD16(d + D_EDITFIELD) + 1;
+    WR16(d + D_EDITFIELD, (uint16_t)(item - 1));
+    if (di) {
+        int n = item > 0 ? (int)mm_handle_size(item_handle(d, item)) : 0;
+        di->sel_start = sel_all ? 0 : n;
+        di->sel_end = n;
+    }
+    if (old > 0 && old != item) draw_item(d, old);
+    if (item > 0) draw_item(d, item);
+}
+
+static uint32_t new_dialog(uint32_t storage, Rect bounds, const char *title, int visible, int proc,
+                           uint32_t behind, int goaway, uint32_t refcon, uint32_t items) {
+    if (ndlgs >= MAXDLG) rt_fatal("too many dialogs");
+    int owns = !storage;
+    if (owns) storage = mm_new_ptr(D_SIZE);
+    uint32_t d = wm_new_window(storage, bounds, title, 0, proc, behind, goaway, refcon, 1);
+    WR16(d + W_KIND, 2);
+    WR32(d + D_ITEMS, items);
+    WR32(d + D_TEXTH, 0);
+    WR16(d + D_EDITFIELD, 0xFFFF);
+    WR16(d + D_EDITOPEN, 0);
+    WR16(d + D_DEFITEM, 1);
+    DlgInfo *di = &dlgs[ndlgs++];
+    memset(di, 0, sizeof *di);
+    di->w = d;
+    int n = item_count(d), first_edit = 0;
+    for (int i = 1; i <= n; i++) {
+        uint32_t q = item_at(d, i);
+        int type = RD8(q + 12) & 0x7F, len = RD8(q + 13);
+        Rect r = rd_rect(q + 4);
+        uint32_t h = 0;
+        char t[256];
+        int tl = len < 255 ? len : 255;
+        memcpy(t, mem + q + 14, tl);
+        t[tl] = 0;
+        switch (type) {
+        case btnCtrl: h = ctl_new(d, r, t, 1, 0, 0, 1, 0, 0); break;
+        case chkCtrl: h = ctl_new(d, r, t, 1, 0, 0, 1, 1, 0); break;
+        case radCtrl: h = ctl_new(d, r, t, 1, 0, 0, 1, 2, 0); break;
+        case resCtrl: {
+            int16_t id = (int16_t)RD16(q + 14);
+            uint32_t clen;
+            const uint8_t *cd = rsrc_raw(FOURCC('C', 'N', 'T', 'L'), id, &clen);
+            if (cd) {
+#define B16(o) ((int16_t)((cd[o] << 8) | cd[(o) + 1]))
+                char ct[256];
+                memcpy(ct, cd + 23, cd[22]);
+                ct[cd[22]] = 0;
+                uint32_t rc = ((uint32_t)cd[18] << 24) | ((uint32_t)cd[19] << 16) | ((uint32_t)cd[20] << 8) | cd[21];
+                h = ctl_new(d, r, ct, B16(10) != 0, B16(8), B16(14), B16(12), B16(16), rc);
+#undef B16
+            }
+            break;
+        }
+        case statText:
+        case editText:
+            h = mm_new_handle_from(mem + q + 14, len);
+            if (rt_trace_traps) rt_log("dialog item %d text \"%s\"", i, t);
+            if (type == editText && !first_edit) first_edit = i;
+            break;
+        case picItem:
+            h = rsrc_get(FOURCC('P', 'I', 'C', 'T'), (int16_t)RD16(q + 14));
+            break;
+        case iconItem:
+            h = rsrc_get(FOURCC('I', 'C', 'O', 'N'), (int16_t)RD16(q + 14));
+            break;
+        }
+        WR32(q, h);
+    }
+    if (first_edit) {
+        WR16(d + D_EDITFIELD, (uint16_t)(first_edit - 1));
+        di->sel_start = 0;
+        di->sel_end = (int)mm_handle_size(item_handle(d, first_edit));
+    }
+    if (visible) wm_show(d, 1);
+    return d;
+}
+
+static void dispose_dialog(uint32_t d, int free_storage) {
+    DlgInfo *di = dinfo(d);
+    if (!di) return;
+    int n = item_count(d);
+    for (int i = 1; i <= n; i++) {
+        int type = item_type(d, i) & 0x7F;
+        uint32_t h = item_handle(d, i);
+        if ((type == statText || type == editText) && h) mm_dispose_handle(h);
+    }
+    mm_dispose_handle(RD32(d + D_ITEMS));
+    *di = dlgs[--ndlgs];
+    wm_dispose(d, free_storage);
+}
+
+/* ---- modal loop ---------------------------------------------------------------------------- */
+static int find_item(uint32_t d, Point local) {
+    int n = item_count(d);
+    for (int i = 1; i <= n; i++) {
+        Rect r = item_rect(d, i);
+        if ((item_type(d, i) & 0x7F) == editText) r = mkrect(r.top - 3, r.left - 3, r.bottom + 3, r.right + 3);
+        if (pt_in_rect(local, r)) return i;
+    }
+    return 0;
+}
+
+static int item_enabled(uint32_t d, int i) { return !(item_type(d, i) & itemDisable); }
+
+static void flash_button(uint32_t d, int i) {
+    uint32_t h = item_handle(d, i);
+    if (!h) return;
+    ctl_redraw(h, 10);
+    plat_present();
+    plat_sleep_ms(130);
+    ctl_redraw(h, 0);
+}
+
+static void edit_key(uint32_t d, int item, int ch) {
+    DlgInfo *di = dinfo(d);
+    uint32_t h = item_handle(d, item);
+    int n = (int)mm_handle_size(h);
+    int a = di->sel_start < di->sel_end ? di->sel_start : di->sel_end;
+    int b = di->sel_start < di->sel_end ? di->sel_end : di->sel_start;
+    if (a > n) a = n;
+    if (b > n) b = n;
+    if (ch == 0x1C) {
+        a = b = a > 0 && a == b ? a - 1 : a;
+    } else if (ch == 0x1D) {
+        a = b = b < n && a == b ? b + 1 : b;
+    } else if (ch == 0x08 || ch >= 0x20) {
+        if (ch == 0x08 && a == b && a > 0) a--;
+        int ins = ch == 0x08 ? 0 : 1;
+        if (ins && n - (b - a) >= 255) return;
+        int nn = n - (b - a) + ins;
+        uint8_t buf[512];
+        memcpy(buf, mem + deref(h), n);
+        memmove(buf + a + ins, buf + b, n - b);
+        if (ins) buf[a] = (uint8_t)ch;
+        mm_set_handle_size(h, nn);
+        memcpy(mem + deref(h), buf, nn);
+        a = b = a + ins;
+    } else {
+        return;
+    }
+    di->sel_start = a;
+    di->sel_end = b;
+    draw_item(d, item);
+}
+
+static int next_edit_item(uint32_t d, int from) {
+    int n = item_count(d);
+    for (int k = 1; k <= n; k++) {
+        int i = (from + k - 1) % n + 1;
+        if ((item_type(d, i) & 0x7F) == editText) return i;
+    }
+    return 0;
+}
+
+static int call_filter(uint32_t filter, uint32_t d, uint32_t ev, uint32_t item_ptr) {
+    return (int)guest_call(filter, 'B', "LLL", d, ev, item_ptr);
+}
+
+static int modal_dialog(uint32_t filter, uint32_t item_ptr) {
+    uint32_t d = wm_front();
+    if (!dialog_is(d)) rt_fatal("ModalDialog with no front dialog");
+    if (!ev_rec) ev_rec = sys_alloc(16);
+    for (;;) {
+        int got = ev_wait(0xFFFF & ~(1 << evKeyUp), ev_rec, 2);
+        if (!got) WR16(ev_rec, evNull);
+        if (filter && call_filter(filter, d, ev_rec, item_ptr)) return (int16_t)RD16(item_ptr);
+        int what = (int16_t)RD16(ev_rec);
+        uint32_t msg = RD32(ev_rec + 2);
+        Point where = rd_pt(ev_rec + 10);
+        uint16_t mods = (uint16_t)RD16(ev_rec + 14);
+        if (what == evUpdate) {
+            uint32_t w = msg;
+            if (w == d || dialog_is(w)) {
+                PUSH32(w);
+                TRAP(0xA922);
+                dialog_draw(w);
+                PUSH32(w);
+                TRAP(0xA923);
+            } else {
+                plat_sleep_ms(5);
+            }
+        } else if (what == evKeyDown || what == evAutoKey) {
+            int ch = msg & 0xFF;
+            if ((ch == '\r' || ch == 3) && !(mods & modCmdKey)) {
+                int def = (int16_t)RD16(d + D_DEFITEM);
+                if (def > 0 && def <= item_count(d) && item_enabled(d, def)) {
+                    flash_button(d, def);
+                    WR16(item_ptr, (uint16_t)def);
+                    return def;
+                }
+            }
+            if (mods & modCmdKey) continue;
+            int ef = (int16_t)RD16(d + D_EDITFIELD) + 1;
+            if (ef > 0) {
+                if (ch == '\t') {
+                    set_edit_field(d, next_edit_item(d, ef), 1);
+                    continue;
+                }
+                edit_key(d, ef, ch);
+                if (item_enabled(d, ef)) {
+                    WR16(item_ptr, (uint16_t)ef);
+                    return ef;
+                }
+            }
+        } else if (what == evMouseDown) {
+            uint32_t w;
+            int part = wm_find(where, &w);
+            if (w != d || part != inContent) {
+                if (part == inDrag && w == d) wm_drag(d, where);
+                else plat_beep();
+                continue;
+            }
+            Point local = wm_to_local(d, where);
+            int i = find_item(d, local);
+            if (!i) continue;
+            int type = item_type(d, i) & 0x7F;
+            if (type == btnCtrl || type == chkCtrl || type == radCtrl || type == resCtrl) {
+                uint32_t h = item_handle(d, i);
+                if (!h || !ctl_track(h, local)) continue;
+            } else if (type == editText) {
+                char txt[256];
+                int n = handle_text(item_handle(d, i), txt, sizeof txt), pos = n;
+                Rect r = item_rect(d, i);
+                for (int k = 0; k <= n; k++)
+                    if (r.left + text_x_of(txt, k) >= local.h) {
+                        pos = k;
+                        break;
+                    }
+                WR16(d + D_EDITFIELD, (uint16_t)(i - 1));
+                DlgInfo *di = dinfo(d);
+                di->sel_start = di->sel_end = pos;
+                set_edit_field(d, i, 0);
+                di->sel_start = di->sel_end = pos;
+                draw_item(d, i);
+            }
+            if (item_enabled(d, i)) {
+                WR16(item_ptr, (uint16_t)i);
+                return i;
+            }
+        }
+    }
+}
+
+/* ---- traps ------------------------------------------------------------------------------------ */
+void t_InitDialogs(uint32_t op) {
+    (void)op;
+    pop_l();
+    for (int i = 0; i < 4; i++)
+        if (!RD32(LM_DAStrings + 4 * i)) WR32(LM_DAStrings + 4 * i, mm_new_handle(256));
+}
+
+void t_GetNewDialog(uint32_t op) {
+    (void)op;
+    uint32_t behind = pop_l(), storage = pop_l();
+    int16_t id = pop_w();
+    uint32_t len;
+    const uint8_t *dl = rsrc_raw(FOURCC('D', 'L', 'O', 'G'), id, &len);
+    if (!dl) { ret_l(0); return; }
+#define B16(o) ((int16_t)((dl[o] << 8) | dl[(o) + 1]))
+    Rect b = mkrect(B16(0), B16(2), B16(4), B16(6));
+    int proc = B16(8), vis = dl[10], goaway = dl[12];
+    uint32_t refcon = ((uint32_t)dl[14] << 24) | ((uint32_t)dl[15] << 16) | ((uint32_t)dl[16] << 8) | dl[17];
+    int16_t items_id = B16(18);
+#undef B16
+    char t[256];
+    memcpy(t, dl + 21, dl[20]);
+    t[dl[20]] = 0;
+    uint32_t ilen;
+    const uint8_t *di = rsrc_raw(FOURCC('D', 'I', 'T', 'L'), items_id, &ilen);
+    if (!di) { ret_l(0); return; }
+    uint32_t items = mm_new_handle_from(di, ilen);
+    ret_l(new_dialog(storage, b, t, vis, proc, behind, goaway, refcon, items));
+}
+
+void t_NewDialog(uint32_t op) {
+    (void)op;
+    uint32_t items = pop_l(), refcon = pop_l();
+    int goaway = pop_bool();
+    uint32_t behind = pop_l();
+    int16_t proc = pop_w();
+    int vis = pop_bool();
+    uint32_t title = pop_l();
+    Rect b = rd_rect(pop_l());
+    uint32_t storage = pop_l();
+    char t[256];
+    pstr_to_c(title, t, sizeof t);
+    ret_l(new_dialog(storage, b, t, vis, proc, behind, goaway, refcon, items));
+}
+
+void t_CloseDialog(uint32_t op) { (void)op; dispose_dialog(pop_l(), 0); }
+void t_DisposeDialog(uint32_t op) { (void)op; dispose_dialog(pop_l(), 1); }
+
+void t_ParamText(uint32_t op) {
+    (void)op;
+    uint32_t s[4];
+    for (int i = 3; i >= 0; i--) s[i] = pop_l();
+    for (int i = 0; i < 4; i++) {
+        if (rt_trace_traps && s[i]) {
+            char pt[256];
+            pstr_to_c(s[i], pt, sizeof pt);
+            rt_log("ParamText ^%d \"%s\"", i, pt);
+        }
+        uint32_t h = RD32(LM_DAStrings + 4 * i);
+        if (!h) {
+            h = mm_new_handle(256);
+            WR32(LM_DAStrings + 4 * i, h);
+        }
+        if (s[i]) memcpy(mem + deref(h), mem + s[i], RD8(s[i]) + 1);
+        else WR8(deref(h), 0);
+    }
+}
+
+void t_GetDItem(uint32_t op) {
+    (void)op;
+    uint32_t box = pop_l(), item = pop_l(), type = pop_l();
+    int16_t i = pop_w();
+    uint32_t d = pop_l();
+    if (i < 1 || i > item_count(d)) return;
+    uint32_t q = item_at(d, i);
+    if (rt_trace_traps) rt_log("GetDItem %d -> type %d handle %08X", i, RD8(q + 12), RD32(q));
+    if (type) WR16(type, RD8(q + 12));
+    if (item) WR32(item, RD32(q));
+    if (box) wr_rect(box, rd_rect(q + 4));
+}
+
+void t_SetDItem(uint32_t op) {
+    (void)op;
+    uint32_t box = pop_l(), item = pop_l();
+    int16_t type = pop_w(), i = pop_w();
+    uint32_t d = pop_l();
+    if (i < 1 || i > item_count(d)) return;
+    uint32_t q = item_at(d, i);
+    WR8(q + 12, (uint8_t)type);
+    WR32(q, item);
+    wr_rect(q + 4, rd_rect(box));
+}
+
+void t_SetIText(uint32_t op) {
+    (void)op;
+    uint32_t s = pop_l(), h = pop_l();
+    if (rt_trace_traps) {
+        char t[256];
+        pstr_to_c(s, t, sizeof t);
+        rt_log("SetIText %08X \"%s\"", h, t);
+    }
+    if (!h) return;
+    int n = RD8(s);
+    mm_set_handle_size(h, n);
+    memcpy(mem + deref(h), mem + s + 1, n);
+    for (int k = 0; k < ndlgs; k++) {
+        uint32_t d = dlgs[k].w;
+        int ef = (int16_t)RD16(d + D_EDITFIELD) + 1;
+        if (ef > 0 && item_handle(d, ef) == h) {
+            dlgs[k].sel_start = 0;
+            dlgs[k].sel_end = n;
+        }
+    }
+    redraw_item_handle(h);
+}
+
+void t_GetIText(uint32_t op) {
+    (void)op;
+    uint32_t s = pop_l(), h = pop_l();
+    int n = h ? (int)mm_handle_size(h) : 0;
+    if (n > 255) n = 255;
+    WR8(s, n);
+    if (n) memcpy(mem + s + 1, mem + deref(h), n);
+}
+
+void t_SelIText(uint32_t op) {
+    (void)op;
+    int16_t end = pop_w(), start = pop_w(), i = pop_w();
+    uint32_t d = pop_l();
+    DlgInfo *di = dinfo(d);
+    if (!di) return;
+    set_edit_field(d, i, 0);
+    int n = (int)mm_handle_size(item_handle(d, i));
+    di->sel_start = start < 0 ? 0 : start > n ? n : start;
+    di->sel_end = end < 0 ? 0 : end > n ? n : end;
+    draw_item(d, i);
+}
+
+void t_ModalDialog(uint32_t op) {
+    (void)op;
+    uint32_t item = pop_l(), filter = pop_l();
+    modal_dialog(filter, item);
+}
+
+void t_DrawDialog(uint32_t op) { (void)op; dialog_draw(pop_l()); }
+void t_IsDialogEvent(uint32_t op) {
+    (void)op;
+    uint32_t ev = pop_l();
+    int what = (int16_t)RD16(ev);
+    uint32_t w = 0;
+    if (what == evUpdate || what == evActivate) w = RD32(ev + 2);
+    else if (what == evMouseDown) wm_find(rd_pt(ev + 10), &w);
+    else w = wm_front();
+    if (rt_trace_traps) rt_log("IsDialogEvent what %d window %08X dialog %d", what, w, dialog_is(w));
+    ret_bool(dialog_is(w));
+}
+
+void dialog_register(void) {
+    TB(0xA97B, t_InitDialogs);
+    TB(0xA97C, t_GetNewDialog);
+    TB(0xA97D, t_NewDialog);
+    TB(0xA982, t_CloseDialog);
+    TB(0xA983, t_DisposeDialog);
+    TB(0xA98B, t_ParamText);
+    TB(0xA98D, t_GetDItem);
+    TB(0xA98E, t_SetDItem);
+    TB(0xA98F, t_SetIText);
+    TB(0xA990, t_GetIText);
+    TB(0xA97E, t_SelIText);
+    TB(0xA991, t_ModalDialog);
+    TB(0xA981, t_DrawDialog);
+    TB(0xA97F, t_IsDialogEvent);
+}
+
+/* The item under a point in the dialog's local coordinates, 0 when there is none. */
+int16_t dialog_find_item(uint32_t d, Point local) { return (int16_t)find_item(d, local); }

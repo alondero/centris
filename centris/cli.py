@@ -1,0 +1,86 @@
+"""Command line: python -m centris <command> ..."""
+import argparse
+import sys
+
+from . import build as build_mod
+from . import config, extract
+from .formats import archive
+
+
+def cmd_build(a):
+    game = config.load(a.game)
+    build_mod.build(game, clean=a.clean, source=a.source, backend=a.backend)
+    return 0
+
+
+def cmd_inspect(a):
+    """Show what is inside an archive, so you know what to put in [source]."""
+    files = archive.unpack(a.source)
+    print(f"{len(files)} files in {a.source}\n")
+    print(f"{'type':4} {'crea':4} {'data':>9} {'rsrc':>9}  {'':5} path")
+    for f in sorted(files, key=lambda f: f.path.lower()):
+        kind = {"m68k": "68k", "ppc": "PPC"}.get(f.kind, "")
+        print(f"{f.type.decode('mac_roman', 'replace'):4} {f.creator.decode('mac_roman', 'replace'):4} "
+              f"{len(f.data):9} {len(f.rsrc):9}  {kind:5} {f.path}")
+    apps = [f for f in files if f.kind]
+    print()
+    if apps:
+        print("Recompilable applications (use as [source] app):")
+        for f in apps:
+            print(f"  {f.path}   ({'PowerPC PEF' if f.kind == 'ppc' else '68k CODE resources'})")
+    else:
+        print("No 68k or PowerPC application found.")
+    return 0
+
+
+def cmd_survey(a):
+    from . import survey
+    game = config.load(a.game)
+    return survey.report(game, a.source, show_all=a.all)
+
+
+def cmd_new(a):
+    from . import scaffold
+    path = scaffold.create(a.dir, a.name, a.source, a.app)
+    print(f"created {path}\nnext: python -m centris survey {a.dir}   then   python -m centris build {a.dir}")
+    return 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="centris", description="Static recompiler for classic Macintosh programs")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    b = sub.add_parser("build", help="extract, recompile and link a game")
+    b.add_argument("game", help="folder containing game.toml")
+    b.add_argument("--clean", action="store_true", help="re-extract and rebuild everything")
+    b.add_argument("--source", help="your copy of the original game (overrides [source] archive)")
+    b.add_argument("--backend", choices=("win32", "sdl2"), help="window backend (overrides [runtime] backend)")
+    b.set_defaults(fn=cmd_build)
+
+    i = sub.add_parser("inspect", help="list the files inside an archive or disk image")
+    i.add_argument("source")
+    i.set_defaults(fn=cmd_inspect)
+
+    s = sub.add_parser("survey", help="list the Toolbox calls a game uses and which the runtime lacks")
+    s.add_argument("game", help="folder containing game.toml")
+    s.add_argument("--source", help="your copy of the original game")
+    s.add_argument("--all", action="store_true", help="list implemented calls too")
+    s.set_defaults(fn=cmd_survey)
+
+    n = sub.add_parser("new", help="create a game project folder with a starter game.toml")
+    n.add_argument("dir")
+    n.add_argument("--name", required=True, help="the game's display name")
+    n.add_argument("--source", help="your copy of the original game")
+    n.add_argument("--app", help="the application inside the source, if there are several")
+    n.set_defaults(fn=cmd_new)
+
+    a = ap.parse_args(argv)
+    try:
+        return a.fn(a)
+    except (config.ConfigError, extract.SourceError, build_mod.BuildError, LookupError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

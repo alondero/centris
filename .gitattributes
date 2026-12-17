@@ -1,0 +1,12 @@
+# Text files use Unix line endings in the repository, whatever the checkout platform.
+* text=auto eol=lf
+
+# Binary files: never convert them.
+*.bmp binary
+*.bin binary
+*.rsrc binary
+*.pef binary
+*.sit binary
+*.dll binary
+*.exe binary
+*.png binary

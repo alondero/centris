@@ -1,0 +1,42 @@
+[project]
+name = "centris"
+version = "0.1.0"
+description = "Static recompiler and Toolbox runtime for classic (68k and PowerPC) Macintosh programs"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+dependencies = ["machfs>=1.3"]
+
+[project.urls]
+Repository = "https://github.com/alondero/centris"
+
+[project.optional-dependencies]
+dev = ["capstone>=5", "ruff"]
+
+[project.scripts]
+centris = "centris.cli:main"
+
+[tool.setuptools]
+packages = ["centris", "centris.formats", "centris.m68k", "centris.ppc"]
+
+[tool.ruff]
+line-length = 140
+target-version = "py311"
+extend-exclude = ["tools"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "C4", "SIM", "RUF"]
+ignore = [
+    "E741",     # single-letter names mirror the CPU manuals (l, O, I registers and fields)
+    "SIM108",   # ternaries are not always clearer in the instruction emitters
+    "RUF005",   # list concatenation reads better than unpacking for command lines
+    "RUF059",   # struct.unpack results are named for documentation even when unused
+]
+
+[tool.ruff.lint.per-file-ignores]
+# the instruction decoders are dense tables: one opcode per line reads better than one statement per line
+"centris/m68k/decode.py" = ["E701", "E702"]
+"centris/ppc/decode.py" = ["E701", "E702"]
+"centris/formats/pef.py" = ["E702"]
+"centris/m68k/emit.py" = ["E701", "E702", "E501"]
+"centris/ppc/emit.py" = ["E501"]

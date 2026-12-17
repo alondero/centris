@@ -1,0 +1,64 @@
+# game.toml reference
+
+One file per game, in the game's folder. Unknown keys are rejected with the list of allowed ones.
+A `game.local.toml` next to it is merged on top; use it for machine-specific values (where your
+copy of the game is). It is ignored by git.
+
+## `[game]`
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `name` | required | Display name: window title fallback and the name the game sees as its own |
+| `exe` | name in lower case, letters and digits only | `<exe>.exe` is written into the game folder |
+| `data_dir` | name without spaces + `Data` | Folder next to the executable for saves, preferences and data files |
+| `default_save` | name without spaces + `.save` | File name offered when the game suggests none |
+| `cpu` | detected | `"m68k"` or `"ppc"`; only needed for a "fat" application holding both |
+
+## `[source]`
+
+| Key | Meaning |
+| --- | --- |
+| `archive` | Your copy of the original: a StuffIt or Compact Pro archive, a DiskCopy or raw HFS disk image, a MacBinary or AppleDouble file. Relative to the game folder. Overridden by `--source` and by the `CENTRIS_SOURCE` environment variable. |
+| `app` | The application inside it, as a colon path (`"Example App 1.0:Example App"`) or just its last part. Needed only when there are several; `centris inspect` lists them. |
+| `extract` | A Python script for unusual packaging (installers, nested archives). It defines `extract(source_path)` returning `{"rsrc": bytes, "data": bytes or None, "files": {relative_path: bytes}}`. See the `extract` section of the [porting guide](porting-guide.md). |
+
+`[[source.files]]` (repeatable) copies documents the game opens at run time into the data folder:
+
+```toml
+[[source.files]]
+from = "Maps:*"         # colon path inside the source, * and ? wildcards, case-insensitive
+to = "maps"           # folder inside the data folder
+```
+
+## `[runtime]`
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `scale` | `2` | Screen pixels per Mac pixel. `0` uses the scale the user last chose, 2 on first run |
+| `controls` | `"classic"` | `"classic"`: black-and-white System 7 buttons, check boxes and scroll bars. `"modern"`: flat Windows-style controls and grey dialog backgrounds |
+| `backend` | `"win32"` | `"win32"` or `"sdl2"` (window contents through SDL2; needs SDL2 for MinGW-w64) |
+| `screen_depth` | `32` | `8` reports a 256-colour indexed screen to games that insist on one. Pixels are 32-bit either way |
+| `enhancements_menu` | `false` | Add an Enhancements menu (UI scale 2x/3x) to the native menu bar |
+| `hooks` | `[]` | C files compiled into the game, relative to the game folder |
+| `init` | none | Function in the hooks, called once after the runtime registered its traps |
+
+## `[m68k]`
+
+| Key | Meaning |
+| --- | --- |
+| `extra_entries` | Addresses of functions the analysis cannot discover (reached only through computed pointers), e.g. `[0x23C54]` |
+| `switch_helpers` | Compiler `switch` helper routines that are followed by an inline jump table: `{ "0x2A8" = "swtw" }` maps an offset in `CODE 1` to the table kind (`swtw`, `swtl`, `swtr`). Aztec C programs are detected and need nothing here |
+
+## `[[m68k.patch]]` and `[[ppc.patch]]`
+
+Replace bytes of the original code before it is recompiled.
+
+```toml
+[[m68k.patch]]
+address = 0x285CC                 # address in the recompiler's layout (shown in generated C and traces)
+expect = "4eb900f007b2"           # what must be there now; the build stops if it is not
+replace = "4e714e714e71"          # same length
+comment = "do not wait for the intro sound"
+```
+
+`expect` protects against applying a patch to a different release of the game.

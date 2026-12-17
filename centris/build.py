@@ -1,0 +1,156 @@
+"""Build a game project: extract -> recompile to C -> compile with the Toolbox runtime -> link.
+
+    python -m centris build path/to/game
+"""
+import concurrent.futures
+import os
+import shutil
+import subprocess
+
+from . import extract
+from .layout import Layout
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+RUNTIME = os.path.join(ROOT, "runtime")
+
+COMMON = ["-std=gnu11", "-O3", "-g", "-fno-strict-aliasing"]
+RUNTIME_FLAGS = ["-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-missing-field-initializers",
+                 "-Wno-sign-compare", "-Wno-format-truncation", "-Werror"]
+GEN_FLAGS = ["-w"]
+LIBS = ["-lgdi32", "-lcomdlg32", "-lwinmm", "-luser32", "-Wl,--stack,67108864"]
+
+
+class BuildError(Exception):
+    pass
+
+
+def find_gcc():
+    for cand in (os.environ.get("CC"), shutil.which("gcc"), r"C:\ProgramData\mingw64\mingw64\bin\gcc.exe"):
+        if cand and os.path.exists(cand):
+            return cand
+    raise BuildError("gcc (MinGW-w64) not found: set CC or add it to PATH")
+
+
+def find_sdl2():
+    candidates = [os.environ["SDL2_DIR"]] if os.environ.get("SDL2_DIR") else []
+    candidates += [r"C:\msys64\mingw64", r"C:\ProgramData\mingw64\mingw64"]
+    for root in candidates:
+        inc = os.path.join(root, "include", "SDL2")
+        lib = os.path.join(root, "lib")
+        if os.path.exists(os.path.join(inc, "SDL.h")) and os.path.exists(os.path.join(lib, "libSDL2.dll.a")):
+            return {"include": inc, "lib": lib, "dll": os.path.join(root, "bin", "SDL2.dll")}
+    raise BuildError("SDL2 not found: install mingw-w64 SDL2 or set SDL2_DIR to its prefix "
+                     "(or use the win32 backend)")
+
+
+def detect_cpu(game, data_path):
+    if game.cpu:
+        return game.cpu
+    if data_path:
+        with open(data_path, "rb") as f:
+            if f.read(8) == b"Joy!peff":
+                return "ppc"
+    return "m68k"
+
+
+def generate(game, source=None, clean=False):
+    """Extract and recompile; returns (cpu, result of the back end's generate)."""
+    rsrc_path, data_path = extract.ensure_inputs(game, source, force=clean)
+    cpu = detect_cpu(game, data_path)
+    gen_dir = os.path.join(game.build_dir, "gen")
+    layout = Layout()
+    with open(rsrc_path, "rb") as f:
+        fork = f.read()
+    if cpu == "ppc":
+        if not data_path:
+            raise BuildError("cpu is ppc but the application has no PEF data fork")
+        from .ppc.gen import generate as gen
+        with open(data_path, "rb") as f:
+            result = gen(game, f.read(), rsrc_path, gen_dir, layout)
+    else:
+        from .m68k.gen import generate as gen
+        result = gen(game, fork, rsrc_path, gen_dir, layout)
+    return cpu, result
+
+
+def _newest(paths):
+    return max((os.path.getmtime(p) for p in paths if os.path.exists(p)), default=0)
+
+
+def _compile(gcc, src, obj, flags, deps):
+    if os.path.exists(obj) and os.path.getmtime(obj) >= _newest([src] + deps):
+        return None
+    r = subprocess.run([gcc] + COMMON + flags + ["-c", src, "-o", obj], capture_output=True, text=True)
+    if r.returncode != 0:
+        return f"{os.path.basename(src)}:\n{r.stdout}{r.stderr}"
+    if r.stderr.strip():
+        print(r.stderr.strip())
+    return None
+
+
+def build(game, clean=False, source=None, backend=None, exe=None, main_src=None, quiet=False):
+    """Build the game's executable and return its path.
+
+    main_src replaces the runtime's main.c (C unit tests link against the game this way) and
+    makes a console program instead of a windowed one."""
+    gcc = find_gcc()
+    backend = backend or os.environ.get("CENTRIS_BACKEND") or game.backend
+    sdl = find_sdl2() if backend == "sdl2" else None
+    gen_dir = os.path.join(game.build_dir, "gen")
+    obj_dir = os.path.join(game.build_dir, "obj")
+    if clean:
+        for sub in (gen_dir, obj_dir):
+            shutil.rmtree(sub, ignore_errors=True)
+    os.makedirs(obj_dir, exist_ok=True)
+    cpu, result = generate(game, source, clean)
+
+    include = ["-I", RUNTIME, "-I", gen_dir, f"-DRT_CPU_PPC={1 if cpu == 'ppc' else 0}"]
+    rt_flags = RUNTIME_FLAGS + include + (["-I", sdl["include"]] if sdl else [])
+    headers = [os.path.join(RUNTIME, f) for f in os.listdir(RUNTIME) if f.endswith((".h", ".inc"))]
+    headers += [os.path.join(gen_dir, f) for f in os.listdir(gen_dir) if f.endswith(".h")]
+    blobs = [os.path.join(gen_dir, f) for f in os.listdir(gen_dir) if f.endswith(".bin")]
+    blobs.append(os.path.join(game.build_dir, "app.rsrc"))
+    tag = f"{cpu}_{backend}_"
+    jobs = []
+    for f in sorted(os.listdir(RUNTIME)):
+        if not f.endswith(".c") or (main_src is not None and f == "main.c"):
+            continue
+        if f == ("plat_win32.c" if backend == "sdl2" else "plat_sdl.c"):
+            continue
+        jobs.append((os.path.join(RUNTIME, f), os.path.join(obj_dir, "rt_" + tag + f[:-2] + ".o"), rt_flags, headers))
+    for f in sorted(os.listdir(gen_dir)):
+        if f.endswith((".c", ".S")):
+            flags = (rt_flags if f in ("game.c", "blobs.c", "image.c") else GEN_FLAGS + include)
+            deps = headers + (blobs if f.endswith(".S") else [])
+            jobs.append((os.path.join(gen_dir, f), os.path.join(obj_dir, "gen_" + f.replace(".", "_") + ".o"), flags, deps))
+    for hook in game.hooks:
+        src = game.path(hook)
+        if not os.path.exists(src):
+            raise BuildError(f"[runtime] hooks: {src} not found")
+        jobs.append((src, os.path.join(obj_dir, "hook_" + tag + os.path.splitext(os.path.basename(src))[0] + ".o"), rt_flags, headers))
+    if main_src:
+        main_obj = "main_" + tag + os.path.splitext(os.path.basename(main_src))[0] + ".o"
+        jobs.append((main_src, os.path.join(obj_dir, main_obj), rt_flags, headers))
+
+    errors = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as ex:
+        for err in ex.map(lambda j: _compile(gcc, *j), jobs):
+            if err:
+                errors.append(err)
+    if errors:
+        raise BuildError("compile failed\n" + "\n".join(errors))
+
+    exe = exe or game.exe_path
+    libs = (["-L", sdl["lib"], "-lmingw32", "-lSDL2main", "-lSDL2"] if sdl else []) + LIBS
+    gui = ["-mwindows"] if main_src is None else []   # the game opens no console window; unit tests do
+    r = subprocess.run([gcc, "-o", exe] + [j[1] for j in jobs] + libs + gui, capture_output=True, text=True)
+    if r.returncode != 0:
+        raise BuildError("link failed\n" + r.stdout + r.stderr)
+    if sdl and os.path.exists(sdl["dll"]):
+        dest = os.path.join(os.path.dirname(os.path.abspath(exe)), "SDL2.dll")
+        if os.path.abspath(sdl["dll"]) != os.path.abspath(dest):
+            shutil.copyfile(sdl["dll"], dest)
+    extract.copy_data_files(game, os.path.join(os.path.dirname(os.path.abspath(exe)), game.data_dir))
+    if not quiet:
+        print(f"built {exe} ({cpu}, {backend} backend)")
+    return exe

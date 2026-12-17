@@ -1,0 +1,997 @@
+/* Window Manager: window list, per-window pixels, update regions and the native windows that
+ * show them. Each Mac window is a native window with a native frame, so the Mac frames, the
+ * desktop and window dragging are left to Windows; native actions reach the game as clicks. */
+#include "wm.h"
+#include "ui_theme.h"
+
+typedef struct {
+    uint32_t w;
+    int owns_storage;
+    int seq;           /* creation order */
+    HRgn vis_cont;     /* global: the content while visible, empty while hidden */
+    Rect user_state;
+    int zoomed;
+    uint32_t buf;      /* the content's own 32-bit pixels, in the pixel area */
+    int bw, bh;
+    int host;          /* native window, 0 when headless or virtual */
+    int host_visible;
+    int background;    /* the game's desktop/Background window: virtual, never a native window */
+} WinInfo;
+
+#define MAXWIN 64
+static WinInfo wins[MAXWIN];
+static int nwins, next_seq;
+static uint32_t wmgr_port;
+
+typedef struct { uint32_t w; int activate; } PendingAct;
+static PendingAct pending[16];
+static int npending;
+static uint32_t last_front;
+
+static uint32_t main_win, host_front;
+static int from_host;   /* applying a change the user made to a native window */
+
+/* the mouse-down the game is handling, as noted when it was handed over */
+static struct {
+    int valid;
+    Point where;
+    uint32_t win;
+    int part;
+    uint32_t result;
+} click;
+
+static WinInfo *info(uint32_t w) {
+    for (int i = 0; i < nwins; i++)
+        if (wins[i].w == w) return &wins[i];
+    return NULL;
+}
+
+uint32_t wm_front(void) {
+    for (uint32_t w = RD32(LM_WindowList); w; w = RD32(w + W_NEXT))
+        if (RD8(w + W_VISIBLE)) return w;
+    return 0;
+}
+
+int wm_is_window(uint32_t w) { return w && info(w) != NULL; }
+void wm_move_window_to(uint32_t w, int h, int v);
+
+int wm_proc_id(uint32_t w) { return (int)(RD32(w + W_DEFPROC) & 0xFFFF); }
+
+Rect wm_content_global(uint32_t w) { return rgn_bbox(RD32(w + W_CONT)); }
+
+static Rect struct_rect(int proc, Rect c) {
+    switch (proc) {
+    case 1: return mkrect(c.top - 8, c.left - 8, c.bottom + 8, c.right + 8);
+    case 2: return mkrect(c.top - 1, c.left - 1, c.bottom + 1, c.right + 1);
+    case 3: return mkrect(c.top - 1, c.left - 1, c.bottom + 3, c.right + 3);
+    case 5: return mkrect(c.top - 22, c.left - 4, c.bottom + 5, c.right + 5);
+    default: return mkrect(c.top - 19, c.left - 1, c.bottom + 2, c.right + 2);
+    }
+}
+
+static int has_grow(int proc) { return proc == 0 || proc == 8; }
+
+static void calc_regions(uint32_t w) {
+    Rect c = wm_content_global(w);
+    rgn_set_rect(RD32(w + W_STRUC), struct_rect(wm_proc_id(w), c));
+}
+
+/* ---- the pixel area: each window's content, first fit ------------------------------------- */
+typedef struct { uint32_t addr, size; } PxBlock;
+static PxBlock px_used[MAXWIN];
+static int npx_used;
+
+static uint32_t px_alloc(uint32_t size) {
+    size = (size + 0xFFFu) & ~0xFFFu;
+    uint32_t at = LAYOUT_PIXELS_START;
+    for (;;) {
+        int clash = -1;
+        for (int i = 0; i < npx_used; i++)
+            if (at < px_used[i].addr + px_used[i].size && px_used[i].addr < at + size) { clash = i; break; }
+        if (clash < 0) break;
+        at = px_used[clash].addr + px_used[clash].size;
+    }
+    if (at + size > LAYOUT_PIXELS_END || npx_used == MAXWIN) return 0;
+    px_used[npx_used++] = (PxBlock){at, size};
+    return at;
+}
+
+static void px_free(uint32_t addr) {
+    for (int i = 0; i < npx_used; i++)
+        if (px_used[i].addr == addr) { px_used[i] = px_used[--npx_used]; return; }
+}
+
+/* (Re)size a window's pixels, keeping what overlaps and making the rest white. */
+static int alloc_pixels(WinInfo *wi, int width, int height) {
+    if (width < 1) width = 1;
+    if (height < 1) height = 1;
+    uint32_t nb = px_alloc((uint32_t)width * (uint32_t)height * 4);
+    if (!nb) {
+        rt_warn_once("pixels", "no room for a %dx%d window", width, height);
+        return 0;
+    }
+    for (int y = 0; y < height; y++)
+        for (int x = 0; x < width; x++) {
+            uint32_t v = 0xFFFFFF;
+            if (wi->buf && x < wi->bw && y < wi->bh) v = PX_RD32(wi->buf + (uint32_t)(y * wi->bw + x) * 4);
+            PX_WR32(nb + (uint32_t)(y * width + x) * 4, v);
+        }
+    if (wi->buf) px_free(wi->buf);
+    wi->buf = nb;
+    wi->bw = width;
+    wi->bh = height;
+    return 1;
+}
+
+int wm_window_surface(uint32_t bm, Surface *s) {
+    for (int i = 0; i < nwins; i++) {
+        uint32_t w = wins[i].w;
+        uint32_t wbm = port_is_color(w) ? deref(RD32(w + CPORT_PIXMAP)) : w + 2;
+        if (wbm != bm || !wins[i].buf) continue;
+        Rect b = rd_rect(bm + 6), c = wm_content_global(w);
+        int top = c.top + b.top, left = c.left + b.left;
+        s->base = wins[i].buf;
+        s->rowBytes = wins[i].bw * 4;
+        s->depth = 32;
+        s->ctab = 0;
+        s->bounds = mkrect(top, left, top + wins[i].bh, left + wins[i].bw);
+        return 1;
+    }
+    return 0;
+}
+
+uint32_t wm_content_pixel(uint32_t w, int h, int v) {
+    WinInfo *wi = info(w);
+    if (!wi || h < 0 || v < 0 || h >= wi->bw || v >= wi->bh) return 0xFFFFFFFFu;
+    return PX_RD32(wi->buf + (uint32_t)(v * wi->bw + h) * 4) & 0xFFFFFF;
+}
+
+/* what a Mac screen would show: the frontmost window's content, otherwise the screen itself */
+uint32_t wm_screen_pixel(int h, int v) {
+    for (uint32_t w = RD32(LM_WindowList); w; w = RD32(w + W_NEXT)) {
+        WinInfo *wi = info(w);
+        if (!wi || wi->background || !RD8(w + W_VISIBLE)) continue;
+        Rect c = wm_content_global(w);
+        if (pt_in_rect((Point){(int16_t)v, (int16_t)h}, c)) return wm_content_pixel(w, h - c.left, v - c.top);
+    }
+    if (h < 0 || v < 0 || h >= SCREEN_BUF_W || v >= SCREEN_BUF_H) return 0x808080;
+    return RD32(LAYOUT_SCREEN_BASE + (uint32_t)(v * SCREEN_BUF_W + h) * 4) & 0xFFFFFF;
+}
+
+static void fill_white(WinInfo *wi, const HRgn *global) {
+    Rect c = wm_content_global(wi->w);
+    uint32_t bg = rt_game.modern_controls && dialog_is(wi->w) ? UI_DIALOG_BG : UI_WINDOW_BG;
+    for (int y = global->top; y < global->bottom; y++) {
+        const int16_t *xs;
+        int n = hr_row(global, y, &xs), py = y - c.top;
+        if (py < 0 || py >= wi->bh) continue;
+        for (int i = 0; i + 1 < n; i += 2)
+            for (int x = xs[i]; x < xs[i + 1]; x++) {
+                int px = x - c.left;
+                if (px >= 0 && px < wi->bw) PX_WR32(wi->buf + (uint32_t)(py * wi->bw + px) * 4, bg);
+            }
+    }
+}
+
+/* ---- native windows ----------------------------------------------------------------------- */
+static void host_frame(WinInfo *wi) {
+    if (wi->host && !from_host) plat_win_set_frame(wi->host, wm_content_global(wi->w), wi->buf, wi->bw, wi->bh);
+}
+
+/* The main window carries the menu bar. By default that is the zoomable document window once
+ * there is one, before that the oldest visible window with a close box, and only failing those
+ * a panel. A game whose windows do not fit that pattern ranks them itself with
+ * wm_main_rank_hook (higher wins, 0 excludes the window, negative keeps the default). */
+int (*wm_main_rank_hook)(uint32_t w);
+int wm_all_dialogs_modal;
+
+static int main_score(uint32_t w) {
+    WinInfo *wi = info(w);
+    if (!wi || wi->background || !RD8(w + W_VISIBLE) || dialog_is(w)) return 0;
+    if (wm_main_rank_hook) {
+        int r = wm_main_rank_hook(w);
+        if (r >= 0) return r;
+    }
+    if (wm_proc_id(w) == 8) return 3;
+    return RD8(w + W_GOAWAY) ? 2 : 1;
+}
+
+static uint32_t choose_main(void) {
+    WinInfo *best = NULL;
+    int best_score = 0;
+    for (int i = 0; i < nwins; i++) {
+        int score = main_score(wins[i].w);
+        if (score > best_score || (score && score == best_score && wins[i].seq < best->seq)) {
+            best = &wins[i];
+            best_score = score;
+        }
+    }
+    int cur = main_score(main_win);
+    if (cur && cur >= best_score) return main_win;
+    if (best) return best->w;
+    uint32_t f = wm_front();
+    WinInfo *fi = f ? info(f) : NULL;
+    if (fi && fi->host && !fi->background) return f;
+    return 0;
+}
+
+/* The frontmost real (non-virtual) window, used for native activation and modality. */
+static uint32_t native_front(void) {
+    for (uint32_t w = RD32(LM_WindowList); w; w = RD32(w + W_NEXT)) {
+        WinInfo *wi = info(w);
+        if (wi && wi->host && !wi->background && RD8(w + W_VISIBLE)) return w;
+    }
+    return 0;
+}
+
+uint32_t wm_main_window(void) { return main_win; }
+
+void wm_note_draw(uint32_t port) {
+    WinInfo *wi = info(port);
+    if (wi && wi->host) plat_win_dirty(wi->host);
+}
+
+static void host_sync(void) {
+    if (plat_headless) return;
+    uint32_t f = native_front();
+    uint32_t m = choose_main();
+    if (m != main_win) {
+        main_win = m;
+        plat_win_set_main(m ? info(m)->host : 0);
+    }
+    /* A front dialog with a modal frame (or any dialog, for games that set wm_all_dialogs_modal)
+     * disables the real windows behind it, as native modal dialogs do. Windows are enabled before
+     * and disabled after the dialog is shown or hidden, so activation stays with us. */
+    int proc = f ? wm_proc_id(f) : 0;
+    int modal = f && dialog_is(f) && (wm_all_dialogs_modal || proc == 1 || proc == 2 || proc == 3 || proc == 5);
+    for (int i = 0; i < nwins; i++)
+        if (!modal || wins[i].w == f) plat_win_enable(wins[i].host, 1);
+    for (int i = 0; i < nwins; i++) {
+        WinInfo *wi = &wins[i];
+        int vis = RD8(wi->w + W_VISIBLE) != 0;
+        if (vis != wi->host_visible) {
+            wi->host_visible = vis;
+            plat_win_show(wi->host, vis, vis && wi->w == f && !from_host);
+        }
+    }
+    if (f != host_front) {
+        host_front = f;
+        if (f && !from_host) plat_win_activate(info(f)->host);
+    }
+    for (int i = 0; i < nwins; i++)
+        if (modal && wins[i].w != f) plat_win_enable(wins[i].host, 0);
+}
+
+/* ---- layout ------------------------------------------------------------------------------- */
+static void set_port_vis(uint32_t w, const HRgn *vc) {
+    Rect ct = wm_content_global(w);
+    HRgn local;
+    hr_init(&local);
+    hr_copy(&local, vc);
+    hr_offset(&local, -ct.left, -ct.top);
+    hr_to_mac(&local, RD32(w + PORT_VIS));
+    hr_free(&local);
+}
+
+/* Windows never hide one another's pixels: a window sees its whole content while it is shown.
+ * Content that becomes visible (shown, or grown) is erased and added to the update region. */
+static void layout(void) {
+    for (int i = 0; i < nwins; i++) {
+        WinInfo *wi = &wins[i];
+        uint32_t w = wi->w;
+        HRgn nvc, exposed;
+        hr_init(&nvc);
+        hr_init(&exposed);
+        if (RD8(w + W_VISIBLE)) hr_from_rect(&nvc, wm_content_global(w));
+        hr_op(&exposed, &nvc, &wi->vis_cont, HR_DIFF);
+        if (!hr_is_empty(&exposed)) {
+            fill_white(wi, &exposed);
+            wm_invalidate_global(w, &exposed);
+        }
+        hr_copy(&wi->vis_cont, &nvc);
+        set_port_vis(w, &nvc);
+        hr_free(&nvc);
+        hr_free(&exposed);
+    }
+    host_sync();
+
+    uint32_t f = wm_front();
+    if (f != last_front) {
+        if (last_front && info(last_front) && npending < 16) pending[npending++] = (PendingAct){last_front, 0};
+        if (f && npending < 16) pending[npending++] = (PendingAct){f, 1};
+        last_front = f;
+    }
+}
+
+void wm_redraw_all(void) { layout(); }
+
+void wm_invalidate_global(uint32_t w, const HRgn *global) {
+    uint32_t u = RD32(w + W_UPDATE);
+    HRgn cur, cont;
+    hr_init(&cur);
+    hr_init(&cont);
+    hr_from_mac(&cur, u);
+    hr_from_mac(&cont, RD32(w + W_CONT));
+    HRgn add;
+    hr_init(&add);
+    hr_op(&add, global, &cont, HR_SECT);
+    hr_op(&cur, &cur, &add, HR_UNION);
+    hr_to_mac(&cur, u);
+    hr_free(&cur);
+    hr_free(&cont);
+    hr_free(&add);
+}
+
+/* ---- list management ------------------------------------------------------------------------ */
+static void unlink_window(uint32_t w) {
+    uint32_t prev = 0;
+    for (uint32_t x = RD32(LM_WindowList); x; prev = x, x = RD32(x + W_NEXT)) {
+        if (x == w) {
+            if (prev) WR32(prev + W_NEXT, RD32(w + W_NEXT));
+            else WR32(LM_WindowList, RD32(w + W_NEXT));
+            WR32(w + W_NEXT, 0);
+            return;
+        }
+    }
+}
+
+static void link_window(uint32_t w, uint32_t behind) {
+    if (behind == 0xFFFFFFFFu || !RD32(LM_WindowList)) {
+        WR32(w + W_NEXT, RD32(LM_WindowList));
+        WR32(LM_WindowList, w);
+        return;
+    }
+    uint32_t x = RD32(LM_WindowList);
+    if (behind == 0) {
+        while (RD32(x + W_NEXT)) x = RD32(x + W_NEXT);
+        WR32(x + W_NEXT, w);
+        WR32(w + W_NEXT, 0);
+        return;
+    }
+    WR32(w + W_NEXT, RD32(behind + W_NEXT));
+    WR32(behind + W_NEXT, w);
+}
+
+static void rehilite(void) {
+    uint32_t f = wm_front();
+    for (uint32_t w = RD32(LM_WindowList); w; w = RD32(w + W_NEXT)) WR8(w + W_HILITED, w == f);
+}
+
+/* The port's bitmap keeps the Mac's screen-shaped bounds (local and global coordinates relate
+ * through them); drawing reaches the window's own pixels through wm_window_surface. */
+static void set_port_bounds(uint32_t w, Rect content) {
+    Rect pr = rd_rect(w + PORT_RECT);
+    Rect pb = mkrect(pr.top - content.top, pr.left - content.left, pr.top - content.top + SCREEN_H,
+                     pr.left - content.left + SCREEN_W);
+    if (port_is_color(w)) wr_rect(deref(RD32(w + CPORT_PIXMAP)) + 6, pb);
+    else wr_rect(w + 8, pb);
+}
+
+uint32_t wm_new_window(uint32_t storage, Rect bounds, const char *title, int visible, int procID,
+                       uint32_t behind, int goAway, uint32_t refCon, int color) {
+    int owns = 0;
+    if (!storage) {
+        storage = mm_new_ptr(W_SIZE + 16);
+        owns = 1;
+    }
+    if (nwins >= MAXWIN) rt_fatal("too many windows");
+    if (rt_trace_traps)
+        rt_log("  window '%s' proc %d (%d,%d)-(%d,%d) visible %d goAway %d", title ? title : "", procID, bounds.left,
+               bounds.top, bounds.right, bounds.bottom, visible, goAway);
+    port_init(storage, color);
+    memset(mem + storage + PORT_SIZE, 0, W_SIZE - PORT_SIZE);
+    int w = bounds.right - bounds.left, h = bounds.bottom - bounds.top;
+    wr_rect(storage + PORT_RECT, mkrect(0, 0, h, w));
+    set_port_bounds(storage, bounds);
+    WR16(storage + PORT_TXFONT, 0);
+    WR16(storage + W_KIND, 8);
+    WR8(storage + W_VISIBLE, 0);
+    WR8(storage + W_GOAWAY, goAway ? 0xFF : 0);
+    WR32(storage + W_STRUC, rgn_new());
+    WR32(storage + W_CONT, rgn_new());
+    WR32(storage + W_UPDATE, rgn_new());
+    WR32(storage + W_DEFPROC, (uint32_t)procID & 0xFFFF);
+    uint32_t th = mm_new_handle(256);
+    c_to_pstr(title ? title : "", deref(th));
+    WR32(storage + W_TITLE, th);
+    WR16(storage + W_TITLEW, (uint16_t)text_width(0, 12, 0, (const uint8_t *)(title ? title : ""), (int)strlen(title ? title : "")));
+    WR32(storage + W_REFCON, refCon);
+    rgn_set_rect(RD32(storage + W_CONT), bounds);
+    calc_regions(storage);
+    WinInfo *wi = &wins[nwins++];
+    memset(wi, 0, sizeof *wi);
+    wi->w = storage;
+    wi->owns_storage = owns;
+    wi->seq = next_seq++;
+    wi->background = procID == 2 && !visible && !goAway && rect_empty(bounds);
+    hr_init(&wi->vis_cont);
+    wi->user_state = bounds;
+    if (!alloc_pixels(wi, w, h)) rt_fatal("no room for a %dx%d window", w, h);
+    if (!wi->background) {
+        wi->host = plat_win_create(storage, procID, goAway, title ? title : "");
+        host_frame(wi);
+    }
+    link_window(storage, behind);
+    qd_set_port(storage);
+    if (visible) {
+        WR8(storage + W_VISIBLE, 1);
+        rehilite();
+        layout();
+    } else {
+        set_port_vis(storage, &wi->vis_cont);
+    }
+    return storage;
+}
+
+void wm_dispose(uint32_t w, int free_storage) {
+    WinInfo *wi = info(w);
+    if (!wi) return;
+    ctl_dispose_all(w);
+    int was_visible = RD8(w + W_VISIBLE);
+    WR8(w + W_VISIBLE, 0);
+    unlink_window(w);
+    if (was_visible) {
+        rehilite();
+        layout();
+    }
+    if (last_front == w) last_front = 0;
+    if (host_front == w) host_front = 0;
+    if (main_win == w) {
+        main_win = 0;
+        plat_win_set_main(0);
+    }
+    if (click.win == w) click.valid = 0;
+    for (int i = 0; i < npending; i++)
+        if (pending[i].w == w) { memmove(&pending[i], &pending[i + 1], sizeof(PendingAct) * (npending - i - 1)); npending--; i--; }
+    plat_win_destroy(wi->host);
+    hr_free(&wi->vis_cont);
+    px_free(wi->buf);
+    int owns = wi->owns_storage;
+    *wi = wins[--nwins];
+    rgn_dispose(RD32(w + W_STRUC));
+    rgn_dispose(RD32(w + W_CONT));
+    rgn_dispose(RD32(w + W_UPDATE));
+    rgn_dispose(RD32(w + PORT_VIS));
+    rgn_dispose(RD32(w + PORT_CLIP));
+    mm_dispose_handle(RD32(w + W_TITLE));
+    if (qd_port() == w) qd_set_port(wmgr_port);
+    if (free_storage && owns) mm_dispose_ptr(w);
+}
+
+void wm_show(uint32_t w, int show) {
+    if (!info(w) || (RD8(w + W_VISIBLE) != 0) == (show != 0)) return;
+    WR8(w + W_VISIBLE, show ? 1 : 0);
+    rehilite();
+    layout();
+}
+
+static void bring_to_front(uint32_t w) {
+    if (RD32(LM_WindowList) != w) {
+        unlink_window(w);
+        link_window(w, 0xFFFFFFFFu);
+    }
+    rehilite();
+    layout();
+}
+
+void wm_select(uint32_t w) {
+    if (info(w)) bring_to_front(w);
+}
+
+static void move_window(uint32_t w, int h, int v, int front) {
+    Rect c = wm_content_global(w);
+    int dh = h - c.left, dv = v - c.top;
+    if (dh || dv) {
+        rgn_offset(RD32(w + W_CONT), dh, dv);
+        rgn_offset(RD32(w + W_STRUC), dh, dv);
+        rgn_offset(RD32(w + W_UPDATE), dh, dv);
+        set_port_bounds(w, wm_content_global(w));
+        hr_offset(&info(w)->vis_cont, dh, dv);
+        host_frame(info(w));
+    }
+    if (front && RD32(LM_WindowList) != w) {
+        unlink_window(w);
+        link_window(w, 0xFFFFFFFFu);
+        rehilite();
+    }
+    layout();
+}
+
+static void size_window(uint32_t w, int width, int height) {
+    WinInfo *wi = info(w);
+    if (!alloc_pixels(wi, width, height)) {
+        host_frame(wi);
+        return;
+    }
+    Rect c = wm_content_global(w);
+    rgn_set_rect(RD32(w + W_CONT), mkrect(c.top, c.left, c.top + height, c.left + width));
+    Rect pr = rd_rect(w + PORT_RECT);
+    wr_rect(w + PORT_RECT, mkrect(pr.top, pr.left, pr.top + height, pr.left + width));
+    calc_regions(w);
+    host_frame(wi);
+    layout();
+}
+
+void wm_host_moved(uint32_t w, int h, int v) {
+    if (!info(w)) return;
+    from_host = 1;
+    move_window(w, h, v, 0);
+    from_host = 0;
+}
+
+void wm_move_window_to(uint32_t w, int h, int v) {
+    if (info(w)) move_window(w, h, v, 0);
+}
+
+void wm_host_activated(uint32_t w) {
+    if (!info(w) || !RD8(w + W_VISIBLE) || wm_front() == w) return;
+    from_host = 1;
+    bring_to_front(w);
+    from_host = 0;
+}
+
+uint32_t wm_find_by_title(const char *title) {
+    for (int i = 0; i < nwins; i++)
+        if (!wins[i].background && pstr_eq_ci(deref(RD32(wins[i].w + W_TITLE)), title)) return wins[i].w;
+    return 0;
+}
+
+/* Test hook: one line per Mac window, including the virtual background window. */
+void wm_debug_dump(FILE *f) {
+    uint32_t front = wm_front();
+    for (int i = 0; i < nwins; i++) {
+        WinInfo *wi = &wins[i];
+        char title[256];
+        pstr_to_c(deref(RD32(wi->w + W_TITLE)), title, sizeof title);
+        Rect c = wm_content_global(wi->w);
+        fprintf(f, "mac|title=%s|visible=%d|native=%d|background=%d|main=%d|front=%d|proc=%d|content=%d,%d,%d,%d\n",
+                title, RD8(wi->w + W_VISIBLE) ? 1 : 0, wi->host ? 1 : 0, wi->background, wi->w == main_win,
+                wi->w == front, wm_proc_id(wi->w), c.left, c.top, c.right, c.bottom);
+    }
+}
+
+/* ---- hit testing ------------------------------------------------------------------------------ */
+void wm_note_mouse_down(const HostEvent *e) {
+    click.valid = 1;
+    click.where = e->where;
+    click.win = e->win;
+    click.part = e->part;
+    click.result = e->result;
+}
+
+static int noted(Point pt) { return click.valid && click.where.h == pt.h && click.where.v == pt.v; }
+
+uint32_t wm_take_menu_choice(Point where) {
+    if (!noted(where) || click.part != inMenuBar) return 0;
+    click.part = 0;
+    return click.result;
+}
+
+static int part_in(uint32_t w, Point pt) {
+    Rect ct = wm_content_global(w);
+    if (!pt_in_rect(pt, ct)) return inDesk;
+    if (has_grow(wm_proc_id(w)) && pt.h >= ct.right - 15 && pt.v >= ct.bottom - 15 && RD8(w + W_HILITED)) return inGrow;
+    return inContent;
+}
+
+static int find_part(Point pt, uint32_t *win) {
+    *win = 0;
+    if (noted(pt) && click.part == inMenuBar) return inMenuBar;
+    if (noted(pt) && click.win && info(click.win) && RD8(click.win + W_VISIBLE)) {
+        int part = click.part ? click.part : part_in(click.win, pt);
+        if (part != inDesk) *win = click.win;
+        return part;
+    }
+    for (uint32_t w = RD32(LM_WindowList); w; w = RD32(w + W_NEXT)) {
+        WinInfo *wi = info(w);
+        if (!wi || wi->background || !RD8(w + W_VISIBLE) || !pt_in_rect(pt, wm_content_global(w))) continue;
+        *win = w;
+        return part_in(w, pt);
+    }
+    return inDesk;
+}
+
+int wm_find(Point pt, uint32_t *win) {
+    int part = find_part(pt, win);
+    if (*win && (int16_t)RD16(*win + W_KIND) < 0 && part >= inContent) return inSysWindow;
+    return part;
+}
+
+int wm_find_part(Point pt, uint32_t *win) { return find_part(pt, win); }
+
+/* a native close button or zoom: answered once, for the window it was noted for */
+static int take_native_part(uint32_t w, int part) {
+    if (!click.valid || click.win != w || click.part != part) return 0;
+    click.part = 0;
+    return 1;
+}
+
+int wm_next_update(uint32_t *win) {
+    for (uint32_t w = RD32(LM_WindowList); w; w = RD32(w + W_NEXT)) {
+        WinInfo *wi = info(w);
+        if (!wi || wi->background || !RD8(w + W_VISIBLE)) continue;
+        if (!rgn_is_empty(RD32(w + W_UPDATE))) { *win = w; return 1; }
+    }
+    return 0;
+}
+
+int wm_next_activate(uint32_t *win, int *activate) {
+    if (!npending) return 0;
+    *win = pending[0].w;
+    *activate = pending[0].activate;
+    memmove(pending, pending + 1, sizeof(PendingAct) * (npending - 1));
+    npending--;
+    return 1;
+}
+
+void wm_track_pump(void) {
+    ticks_update();
+    plat_pump(10);
+    plat_present();
+}
+
+/* ---- traps ------------------------------------------------------------------------------------- */
+static uint32_t get_wmgr_port(void) {
+    if (!wmgr_port) {
+        wmgr_port = sys_alloc(PORT_SIZE);
+        port_init(wmgr_port, 1);
+        WR32(LM_WMgrPort, wmgr_port);
+    }
+    return wmgr_port;
+}
+
+void t_InitWindows(uint32_t op) {
+    (void)op;
+    get_wmgr_port();
+    uint32_t gray = rgn_new();
+    rgn_set_rect(gray, mkrect(MBAR_H, 0, SCREEN_H, SCREEN_W));
+    WR32(LM_GrayRgn, gray);
+    WR32(LM_WindowList, 0);
+    wm_redraw_all();
+    qd_set_port(wmgr_port);
+}
+
+void t_GetWMgrPort(uint32_t op) { (void)op; WR32(pop_l(), get_wmgr_port()); }
+
+static void new_window_common(int color) {
+    uint32_t refCon = pop_l();
+    int goAway = pop_bool();
+    uint32_t behind = pop_l();
+    int16_t proc = pop_w();
+    int visible = pop_bool();
+    uint32_t title = pop_l();
+    Rect b = rd_rect(pop_l());
+    uint32_t storage = pop_l();
+    char t[256];
+    pstr_to_c(title, t, sizeof t);
+    ret_l(wm_new_window(storage, b, t, visible, proc, behind, goAway, refCon, color));
+}
+void t_NewWindow(uint32_t op) { (void)op; new_window_common(0); }
+void t_NewCWindow(uint32_t op) { (void)op; new_window_common(1); }
+
+static void get_new_window_common(int color) {
+    uint32_t behind = pop_l(), storage = pop_l();
+    int16_t id = pop_w();
+    uint32_t len;
+    const uint8_t *d = rsrc_raw(FOURCC('W', 'I', 'N', 'D'), id, &len);
+    if (!d) { ret_l(0); return; }
+    Rect b = mkrect((int16_t)((d[0] << 8) | d[1]), (int16_t)((d[2] << 8) | d[3]), (int16_t)((d[4] << 8) | d[5]), (int16_t)((d[6] << 8) | d[7]));
+    int proc = (int16_t)((d[8] << 8) | d[9]);
+    int vis = d[10];
+    int goaway = d[12];
+    uint32_t refcon = ((uint32_t)d[14] << 24) | ((uint32_t)d[15] << 16) | ((uint32_t)d[16] << 8) | d[17];
+    char t[256];
+    int n = d[18];
+    memcpy(t, d + 19, n);
+    t[n] = 0;
+    ret_l(wm_new_window(storage, b, t, vis, proc, behind, goaway, refcon, color));
+}
+void t_GetNewWindow(uint32_t op) { (void)op; get_new_window_common(0); }
+void t_GetNewCWindow(uint32_t op) { (void)op; get_new_window_common(1); }
+
+void t_CloseWindow(uint32_t op) { (void)op; wm_dispose(pop_l(), 0); }
+void t_DisposeWindow(uint32_t op) { (void)op; wm_dispose(pop_l(), 1); }
+void t_ShowWindow(uint32_t op) { (void)op; wm_show(pop_l(), 1); }
+void t_HideWindow(uint32_t op) { (void)op; wm_show(pop_l(), 0); }
+void t_ShowHide(uint32_t op) { (void)op; int s = pop_bool(); wm_show(pop_l(), s); }
+void t_SelectWindow(uint32_t op) { (void)op; wm_select(pop_l()); }
+void t_BringToFront(uint32_t op) { (void)op; wm_select(pop_l()); }
+void t_SendBehind(uint32_t op) {
+    (void)op;
+    uint32_t behind = pop_l(), w = pop_l();
+    unlink_window(w);
+    link_window(w, behind);
+    rehilite();
+    layout();
+}
+void t_HiliteWindow(uint32_t op) {
+    (void)op;
+    int f = pop_bool();
+    WR8(pop_l() + W_HILITED, f);
+}
+void t_FrontWindow(uint32_t op) { (void)op; ret_l(wm_front()); }
+void t_SetWTitle(uint32_t op) {
+    (void)op;
+    uint32_t t = pop_l(), w = pop_l();
+    uint32_t th = RD32(w + W_TITLE);
+    memcpy(mem + deref(th), mem + t, RD8(t) + 1);
+    WinInfo *wi = info(w);
+    if (wi) {
+        char title[256];
+        pstr_to_c(t, title, sizeof title);
+        plat_win_set_title(wi->host, title);
+    }
+}
+void t_GetWTitle(uint32_t op) {
+    (void)op;
+    uint32_t t = pop_l(), w = pop_l();
+    uint32_t s = deref(RD32(w + W_TITLE));
+    memcpy(mem + t, mem + s, RD8(s) + 1);
+}
+void t_SetWRefCon(uint32_t op) { (void)op; uint32_t v = pop_l(), w = pop_l(); WR32(w + W_REFCON, v); }
+void t_GetWRefCon(uint32_t op) { (void)op; uint32_t w = pop_l(); ret_l(RD32(w + W_REFCON)); }
+void t_SetWindowPic(uint32_t op) { (void)op; uint32_t p = pop_l(), w = pop_l(); WR32(w + W_PIC, p); }
+void t_GetWindowPic(uint32_t op) { (void)op; uint32_t w = pop_l(); ret_l(RD32(w + W_PIC)); }
+void t_MoveWindow(uint32_t op) {
+    (void)op;
+    int front = pop_bool();
+    int16_t v = pop_w(), h = pop_w();
+    uint32_t w = pop_l();
+    if (info(w)) move_window(w, h, v, front);
+}
+void t_SizeWindow(uint32_t op) {
+    (void)op;
+    pop_bool();
+    int16_t hgt = pop_w(), wid = pop_w();
+    uint32_t w = pop_l();
+    if (info(w) && wid > 0 && hgt > 0) size_window(w, wid, hgt);
+}
+
+static void port_local_to_global_rgn(uint32_t port, HRgn *r) {
+    Point o = port_origin(port);
+    hr_offset(r, -o.h, -o.v);
+}
+
+static void inval(uint32_t rgnOrRect, int isRect, int valid) {
+    uint32_t port = qd_port();
+    if (!info(port)) return;
+    HRgn r;
+    hr_init(&r);
+    if (isRect) hr_from_rect(&r, rd_rect(rgnOrRect));
+    else hr_from_mac(&r, rgnOrRect);
+    port_local_to_global_rgn(port, &r);
+    if (valid) {
+        uint32_t u = RD32(port + W_UPDATE);
+        HRgn cur;
+        hr_init(&cur);
+        hr_from_mac(&cur, u);
+        hr_op(&cur, &cur, &r, HR_DIFF);
+        hr_to_mac(&cur, u);
+        hr_free(&cur);
+    } else {
+        wm_invalidate_global(port, &r);
+    }
+    hr_free(&r);
+}
+void t_InvalRect(uint32_t op) { (void)op; inval(pop_l(), 1, 0); }
+void t_InvalRgn(uint32_t op) { (void)op; inval(pop_l(), 0, 0); }
+void t_ValidRect(uint32_t op) { (void)op; inval(pop_l(), 1, 1); }
+void t_ValidRgn(uint32_t op) { (void)op; inval(pop_l(), 0, 1); }
+
+void t_BeginUpdate(uint32_t op) {
+    (void)op;
+    uint32_t w = pop_l();
+    WinInfo *wi = info(w);
+    if (!wi) return;
+    HRgn u;
+    hr_init(&u);
+    hr_from_mac(&u, RD32(w + W_UPDATE));
+    hr_op(&u, &u, &wi->vis_cont, HR_SECT);
+    set_port_vis(w, &u);
+    hr_free(&u);
+    rgn_set_rect(RD32(w + W_UPDATE), mkrect(0, 0, 0, 0));
+}
+void t_EndUpdate(uint32_t op) {
+    (void)op;
+    uint32_t w = pop_l();
+    WinInfo *wi = info(w);
+    if (wi) set_port_vis(w, &wi->vis_cont);
+}
+
+void t_DrawGrowIcon(uint32_t op) {
+    (void)op;
+    uint32_t w = pop_l();
+    if (!has_grow(wm_proc_id(w))) return;
+    DrawCtx c;
+    ctx_from_port(&c, w);
+    Rect pr = port_rect(w);
+    ctx_solid_rect(&c, mkrect(pr.top, pr.right - 16, pr.bottom, pr.right - 15), 0);
+    ctx_solid_rect(&c, mkrect(pr.bottom - 16, pr.left, pr.bottom - 15, pr.right), 0);
+    if (RD8(w + W_HILITED)) {
+        Rect g = mkrect(pr.bottom - 15, pr.right - 15, pr.bottom, pr.right);
+        ctx_solid_rect(&c, g, 0xFFFFFF);
+        ctx_frame_rect(&c, mkrect(g.top + 4, g.left + 4, g.top + 13, g.left + 13), 1, 1, 0);
+        ctx_frame_rect(&c, mkrect(g.top + 3, g.left + 3, g.top + 9, g.left + 9), 1, 1, 0);
+    }
+    ctx_free(&c);
+}
+
+void t_FindWindow(uint32_t op) {
+    (void)op;
+    uint32_t wp = pop_l();
+    Point pt = pt_from_l(pop_l());
+    uint32_t w;
+    int part = wm_find(pt, &w);
+    WR32(wp, w);
+    ret_w((uint16_t)part);
+}
+
+/* Native title bars move windows (wm_host_moved), so there is nothing to track here. */
+void t_DragWindow(uint32_t op) {
+    (void)op;
+    pop_l();
+    pop_l();
+    uint32_t w = pop_l();
+    if (!(plat_modifiers() & modCmdKey) && info(w)) wm_select(w);
+}
+
+void t_TrackGoAway(uint32_t op) {
+    (void)op;
+    pop_l();
+    ret_bool(take_native_part(pop_l(), inGoAway));
+}
+
+void t_TrackBox(uint32_t op) {
+    (void)op;
+    int16_t part = pop_w();
+    pop_l();
+    ret_bool(take_native_part(pop_l(), part));
+}
+
+void t_ZoomWindow(uint32_t op) {
+    (void)op;
+    pop_bool();
+    int16_t part = pop_w();
+    uint32_t w = pop_l();
+    WinInfo *wi = info(w);
+    if (!wi) return;
+    Rect target;
+    if (part == inZoomOut) {
+        wi->user_state = wm_content_global(w);
+        target = mkrect(MBAR_H + 20, 3, SCREEN_H - 4, SCREEN_W - 4);
+        wi->zoomed = 1;
+    } else {
+        target = wi->user_state;
+        wi->zoomed = 0;
+    }
+    Rect c = wm_content_global(w);
+    if (target.left != c.left || target.top != c.top) move_window(w, target.left, target.top, 0);
+    size_window(w, target.right - target.left, target.bottom - target.top);
+}
+
+/* A native resize answers at once; a click on the Mac grow box starts a native resize. */
+void t_GrowWindow(uint32_t op) {
+    (void)op;
+    Rect limits = rd_rect(pop_l());
+    Point start = pt_from_l(pop_l());
+    uint32_t w = pop_l();
+    if (rt_trace_traps)
+        rt_log("  grow limits min %dx%d max %dx%d", limits.left, limits.top, limits.right, limits.bottom);
+    WinInfo *wi = info(w);
+    Rect c = wm_content_global(w);
+    int nw, nh;
+    if (click.valid && click.win == w && click.part == inGrow) {
+        click.part = 0;
+        nw = (int)(click.result & 0xFFFF);
+        nh = (int)(click.result >> 16);
+    } else if (plat_headless) {
+        while (plat_button()) wm_track_pump();
+        Point m = plat_mouse();
+        nw = c.right - c.left + m.h - start.h;
+        nh = c.bottom - c.top + m.v - start.v;
+    } else if (!wi || !plat_win_track_grow(wi->host, &nw, &nh)) {
+        ret_l(0);
+        return;
+    }
+    if (nw < limits.left) nw = limits.left;
+    if (nh < limits.top) nh = limits.top;
+    if (nw > limits.right) nw = limits.right;
+    if (nh > limits.bottom) nh = limits.bottom;
+    if (nw == c.right - c.left && nh == c.bottom - c.top) {
+        if (wi) host_frame(wi);
+        ret_l(0);
+    } else {
+        ret_l(((uint32_t)nh << 16) | (uint32_t)nw);
+    }
+}
+
+void t_CheckUpdate(uint32_t op) {
+    (void)op;
+    uint32_t ev = pop_l();
+    uint32_t w;
+    if (wm_next_update(&w)) {
+        WR16(ev, evUpdate);
+        WR32(ev + 2, w);
+        ret_bool(1);
+    } else {
+        ret_bool(0);
+    }
+}
+
+void t_PinRect(uint32_t op) {
+    (void)op;
+    Point p = pt_from_l(pop_l());
+    Rect r = rd_rect(pop_l());
+    if (p.h < r.left) p.h = r.left;
+    if (p.h >= r.right) p.h = r.right - 1;
+    if (p.v < r.top) p.v = r.top;
+    if (p.v >= r.bottom) p.v = r.bottom - 1;
+    ret_l(pt_to_l(p));
+}
+
+/* follows the mouse until it is released; the outline is not drawn */
+void t_DragGrayRgn(uint32_t op) {
+    (void)op;
+    pop_l();
+    pop_w();
+    pop_l();
+    Rect limit = rd_rect(pop_l());
+    Point start = pt_from_l(pop_l());
+    pop_l();
+    while (plat_button()) wm_track_pump();
+    Point last = plat_mouse();
+    int dh = last.h - start.h, dv = last.v - start.v;
+    ret_l(pt_in_rect(last, limit) ? (((uint32_t)(uint16_t)dv << 16) | (uint16_t)dh) : 0x80008000u);
+}
+
+void wm_register(void) {
+    TB(0xA912, t_InitWindows);
+    TB(0xA910, t_GetWMgrPort);
+    TB(0xAA48, t_GetWMgrPort);
+    TB(0xA913, t_NewWindow);
+    TB(0xAA45, t_NewCWindow);
+    TB(0xA9BD, t_GetNewWindow);
+    TB(0xAA46, t_GetNewCWindow);
+    TB(0xA92D, t_CloseWindow);
+    TB(0xA914, t_DisposeWindow);
+    TB(0xA915, t_ShowWindow);
+    TB(0xA916, t_HideWindow);
+    TB(0xA908, t_ShowHide);
+    TB(0xA91F, t_SelectWindow);
+    TB(0xA920, t_BringToFront);
+    TB(0xA921, t_SendBehind);
+    TB(0xA91C, t_HiliteWindow);
+    TB(0xA924, t_FrontWindow);
+    TB(0xA91A, t_SetWTitle);
+    TB(0xA919, t_GetWTitle);
+    TB(0xA918, t_SetWRefCon);
+    TB(0xA917, t_GetWRefCon);
+    TB(0xA92E, t_SetWindowPic);
+    TB(0xA92F, t_GetWindowPic);
+    TB(0xA91B, t_MoveWindow);
+    TB(0xA91D, t_SizeWindow);
+    TB(0xA928, t_InvalRect);
+    TB(0xA927, t_InvalRgn);
+    TB(0xA92A, t_ValidRect);
+    TB(0xA929, t_ValidRgn);
+    TB(0xA922, t_BeginUpdate);
+    TB(0xA923, t_EndUpdate);
+    TB(0xA904, t_DrawGrowIcon);
+    TB(0xA92C, t_FindWindow);
+    TB(0xA925, t_DragWindow);
+    TB(0xA91E, t_TrackGoAway);
+    TB(0xA83B, t_TrackBox);
+    TB(0xA83A, t_ZoomWindow);
+    TB(0xA92B, t_GrowWindow);
+    TB(0xA911, t_CheckUpdate);
+    TB(0xA94E, t_PinRect);
+    TB(0xA905, t_DragGrayRgn);
+}
+
+/* Desk accessory windows: native title bars and close buttons do the work. */
+void wm_drag(uint32_t w, Point start) {
+    (void)start;
+    if (info(w) && RD32(LM_WindowList) != w) wm_select(w);
+}
+
+int wm_track_goaway(uint32_t w) { return take_native_part(w, inGoAway); }
