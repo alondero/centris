@@ -272,6 +272,12 @@ void port_draw_text(uint32_t port, const uint8_t *s, int n) {
     int mode = RD16(port + PORT_TXMODE);
     int v = (int16_t)RD16(port + PORT_PNLOC), h = (int16_t)RD16(port + PORT_PNLOC + 2);
     int adv = 0;
+    if (qd_pict_recording()) {
+        qd_pict_text(h, v, s, n);
+        adv = port_text_width(port, s, n);
+        WR16(port + PORT_PNLOC + 2, (uint16_t)(h + adv));
+        return;
+    }
     if (rt_trace_traps) {
         char t[256];
         int k = n < 255 ? n : 255;
@@ -360,11 +366,36 @@ void t_CharWidth(uint32_t op) {
     uint8_t ch = (uint8_t)pop_char();
     ret_w((uint16_t)port_text_width(cur(), &ch, 1));
 }
-void t_TextFont(uint32_t op) { (void)op; WR16(cur() + PORT_TXFONT, (uint16_t)pop_w()); }
-void t_TextFace(uint32_t op) { (void)op; WR8(cur() + PORT_TXFACE, POP16() & 0xFF); }
-void t_TextMode(uint32_t op) { (void)op; WR16(cur() + PORT_TXMODE, (uint16_t)pop_w()); }
-void t_TextSize(uint32_t op) { (void)op; WR16(cur() + PORT_TXSIZE, (uint16_t)pop_w()); }
-void t_SpaceExtra(uint32_t op) { (void)op; WR32(cur() + PORT_SPEXTRA, pop_l()); }
+void t_TextFont(uint32_t op) {
+    (void)op;
+    int16_t v = pop_w();
+    WR16(cur() + PORT_TXFONT, (uint16_t)v);
+    qd_pict_text_word(0x0003, v);
+}
+void t_TextFace(uint32_t op) {
+    (void)op;
+    int v = POP16() & 0xFF;
+    WR8(cur() + PORT_TXFACE, (uint8_t)v);
+    qd_pict_text_byte(0x0004, v);
+}
+void t_TextMode(uint32_t op) {
+    (void)op;
+    int16_t v = pop_w();
+    WR16(cur() + PORT_TXMODE, (uint16_t)v);
+    qd_pict_text_word(0x0005, v);
+}
+void t_TextSize(uint32_t op) {
+    (void)op;
+    int16_t v = pop_w();
+    WR16(cur() + PORT_TXSIZE, (uint16_t)v);
+    qd_pict_text_word(0x000D, v);
+}
+void t_SpaceExtra(uint32_t op) {
+    (void)op;
+    uint32_t v = pop_l();
+    WR32(cur() + PORT_SPEXTRA, v);
+    qd_pict_text_long(0x0006, v);
+}
 void t_GetFontInfo(uint32_t op) {
     (void)op;
     uint32_t info = pop_l(), p = cur();

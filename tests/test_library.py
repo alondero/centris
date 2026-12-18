@@ -15,7 +15,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from centris import config, extract, scaffold, survey  # noqa: E402
+from centris import config, extract, scaffold, survey, traps  # noqa: E402
 from centris.formats import archive, rsrc  # noqa: E402
 from centris.layout import Layout  # noqa: E402
 from centris.m68k import decode as m68k  # noqa: E402
@@ -364,6 +364,24 @@ class SurveyTest(unittest.TestCase):
         self.assertIn("WaitNextEvent", imports)
         self.assertIn("NewPtr", imports)
         self.assertGreater(len(imports), 200)
+
+    def test_quickdraw_gworld_coverage_is_registered_for_both_cpus(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            g = config.load(game_dir(tmp))
+            found_traps, found_imports = survey.implemented_traps(g), survey.implemented_imports(g)
+        for op in (0xA836, 0xA838, 0xA839, 0xA864, 0xA8B4, 0xA8BB, 0xA8BE, 0xA8C2,
+                   0xA8CB, 0xA8DA, 0xA8F3, 0xA8F8, 0xA8F9, 0xAA01, 0xAA20, 0xAA2F,
+                   0xAA4F, 0xAA50, 0xAA51, 0xAB1D):
+            self.assertIn(op, found_traps)
+        for name in ("NewGWorld", "UpdateGWorld", "DisposeGWorld", "GetGWorld",
+                     "GetGWorldDevice", "GetGWorldPixMap", "GetPixBaseAddr", "LockPixels",
+                     "UnlockPixels", "AllowPurgePixels", "GetPixelsState", "PixMap32Bit",
+                     "NewScreenBuffer", "DisposeScreenBuffer", "FillCRect", "FillRoundRect",
+                     "FillPoly", "OpenCPicture", "ClosePicture", "SeedCFill", "CalcCMask",
+                     "CopyDeepMask", "MapRect", "MapRgn", "Gestalt"):
+            self.assertIn(name, found_imports)
+        self.assertEqual(traps.trap_name(0xA8B4), "FillRoundRect")
+        self.assertEqual(traps.trap_name(0xAB1D), "QDExtensions")
 
 
 class RuntimeCheckTest(unittest.TestCase):

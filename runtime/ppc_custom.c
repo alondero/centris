@@ -30,6 +30,7 @@ extern void t_SetCTitle(uint32_t);
 extern void t_SndDoCommand(uint32_t);
 extern void t_GetResource(uint32_t);
 extern void t_ClosePort(uint32_t);
+extern void t_CloseCPort(uint32_t);
 extern void t_GetDblTime(uint32_t);
 extern void t_GetToolTrapAddress(uint32_t);
 extern void t_Delay(uint32_t);
@@ -112,7 +113,9 @@ void ppc_custom_FrameRoundRect(void) { ppc_bridge(t_FrameRoundRect, "LWW", 'V');
 void ppc_custom_InvertRgn(void) { ppc_bridge(t_InvertRgn, "L", 'V'); }
 void ppc_custom_TextFace(void) {
     uint32_t p = qd_port();
-    if (p) WR8(p + PORT_TXFACE, (uint8_t)(ppc.r[3] & 0xFF));
+    uint32_t face = ppc.r[3] & 0xFF;
+    if (p) WR8(p + PORT_TXFACE, (uint8_t)face);
+    qd_pict_text_byte(0x0004, (int)face);
 }
 void ppc_custom_SetPortBits(void) {
     uint32_t port = qd_port(), bm = ppc.r[3];
@@ -151,7 +154,59 @@ void ppc_custom_GetNewPalette(void) {
 void ppc_custom_GetPalette(void) {}
 void ppc_custom_SetPalette(void) {}
 void ppc_custom_ActivatePalette(void) {}
-void ppc_custom_CloseCPort(void) { ppc_bridge(t_ClosePort, "L", 'V'); }
+void ppc_custom_CloseCPort(void) { ppc_bridge(t_CloseCPort, "L", 'V'); }
+void ppc_custom_NewGWorld(void) {
+    uint32_t out = ppc.r[3];
+    int16_t depth = (int16_t)ppc.r[4];
+    uint32_t bounds = ppc.r[5], ctab = ppc.r[6], gdev = ppc.r[7], flags = ppc.r[8];
+    ppc.r[3] = (uint32_t)(int32_t)qd_new_gworld(out, depth, bounds, ctab, gdev, flags);
+}
+void ppc_custom_UpdateGWorld(void) {
+    uint32_t out = ppc.r[3];
+    int16_t depth = (int16_t)ppc.r[4];
+    uint32_t bounds = ppc.r[5], ctab = ppc.r[6], gdev = ppc.r[7], flags = ppc.r[8];
+    ppc.r[3] = qd_update_gworld(out, depth, bounds, ctab, gdev, flags);
+}
+void ppc_custom_DisposeGWorld(void) { qd_dispose_gworld(ppc.r[3]); }
+void ppc_custom_GetGWorld(void) {
+    uint32_t portp = ppc.r[3], gdhp = ppc.r[4];
+    if (portp) WR32(portp, qd_port());
+    if (gdhp) WR32(gdhp, qd_current_gdevice());
+}
+void ppc_custom_SetGWorld(void) {
+    uint32_t port = ppc.r[3], gdh = ppc.r[4];
+    if (port) qd_set_port(port);
+    if (gdh) qd_set_gdevice(gdh);
+}
+void ppc_custom_GetGWorldDevice(void) { ppc.r[3] = qd_gworld_device(ppc.r[3]); }
+void ppc_custom_GetGWorldPixMap(void) { ppc.r[3] = qd_gworld_pixmap(ppc.r[3]); }
+void ppc_custom_LockPixels(void) { ppc.r[3] = qd_lock_pixels(ppc.r[3]) ? 1u : 0u; }
+void ppc_custom_UnlockPixels(void) { qd_unlock_pixels(ppc.r[3]); }
+void ppc_custom_AllowPurgePixels(void) {
+    uint32_t pm = ppc.r[3];
+    qd_set_pixels_state(pm, (qd_get_pixels_state(pm) & ~0x80u) | 0x40u);
+}
+void ppc_custom_NoPurgePixels(void) {
+    uint32_t pm = ppc.r[3];
+    qd_set_pixels_state(pm, qd_get_pixels_state(pm) & ~0x40u);
+}
+void ppc_custom_GetPixelsState(void) { ppc.r[3] = qd_get_pixels_state(ppc.r[3]); }
+void ppc_custom_SetPixelsState(void) { qd_set_pixels_state(ppc.r[3], ppc.r[4]); }
+void ppc_custom_GetPixBaseAddr(void) { ppc.r[3] = qd_get_pix_base_addr(ppc.r[3]); }
+void ppc_custom_PixMap32Bit(void) { ppc.r[3] = qd_pixmap_32bit(ppc.r[3]) ? 1u : 0u; }
+void ppc_custom_NewScreenBuffer(void) {
+    uint32_t rect = ppc.r[3];
+    int purge = ppc.r[4] != 0;
+    uint32_t gdhp = ppc.r[5], pmp = ppc.r[6];
+    ppc.r[3] = (uint32_t)(int32_t)qd_new_screen_buffer(rect, purge, gdhp, pmp);
+}
+void ppc_custom_NewTempScreenBuffer(void) {
+    uint32_t rect = ppc.r[3];
+    int purge = ppc.r[4] != 0;
+    uint32_t gdhp = ppc.r[5], pmp = ppc.r[6];
+    ppc.r[3] = (uint32_t)(int32_t)qd_new_screen_buffer(rect, purge, gdhp, pmp);
+}
+void ppc_custom_DisposeScreenBuffer(void) { qd_dispose_screen_buffer(ppc.r[3]); }
 void ppc_custom_ObscureCursor(void) {}
 void ppc_custom_GetDblTime(void) { ppc.r[3] = 60; }
 
@@ -482,15 +537,9 @@ void ppc_custom_NewRoutineDescriptor(void) {
     ppc.r[3] = ppc.r[3];
 }
 void ppc_custom_Gestalt(void) {
-    uint32_t sel = ppc.r[3], resp = ppc.r[4];
-    if (sel == FOURCC('s', 'y', 's', 'v')) {
-        if (resp) WR32(resp, 0x00000880u);
-        ppc.r[3] = 0;
-    } else if (sel == FOURCC('q', 'd', ' ', ' ')) {
-        if (resp) WR32(resp, 0);
-        ppc.r[3] = 0;
-    } else {
-        ppc.r[3] = (uint32_t)(int32_t)-5551; /* gestaltUnknownErr */
-    }
+    uint32_t sel = ppc.r[3], resp = ppc.r[4], value = 0;
+    int err = gestalt_query(sel, &value);
+    if (resp) WR32(resp, value);
+    ppc.r[3] = (uint32_t)(int32_t)err;
 }
 #endif

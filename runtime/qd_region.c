@@ -164,6 +164,37 @@ void hr_sect_rect(HRgn *r, Rect rc) {
     hr_free(&t);
 }
 
+/* Map a region pointwise from srcRect to dstRect. Destination pixels are inverse mapped so
+ * shrinking and enlarging a region agrees with quickdraw's MapRgn/MapPoly (a mapped pixel is
+ * covered when the source coordinate it samples lies inside the source region). */
+void hr_map(HRgn *out, const HRgn *in, Rect src, Rect dst) {
+    hr_free(out);
+    int sw = src.right - src.left, sh = src.bottom - src.top;
+    int dw = dst.right - dst.left, dh = dst.bottom - dst.top;
+    if (sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0 || hr_is_empty(in)) {
+        hr_reserve_rows(out, 0, 0);
+        return;
+    }
+    hr_reserve_rows(out, dst.top, dst.bottom);
+    for (int y = dst.top; y < dst.bottom; y++) {
+        out->start[y - dst.top] = out->nxs;
+        int sy = src.top + (int)(((long long)(y - dst.top) * sh) / dh);
+        const int16_t *xs;
+        int n = hr_row(in, sy, &xs);
+        if (!n) continue;
+        int si = 0, open = 0;
+        for (int x = dst.left; x < dst.right; x++) {
+            int sx = src.left + (int)(((long long)(x - dst.left) * sw) / dw);
+            while (si + 1 < n && sx >= xs[si + 1]) si += 2;
+            int inside = si + 1 < n && sx >= xs[si] && sx < xs[si + 1];
+            if (inside && !open) { hr_push_x(out, (int16_t)x); open = 1; }
+            else if (!inside && open) { hr_push_x(out, (int16_t)x); open = 0; }
+        }
+        if (open) hr_push_x(out, (int16_t)dst.right);
+    }
+    out->start[dst.bottom - dst.top] = out->nxs;
+}
+
 void hr_from_mac(HRgn *r, uint32_t rgnh) {
     hr_free(r);
     uint32_t p = deref(rgnh);

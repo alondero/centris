@@ -25,6 +25,7 @@ int hr_is_empty(const HRgn *r);
 Rect hr_bbox(const HRgn *r);
 int hr_contains(const HRgn *r, int h, int v);
 void hr_sect_rect(HRgn *r, Rect rc);
+void hr_map(HRgn *out, const HRgn *in, Rect src, Rect dst);
 
 /* Mac region handles */
 uint32_t rgn_new(void);
@@ -141,11 +142,33 @@ uint32_t classic_color(int32_t c);
 /* drawing helpers used by Window/Menu/Dialog managers */
 void draw_bits_from_surface(DrawCtx *dst, const Surface *src, Rect srcR, Rect dstR, int mode,
                             const HRgn *mask);
-void draw_mask_bits(DrawCtx *dst, const Surface *src, const Surface *mask, Rect srcR, Rect maskR, Rect dstR);
+void draw_mask_bits(DrawCtx *dst, const Surface *src, const Surface *mask, Rect srcR, Rect maskR, Rect dstR, int mode);
+int qd_pict_recording(void);
+void qd_pict_text(int h, int v, const uint8_t *s, int n);
+void qd_pict_text_word(int op, int value);
+void qd_pict_text_byte(int op, int value);
+void qd_pict_text_long(int op, uint32_t value);
 void qd_plot_cicn(uint32_t cicnh, Rect dst);
 uint32_t qd_get_cicn(int16_t id);
 void qd_draw_picture(uint32_t pich, Rect dst);
 uint32_t qd_get_pixpat(int16_t id);
+
+/* ---- offscreen GWorld helpers (shared by 68k QDExtensions and PowerPC native imports) --- */
+int16_t qd_new_gworld(uint32_t out, int depth, uint32_t bounds, uint32_t ctab, uint32_t gdev, uint32_t flags);
+uint32_t qd_update_gworld(uint32_t out, int depth, uint32_t bounds, uint32_t ctab, uint32_t gdev, uint32_t flags);
+void qd_dispose_gworld(uint32_t port);
+uint32_t qd_current_gdevice(void);
+void qd_set_gdevice(uint32_t gdh);
+int qd_lock_pixels(uint32_t pm);
+void qd_unlock_pixels(uint32_t pm);
+uint32_t qd_get_pixels_state(uint32_t pm);
+void qd_set_pixels_state(uint32_t pm, uint32_t state);
+uint32_t qd_get_pix_base_addr(uint32_t pm);
+int qd_pixmap_32bit(uint32_t pm);
+uint32_t qd_gworld_device(uint32_t port);
+uint32_t qd_gworld_pixmap(uint32_t port);
+int16_t qd_new_screen_buffer(uint32_t rectp, int purgeable, uint32_t gdh_out, uint32_t pm_out);
+void qd_dispose_screen_buffer(uint32_t pm);
 
 /* ---- text ---------------------------------------------------------------------------- */
 typedef struct {

@@ -41,20 +41,30 @@ static void t_SysEnvirons(uint32_t op) {
     D(0) = 0;
 }
 
+int gestalt_query(uint32_t selector, uint32_t *value) {
+    uint32_t v = 0;
+    switch (selector) {
+    case FOURCC('q', 'd', ' ', ' '): v = 0x00000230; break;
+    case FOURCC('q', 'd', 'r', 'w'): v = 0x00000007; break; /* Color, DeepGWorlds, DirectPixMaps */
+    case FOURCC('s', 'y', 's', 'v'): v = 0x00000700; break;
+    case FOURCC('m', 'a', 'c', 'h'): v = 5; break;
+    case FOURCC('p', 'r', 'o', 'c'): v = 2; break;
+    case FOURCC('s', 'n', 'd', ' '): v = 1; break;
+    case FOURCC('c', 'l', 'u', 't'): v = 1; break;
+    default:
+        if (value) *value = 0;
+        return -5551; /* gestaltUndefSelectorErr */
+    }
+    if (value) *value = v;
+    return 0;
+}
+
 static void t_Gestalt(uint32_t op) {
     (void)op;
-    uint32_t selector = D(0), value = 0;
-    switch (selector) {
-    case FOURCC('q', 'd', ' ', ' '): value = 0x00000230; break;
-    case FOURCC('s', 'y', 's', 'v'): value = 0x00000700; break;
-    case FOURCC('m', 'a', 'c', 'h'): value = 5; break;
-    case FOURCC('p', 'r', 'o', 'c'): value = 2; break;
-    case FOURCC('s', 'n', 'd', ' '): value = 1; break;
-    case FOURCC('c', 'l', 'u', 't'): value = 1; break;
-    default: value = 0; break;
-    }
+    uint32_t value = 0;
+    int err = gestalt_query(D(0), &value);
     A(0) = value;
-    D(0) = 0;
+    D(0) = (uint32_t)(int32_t)err;
 }
 
 static void t_GetVol(uint32_t op) {
