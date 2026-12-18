@@ -43,7 +43,7 @@ your copy of the game (.sit, disk image, ...)
 | `mm.c`, `rsrc.c`, `file.c`, `file_posix.inc` | Memory, Resource and File Managers (POSIX file backend) |
 | `qd.c`, `qd_region.c`, `qd_text.c` | QuickDraw: ports, pixel maps, GDevices, regions, pictures, text |
 | `display.c`, `palette.c`, `pixels.c` | display modes and pages, page flips, Palette Manager, pixel buffer arena |
-| `wm.c`, `menu.c`, `dialog.c`, `control.c`, `te.c`, `list.c`, `event.c` | windows, menus, dialogs, controls, text editing, lists, events |
+| `wm.c`, `menu.c`, `dialog.c`, `control.c`, `te.c`, `list.c`, `event.c`, `tasks.c` | windows, menus, dialogs, controls, text editing, lists, events, deferred timer and retrace callbacks |
 | `sound.c`, `sane.c`, `misc.c`, `extras.c` | Sound Manager, numerics, the long tail of small traps |
 | `ppc_imports.inc`, `ppc_custom.c` | PowerPC: the system library functions by name |
 | `plat_host_win32.inc`, `plat_win32.c`, `plat_host_posix.inc`, `plat_sdl.c`, `os_compat.h` | the host: native windows/menus or SDL2 windows, input, sound output, file dialogs, the script driver, small OS differences |

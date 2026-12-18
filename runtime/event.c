@@ -30,6 +30,7 @@ void ticks_update(void) {
         plat_pump(0);
         sound_idle();
     }
+    tasks_pump();
 }
 
 /* The game is polling for input or time: fast-forward headless runs, yield in windowed ones. */
@@ -100,6 +101,7 @@ int ev_wait(uint16_t mask, uint32_t ev, uint32_t sleep_ticks) {
         uint32_t left = until - now;
         plat_pump((int)(left * 1000 / 60 > 20 ? 20 : left * 1000 / 60 + 1));
         sound_idle();
+        tasks_pump();
     }
 }
 
@@ -242,7 +244,9 @@ void t_Delay(uint32_t op) {
         plat_pump(5);
         sound_idle();
         if (plat_headless) plat_sleep_ms(17);
+        tasks_pump();
     }
+    tasks_pump();
     D(0) = plat_ticks();
 }
 

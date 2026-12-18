@@ -367,6 +367,8 @@ class SurveyTest(unittest.TestCase):
         self.assertEqual(survey.normalise(0xA9F4), 0xA9F4)     # Toolbox: low 10 bits
         self.assertEqual(survey.normalise(0xADF4), 0xA9F4)     # auto-pop flag ignored
         self.assertEqual(survey.normalise(0xA31E), 0xA01E)     # OS: flags above the low 8 bits ignored
+        self.assertEqual(survey.normalise(0xA458), 0xA058)     # InsXTime shares the InsTime dispatch slot
+        self.assertEqual(traps.trap_name(0xA458), "InsXTime")
 
     def test_runtime_registrations_are_found_in_the_sources(self):
         with tempfile.TemporaryDirectory() as tmp:

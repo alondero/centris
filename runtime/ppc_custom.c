@@ -522,39 +522,6 @@ void ppc_custom_SndDoImmediate(void) {
     ppc_bridge(t_SndDoCommand, "LLB", 'W');
 }
 
-/* ---- Time Manager ---------------------------------------------------------------- */
-typedef struct TmTask { uint32_t task; uint32_t fire_tick; int active; } TmTask;
-static TmTask tm_tasks[16];
-static int tm_count;
-
-void ppc_custom_InsTime(void) {
-    uint32_t task = ppc.r[3];
-    for (int i = 0; i < tm_count; i++)
-        if (tm_tasks[i].task == task) { tm_tasks[i].active = 0; return; }
-    if (tm_count < 16) { tm_tasks[tm_count].task = task; tm_tasks[tm_count].active = 0; tm_count++; }
-}
-void ppc_custom_PrimeTime(void) {
-    uint32_t task = ppc.r[3];
-    int32_t count = (int32_t)ppc.r[4];
-    for (int i = 0; i < tm_count; i++)
-        if (tm_tasks[i].task == task) {
-            tm_tasks[i].active = 1;
-            tm_tasks[i].fire_tick = plat_ticks() + (count > 0 ? (uint32_t)count : 10);
-            return;
-        }
-    if (tm_count < 16) {
-        tm_tasks[tm_count].task = task;
-        tm_tasks[tm_count].active = 1;
-        tm_tasks[tm_count].fire_tick = plat_ticks() + (count > 0 ? (uint32_t)count : 10);
-        tm_count++;
-    }
-}
-void ppc_custom_RmvTime(void) {
-    uint32_t task = ppc.r[3];
-    for (int i = 0; i < tm_count; i++)
-        if (tm_tasks[i].task == task) tm_tasks[i].active = 0;
-}
-
 /* ---- misc ------------------------------------------------------------------------ */
 void ppc_custom_Delay(void) {
     cpu.a[0] = ppc.r[3];

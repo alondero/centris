@@ -50,6 +50,7 @@ int gestalt_query(uint32_t selector, uint32_t *value) {
     case FOURCC('m', 'a', 'c', 'h'): v = 5; break;
     case FOURCC('p', 'r', 'o', 'c'): v = 2; break;
     case FOURCC('s', 'n', 'd', ' '): v = 1; break;
+    case FOURCC('t', 'm', 'g', 'r'): v = 3; break;
     case FOURCC('c', 'l', 'u', 't'): v = 1; break;
     default:
         if (value) *value = 0;
