@@ -1,0 +1,854 @@
+/* Deterministic headless coverage of the display model, full-screen windows, page flips and
+ * Palette Manager, built and run against the runtime for both 68k and PowerPC. */
+#include <stdio.h>
+#include <string.h>
+#include "runtime.h"
+#include "display.h"
+#include "qd.h"
+#include "wm.h"
+#include "palette.h"
+#include "pixels.h"
+
+static int failures;
+#define CHECK(cond) do { \
+    if (!(cond)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); failures++; } \
+} while (0)
+#define CHECK_EQ(a, b) do { \
+    long long _a = (long long)(a), _b = (long long)(b); \
+    if (_a != _b) { fprintf(stderr, "FAIL %s:%d: %s = %lld, expected %lld\n", __FILE__, __LINE__, #a, _a, _b); failures++; } \
+} while (0)
+
+/* ---- generated program stubs -------------------------------------------------------- */
+const FuncEntry rt_functions[] = {{0, NULL}};
+const int rt_function_count = 0;
+const ImageBlob rt_blobs[] = {{0, 0, NULL}};
+const int rt_blob_count = 0;
+const uint32_t rt_entry_point = 0;
+
+#define EMPTY_RSRC_FORK_BYTES \
+    0,0,0,16, 0,0,0,16, 0,0,0,0, 0,0,0,30, \
+    0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0, \
+    0,0,0,0, 0,0,0,0, \
+    0,28, 0,30, 0xFF, 0xFF
+const uint8_t rt_rsrc_fork[] = {EMPTY_RSRC_FORK_BYTES};
+const uint8_t rt_rsrc_fork_end[] = {0};
+
+#if RT_CPU_PPC
+const uint32_t rt_toc_base = 0;
+const char *const rt_import_names[] = {
+    "HasDepth", "SetDepth", "TestDeviceAttribute", "GetNewPalette", "NewPalette",
+    "DisposePalette", "GetPalette", "SetPalette", "ActivatePalette", "AnimateEntry",
+    "AnimatePalette", "GetEntryColor", "SetEntryColor", "PmForeColor", "PmBackColor",
+    "GetMainDevice", "GetGDevice", "SetGDevice", "GetDeviceList", "GetNextDevice",
+    "GetMaxDevice", "InitGDevice", "NewGDevice", "DisposeGDevice", "GetCTable",
+    "DisposeCTable", "SetDeviceAttribute",
+};
+const int rt_import_count = (int)(sizeof rt_import_names / sizeof rt_import_names[0]);
+#else
+const uint32_t rt_jump_table_offset = 0, rt_jump_table_size = 0;
+const uint32_t rt_below_a5 = 0x20000, rt_above_a5 = 0x20000;
+#endif
+
+const RtGame rt_game = {
+    .name = "display test",
+    .data_dir = ".",
+    .default_save = "save.dat",
+    .default_scale = 1,
+    .modern_controls = 0,
+    .enhancements_menu = 0,
+    .screen_depth = 8,
+    .init = NULL,
+};
+
+/* ---- trap helpers -------------------------------------------------------------------- */
+static uint32_t call_trap(uint32_t op, char ret, const char *sig, ...) {
+    uint32_t save = cpu.a[7];
+    va_list ap;
+    va_start(ap, sig);
+    if (ret == 'L' || ret == 'V') PUSH32(0);
+    else PUSH16(0);
+    for (int i = 0; sig[i]; i++) {
+        uint32_t v = va_arg(ap, uint32_t);
+        if (sig[i] == 'L') PUSH32(v);
+        else if (sig[i] == 'B') PUSH16(v ? 0x0100u : 0u);
+        else PUSH16(v & 0xFFFFu);
+    }
+    va_end(ap);
+    TRAP(op);
+    uint32_t r = 0;
+    if (ret == 'L') r = POP32();
+    else if (ret == 'W') r = POP16();
+    else if (ret == 'B') r = ((POP16() >> 8) & 1) ? 1u : 0u;
+    cpu.a[7] = save;
+    return r;
+}
+
+static short palette_dispatch(uint32_t selector, uint32_t gdh, int depth, int which, int flags) {
+    uint32_t save = cpu.a[7];
+    PUSH16(0);
+    PUSH32(gdh);
+    PUSH16((uint32_t)depth & 0xFFFFu);
+    PUSH16((uint32_t)which & 0xFFFFu);
+    PUSH16((uint32_t)flags & 0xFFFFu);
+    cpu.d[0] = selector;
+    TRAP(0xAAA2);
+    uint32_t r = POP16();
+    cpu.a[7] = save;
+    return (int16_t)r;
+}
+
+/* MPW headers load the selector as a 16-bit value into D0. */
+static short has_depth(uint32_t gdh, int depth, int which, int flags) {
+    return palette_dispatch(0x0A14u, gdh, depth, which, flags);
+}
+static short set_depth(uint32_t gdh, int depth, int which, int flags) {
+    return palette_dispatch(0x0A13u, gdh, depth, which, flags);
+}
+
+static uint32_t make_src_ctab(const uint32_t *rgbs, int n) {
+    uint32_t h = mm_new_handle(8u + 8u * (uint32_t)n);
+    uint32_t p = deref(h);
+    memset(mem + p, 0, 8 + (size_t)n * 8);
+    WR32(p, 8);
+    WR16(p + 4, 0x8000);
+    WR16(p + 6, (uint16_t)(n - 1));
+    for (int i = 0; i < n; i++) {
+        WR16(p + 8 + i * 8, (uint16_t)i);
+        rgb_to_mac(rgbs[i], p + 8 + i * 8 + 2);
+    }
+    return h;
+}
+
+static void put_raw(int x, int y, uint32_t raw) {
+    Surface s = {display_draw_page(), display_row_bytes(), display_depth(), display_bounds(), qd_display_ctab()};
+    qd_surface_put_raw(&s, x, y, raw);
+}
+
+/* A free-standing PixMap handle (not owned by a window) with the given pixel base. */
+static uint32_t make_pixmap_h(uint32_t base, int width, int height, int depth, uint32_t ctab) {
+    uint32_t h = mm_new_handle(50);
+    uint32_t pm = deref(h);
+    if (!pm) return 0;
+    memset(mem + pm, 0, 50);
+    WR32(pm, 0x100000); /* qd_pixmap_set skips records with a null current base */
+    qd_pixmap_set(pm, base, display_pixmap_row_bytes(width, depth), mkrect(0, 0, height, width), depth, ctab);
+    return h;
+}
+
+/* A 'pltt' resource with two entries: red and blue. */
+static const uint8_t pltt_res[] = {
+    0x00, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0xFF, 0xFF, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0xFF, 0xFF, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+};
+
+#if RT_CPU_PPC
+static int import_index(const char *name) {
+    for (int i = 0; i < rt_import_count; i++)
+        if (!strcmp(rt_import_names[i], name)) return i;
+    return -1;
+}
+static int call_import(const char *name) {
+    int i = import_index(name);
+    if (i < 0) {
+        fprintf(stderr, "FAIL: import %s is not in the program's import list\n", name);
+        failures++;
+        return 0;
+    }
+    ppc_call_import((unsigned)i);
+    return 1;
+}
+#endif
+
+static void test_modes(void) {
+    uint32_t main_gd = qd_get_device_list();
+    CHECK(main_gd != 0);
+    CHECK_EQ(main_gd, RD32(LM_MainDevice));
+    CHECK_EQ(main_gd, RD32(LM_DeviceList));
+    CHECK(display_initialized());
+    CHECK_EQ(display_width(), 800);
+    CHECK_EQ(display_height(), 600);
+    CHECK_EQ(display_depth(), 8);
+    CHECK_EQ(display_row_bytes(), 800);
+    CHECK_EQ(SCREEN_W, 800);
+    CHECK_EQ(SCREEN_H, 600);
+    Rect bounds = display_bounds();
+    CHECK(bounds.top == 0 && bounds.left == 0 && bounds.bottom == 600 && bounds.right == 800);
+    CHECK_EQ(display_mode_count(), 42);
+    DisplayMode m0, mlast;
+    CHECK(display_mode_info(0, &m0));
+    CHECK(display_mode_info(display_mode_count() - 1, &mlast));
+    CHECK_EQ(m0.id, DISPLAY_MODE_ID_BASE);
+    CHECK_EQ(mlast.id, DISPLAY_MODE_ID_BASE + 41);
+    CHECK(mlast.width == 800 && mlast.height == 600 && mlast.depth == 32);
+    CHECK_EQ(display_mode_id_for(800, 600, 8), display_current_mode_id());
+    CHECK(display_current_mode_id() >= DISPLAY_MODE_ID_BASE);
+    CHECK(display_mode_id_for(999, 999, 8) == 0);
+    CHECK(display_mode_index_for(1024, 768, 8) < 0);
+    for (int d = 0; d < 6; d++) {
+        static const int depths[6] = {1, 2, 4, 8, 16, 32};
+        CHECK(display_mode_supported(640, 480, depths[d]));
+        CHECK(display_mode_id_for(640, 480, depths[d]) >= DISPLAY_MODE_ID_BASE);
+    }
+    CHECK(!display_mode_supported(1024, 768, 32));
+    CHECK_EQ(display_front_page(), display_draw_page());
+    CHECK(!display_double_buffered());
+    CHECK(display_vblank_locked());
+    CHECK_EQ(display_flip_count(), 0);
+
+    uint32_t pm = deref(RD32(deref(main_gd) + 22));
+    CHECK_EQ(RD32(pm), display_draw_page());
+    CHECK_EQ(RD16(pm + 32), 8);
+    CHECK_EQ(RD32(pm + 42), qd_display_ctab());
+    CHECK_EQ(RD32(LM_ScrnBase), display_draw_page());
+    CHECK_EQ(RD16(deref(main_gd) + 2) > 0, 1);
+
+    /* HasDepth returns the mode identifier for main-screen modes. */
+    short id_800 = display_mode_id_for(800, 600, 8);
+    CHECK_EQ(has_depth(main_gd, 8, 0, 0), id_800);
+    /* PaletteDispatch also accepts the full 32-bit selector, the bare selector and a
+     * 16-bit selector resting in the low half of a dirty D0. */
+    CHECK_EQ(palette_dispatch(0x000A0014u, main_gd, 8, 0, 0), id_800);
+    CHECK_EQ(palette_dispatch(0x0014u, main_gd, 8, 0, 0), id_800);
+    CHECK_EQ(palette_dispatch(0xDEAD0A14u, main_gd, 8, 0, 0), id_800);
+    CHECK_EQ(palette_dispatch(0x000A0013u, main_gd, 8, 0, 0), 0);
+    CHECK_EQ(palette_dispatch(0x0013u, main_gd, 8, 0, 0), 0);
+    CHECK_EQ(has_depth(main_gd, 800, 0, 0), 0);
+    CHECK(has_depth(main_gd, 3, 0, 0) == 0);
+    CHECK(has_depth(main_gd, 1, 0, 0) != 0);
+    CHECK(has_depth(main_gd, 32, 0, 0) != 0);
+    /* Monochrome flag (gdDevType bit 0) only allows up to 8 bits. */
+    CHECK(has_depth(main_gd, 8, 1, 0) != 0);
+    CHECK_EQ(has_depth(main_gd, 16, 1, 0), 0);
+    CHECK_EQ(set_depth(main_gd, 16, 1, 1), 0);
+    CHECK(qd_test_device_attribute(main_gd, 0) == 1);
+    CHECK_EQ(set_depth(main_gd, 16, 1, 0), cDepthErr);
+    CHECK_EQ(display_depth(), 16);
+    CHECK_EQ(set_depth(main_gd, 8, 1, 0), 0);
+    CHECK(qd_test_device_attribute(main_gd, 0) == 0);
+    CHECK_EQ(set_depth(main_gd, 16, 1, 0), cDepthErr); /* monochrome only up to 8 bits */
+    CHECK_EQ(display_depth(), 8);
+    CHECK_EQ(set_depth(main_gd, 8, 1, 1), 0);
+    CHECK(qd_test_device_attribute(main_gd, 0) == 1);
+    CHECK_EQ(set_depth(main_gd, 32, 1, 1), 0);
+
+    /* SetDepth to another geometry/depth through a mode identifier. */
+    short mode_640_4 = display_mode_id_for(640, 480, 4);
+    CHECK(mode_640_4 >= DISPLAY_MODE_ID_BASE);
+    CHECK_EQ(set_depth(main_gd, mode_640_4, 0, 0), 0);
+    CHECK_EQ(display_width(), 640);
+    CHECK_EQ(display_height(), 480);
+    CHECK_EQ(display_depth(), 4);
+    CHECK_EQ(display_row_bytes(), 320);
+    CHECK_EQ(display_current_mode_id(), mode_640_4);
+    CHECK_EQ(display_mode_id_for(640, 480, 4), mode_640_4);
+    CHECK_EQ(SCREEN_W, 640);
+    CHECK_EQ(SCREEN_H, 480);
+    pm = deref(RD32(deref(main_gd) + 22));
+    CHECK_EQ(RD32(pm), display_draw_page());
+    CHECK_EQ(RD16(pm + 32), 4);
+    Rect gdrect = rd_rect(deref(main_gd) + 34);
+    CHECK(gdrect.bottom == 480 && gdrect.right == 640);
+    CHECK_EQ(set_depth(main_gd, 0x7FFF, 0, 0), cDepthErr);
+    CHECK_EQ(set_depth(main_gd, 3, 0, 0), cDepthErr);
+    CHECK_EQ(set_depth(main_gd, display_mode_id_for(1024, 768, 8), 0, 0), cDepthErr);
+    (void)qd_set_depth(main_gd, 0, 0, 0);
+    CHECK_EQ(display_depth(), 4);
+
+    /* TestDeviceAttribute / SetDeviceAttribute 68k traps. */
+    CHECK(call_trap(0xAA2C, 'B', "LW", main_gd, 15) == 1);
+    CHECK(call_trap(0xAA2C, 'B', "LW", main_gd, 9) == 0);
+    call_trap(0xAA2D, 'V', "LWB", main_gd, 9, 1);
+    CHECK(call_trap(0xAA2C, 'B', "LW", main_gd, 9) == 1);
+    call_trap(0xAA2D, 'V', "LWB", main_gd, 9, 0);
+    CHECK(call_trap(0xAA2C, 'B', "LW", main_gd, 9) == 0);
+
+    /* Back to native geometry/depth. */
+    CHECK_EQ(set_depth(main_gd, display_mode_id_for(800, 600, 8), 0, 0), 0);
+    CHECK_EQ(display_width(), 800);
+    CHECK_EQ(display_height(), 600);
+    CHECK_EQ(display_depth(), 8);
+    CHECK_EQ(display_row_bytes(), 800);
+}
+
+static void test_devices(void) {
+    uint32_t main_gd = qd_get_device_list();
+    CHECK_EQ(call_trap(0xAA2A, 'L', ""), main_gd);           /* GetMainDevice */
+    CHECK_EQ(call_trap(0xAA29, 'L', ""), main_gd);           /* GetDeviceList */
+    CHECK_EQ(call_trap(0xAA2B, 'L', "L", main_gd), 0);       /* GetNextDevice */
+    uint32_t main_gd_d = deref(main_gd);
+    short main_id = (short)RD16(main_gd_d + 2);
+    CHECK(main_id > 0);
+
+    short mode_320_8 = display_mode_id_for(320, 200, 8);
+    uint32_t gdh = call_trap(0xAA2F, 'L', "WL", 5, mode_320_8); /* NewGDevice */
+    CHECK(gdh != 0);
+    uint32_t gd = deref(gdh);
+    CHECK_EQ(RD16(gd + 0), 5);
+    CHECK(RD16(gd + 2) != (uint16_t)main_id);
+    CHECK_EQ(RD16(gd + 4), 0); /* clutType */
+    CHECK_EQ(RD16(gd + 20) & 1, 1); /* gdDevType */
+    CHECK_EQ(call_trap(0xAA2B, 'L', "L", main_gd), gdh);
+    CHECK_EQ(call_trap(0xAA2B, 'L', "L", gdh), 0);
+    Rect r = rd_rect(gd + 34);
+    CHECK(r.bottom == 200 && r.right == 320);
+    uint32_t pmh = RD32(gd + 22);
+    uint32_t pm = deref(pmh);
+    CHECK(pm != 0);
+    CHECK_EQ(RD16(pm + 32), 8);
+    CHECK_EQ(RD32(pm + 42) != 0, 1);
+    uint32_t rectp = mm_new_ptr(8);
+    wr_rect(rectp, mkrect(0, 0, 200, 320));
+    uint32_t maxgd = call_trap(0xAA27, 'L', "L", rectp); /* GetMaxDevice */
+    CHECK(maxgd == main_gd || maxgd == gdh);
+    CHECK(maxgd != 0);
+
+    /* SetDepth on an offscreen GDevice changes its depth and pixel map. */
+    CHECK_EQ(set_depth(gdh, 16, 0, 0), 0);
+    CHECK_EQ(RD16(gd + 4), 2); /* directType */
+    CHECK_EQ(RD16(deref(RD32(gd + 22)) + 32), 16);
+    CHECK_EQ(set_depth(gdh, 2, 0, 0), 0);
+    CHECK_EQ(RD16(gd + 4), 0);
+    CHECK_EQ(RD16(deref(RD32(gd + 22)) + 32), 2);
+    CHECK_EQ(set_depth(gdh, 3, 0, 0), cDepthErr);
+
+    call_trap(0xAA30, 'V', "L", gdh); /* DisposeGDevice */
+    CHECK_EQ(call_trap(0xAA2B, 'L', "L", main_gd), 0);
+
+    /* InitGDevice on an allocated handle registers it once. */
+    uint32_t ih = mm_new_handle(62);
+    short mode_320_4 = display_mode_id_for(320, 240, 4);
+    call_trap(0xAA2E, 'V', "WLL", 9, mode_320_4, ih); /* InitGDevice */
+    uint32_t id = deref(ih);
+    CHECK_EQ(RD16(id + 0), 9);
+    CHECK_EQ(RD16(id + 4), 0);
+    Rect ir = rd_rect(id + 34);
+    CHECK(ir.bottom == 240 && ir.right == 320);
+    CHECK_EQ(call_trap(0xAA2B, 'L', "L", main_gd), ih);
+    CHECK_EQ(call_trap(0xAA2B, 'L', "L", ih), 0);
+    call_trap(0xAA30, 'V', "L", ih);
+    CHECK_EQ(call_trap(0xAA2B, 'L', "L", main_gd), 0);
+
+    /* SetGDevice/GetGDevice currently return the main device. */
+    CHECK_EQ(call_trap(0xAA32, 'L', ""), main_gd); /* GetGDevice */
+    call_trap(0xAA31, 'V', "L", main_gd);           /* SetGDevice */
+    CHECK_EQ(RD32(LM_TheGDevice), main_gd);
+    mm_dispose_ptr(rectp);
+}
+
+static void test_fullscreen_and_flips(void) {
+    uint32_t main_gd = qd_get_device_list();
+    Rect bounds = display_bounds();
+    uint32_t win = wm_new_window(0, bounds, "full", 1, 0, 0xFFFFFFFFu, 0, 0, 1);
+    CHECK(win != 0);
+    CHECK_EQ(wm_front(), win);
+    CHECK_EQ(wm_is_fullscreen(win), 1);
+    uint32_t pmh = RD32(win + CPORT_PIXMAP);
+    uint32_t pm = deref(pmh);
+    CHECK_EQ(RD32(pm), display_draw_page());
+
+    /* Drawing through the window port writes the shared display page. */
+    qd_set_port(win);
+    uint32_t rectp = mm_new_ptr(8);
+    uint32_t rgbp = mm_new_ptr(8);
+    wr_rect(rectp, mkrect(10, 10, 20, 20));
+    rgb_to_mac(0x000000, rgbp);
+    call_trap(0xAA14, 'V', "L", rgbp); /* RGBForeColor */
+    call_trap(0xA8A2, 'V', "L", rectp); /* PaintRect */
+    CHECK_EQ(RD32(pm), display_draw_page());
+    uint32_t black_raw = qd_rgb_to_raw(8, qd_display_ctab(), 0x000000);
+    CHECK_EQ(display_draw_raw(12, 12), black_raw);
+    CHECK_EQ(wm_screen_pixel(12, 12), 0x000000);
+    CHECK_EQ(wm_content_pixel(win, 12, 12), 0x000000);
+    /* Local coordinate 0,0 is inside the full-screen window at the display origin. */
+    CHECK_EQ(wm_content_pixel(win, 0, 0) != 0xFFFFFFFFu, 1);
+
+    /* A full-screen window stops being full-screen when the mode no longer matches its bounds,
+     * and shares the new display page again when the mode returns. */
+    short mode_640_4 = display_mode_id_for(640, 480, 4);
+    CHECK_EQ(set_depth(main_gd, mode_640_4, 0, 0), 0);
+    CHECK_EQ(wm_is_fullscreen(win), 0);
+    CHECK_EQ(display_width(), 640);
+    CHECK_EQ(display_height(), 480);
+    CHECK_EQ(display_depth(), 4);
+    CHECK_EQ(set_depth(main_gd, display_mode_id_for(800, 600, 8), 0, 0), 0);
+    CHECK_EQ(wm_is_fullscreen(win), 1);
+    CHECK_EQ(RD32(deref(RD32(win + CPORT_PIXMAP))), display_draw_page());
+
+    /* Double buffering: front and draw pages are distinct; a flip waits for a vblank tick. */
+    uint32_t idx_white = qd_rgb_to_raw(8, qd_display_ctab(), 0xFFFFFF);
+    uint32_t idx_black = qd_rgb_to_raw(8, qd_display_ctab(), 0x000000);
+    put_raw(100, 100, idx_white);
+    CHECK_EQ(display_set_double_buffer(1), 0);
+    CHECK(display_double_buffered());
+    uint32_t front = display_front_page(), drawp = display_draw_page();
+    CHECK(front != drawp);
+    CHECK_EQ(RD32(deref(RD32(win + CPORT_PIXMAP))), drawp);
+    CHECK_EQ(wm_screen_pixel(100, 100), 0xFFFFFF);
+    put_raw(100, 100, idx_black);
+    CHECK_EQ(display_front_raw(100, 100), idx_white);
+    CHECK_EQ(display_draw_raw(100, 100), idx_black);
+    CHECK_EQ(display_flip(), 0);
+    CHECK(display_flip_pending());
+    CHECK_EQ(display_flip_count(), 0);
+    CHECK_EQ(wm_screen_pixel(100, 100), 0xFFFFFF); /* back buffer is not visible yet */
+    uint32_t before = display_vblank_count();
+    uint32_t t0 = plat_ticks();
+    plat_sleep_ms(100);
+    ticks_update();
+    CHECK(plat_ticks() > t0);
+    CHECK(!display_flip_pending());
+    CHECK_EQ(display_flip_count(), 1);
+    CHECK(display_vblank_count() > before);
+    CHECK_EQ(display_front_page(), drawp);
+    CHECK_EQ(display_draw_page(), front);
+    CHECK_EQ(wm_screen_pixel(100, 100), 0x000000);
+    CHECK_EQ(RD32(deref(RD32(win + CPORT_PIXMAP))), display_draw_page());
+
+    /* With vblank locking off a flip completes immediately. */
+    display_set_vblank_locked(0);
+    put_raw(100, 100, idx_white);
+    CHECK_EQ(display_flip(), 0);
+    CHECK(!display_flip_pending());
+    CHECK_EQ(display_flip_count(), 2);
+    CHECK_EQ(wm_screen_pixel(100, 100), 0xFFFFFF);
+    display_set_vblank_locked(1);
+
+    /* flip_now swaps at once even while vblank locked. */
+    put_raw(100, 100, idx_black);
+    CHECK_EQ(display_flip(), 0);
+    CHECK(display_flip_pending());
+    CHECK_EQ(display_flip_now(), 0);
+    CHECK(!display_flip_pending());
+    CHECK_EQ(display_flip_count(), 3);
+    CHECK_EQ(wm_screen_pixel(100, 100), 0x000000);
+
+    /* Turning double buffering off keeps the visible page. */
+    put_raw(100, 100, idx_white);
+    CHECK_EQ(display_flip_now(), 0);
+    CHECK_EQ(wm_screen_pixel(100, 100), 0xFFFFFF);
+    CHECK_EQ(display_set_double_buffer(0), 0);
+    CHECK(!display_double_buffered());
+    CHECK_EQ(display_front_page(), display_draw_page());
+    CHECK_EQ(wm_screen_pixel(100, 100), 0xFFFFFF);
+    CHECK_EQ(RD32(deref(RD32(win + CPORT_PIXMAP))), display_draw_page());
+
+    mm_dispose_ptr(rectp);
+    mm_dispose_ptr(rgbp);
+    wm_dispose(win, 1);
+    CHECK_EQ(wm_front(), 0);
+}
+
+/* Pixel arena addresses (LAYOUT_PIXELS_START and above) must survive the BitMap/PixMap and
+ * host-blitter paths; ADDR_MASK would truncate them into low memory. */
+static void test_pixel_arena_surfaces(void) {
+    CHECK_EQ(display_width(), 800);
+    CHECK_EQ(display_height(), 600);
+    CHECK_EQ(display_depth(), 8);
+    CHECK(!display_double_buffered());
+    uint32_t win = wm_new_window(0, display_bounds(), "arena", 1, 0, 0xFFFFFFFFu, 0, 0, 1);
+    CHECK(win != 0);
+    qd_set_port(win);
+
+    uint32_t ctab = qd_display_ctab();
+    uint32_t drawp = display_draw_page();
+    CHECK(drawp >= LAYOUT_PIXELS_START && drawp < LAYOUT_PIXELS_END);
+
+    /* A non-window PixMap pointing at the display draw page. */
+    uint32_t screen_pm_h = make_pixmap_h(drawp, display_width(), display_height(), 8, ctab);
+    uint32_t screen_pm = deref(screen_pm_h);
+    CHECK(screen_pm != 0);
+    CHECK_EQ(RD32(screen_pm), drawp);
+
+    uint32_t heap_pixels = mm_new_ptr(16 * 16);
+    memset(mem + heap_pixels, 0, 16 * 16);
+    uint32_t heap_pm_h = make_pixmap_h(heap_pixels, 16, 16, 8, ctab);
+    uint32_t heap_pm = deref(heap_pm_h);
+    CHECK(heap_pm != 0);
+    Surface heap_s = {heap_pixels, 16, 8, mkrect(0, 0, 16, 16), ctab};
+    uint32_t rect_src = mm_new_ptr(8);
+    uint32_t rect_dst = mm_new_ptr(8);
+
+    /* Reading the draw page through a non-window PixMap. The source pixel sits at byte offset
+     * 0x40000 (empty code space), which a masked base would read as zero instead of index 3. */
+    put_raw(544, 327, 3);
+    put_raw(559, 342, 4);
+    wr_rect(rect_src, mkrect(327, 544, 343, 560));
+    wr_rect(rect_dst, mkrect(0, 0, 16, 16));
+    call_trap(0xA8EC, 'V', "LLLLWL", screen_pm, heap_pm, rect_src, rect_dst, 0, 0); /* CopyBits */
+    CHECK_EQ(qd_surface_get_raw(&heap_s, 0, 0), 3);
+    CHECK_EQ(qd_surface_get_raw(&heap_s, 15, 15), 4);
+
+    /* Drawing into the draw page through the same non-window PixMap. */
+    qd_surface_put_raw(&heap_s, 0, 0, 5);
+    qd_surface_put_raw(&heap_s, 3, 3, 7);
+    wr_rect(rect_src, mkrect(0, 0, 4, 4));
+    wr_rect(rect_dst, mkrect(400, 600, 404, 604));
+    call_trap(0xA8EC, 'V', "LLLLWL", heap_pm, screen_pm, rect_src, rect_dst, 0, 0);
+    CHECK_EQ(display_draw_raw(600, 400), 5);
+    CHECK_EQ(display_draw_raw(603, 403), 7);
+
+    /* An offscreen GDevice's pixmap lives in the pixel arena too. */
+    short mode_320_8 = display_mode_id_for(320, 200, 8);
+    uint32_t gdh = call_trap(0xAA2F, 'L', "WL", 5, (uint32_t)(int32_t)mode_320_8); /* NewGDevice */
+    CHECK(gdh != 0);
+    uint32_t gd = deref(gdh);
+    uint32_t off_pm = deref(RD32(gd + 22));
+    CHECK(off_pm != 0);
+    uint32_t off_base = RD32(off_pm);
+    CHECK(off_base >= LAYOUT_PIXELS_START && off_base < LAYOUT_PIXELS_END);
+    uint32_t off_ctab = RD32(off_pm + 42);
+    int off_rb = display_pixmap_row_bytes(320, 8);
+    Surface off_s = {off_base, off_rb, 8, mkrect(0, 0, 200, 320), off_ctab};
+    uint32_t off_black = qd_rgb_to_raw(8, off_ctab, 0x000000);
+    CHECK_EQ(qd_surface_get_raw(&off_s, 10, 10), off_black);
+
+    /* Draw from a heap PixMap into the offscreen GDevice PixMap. */
+    qd_surface_put_raw(&heap_s, 0, 0, 5);
+    wr_rect(rect_src, mkrect(0, 0, 4, 4));
+    wr_rect(rect_dst, mkrect(10, 10, 14, 14));
+    call_trap(0xA8EC, 'V', "LLLLWL", heap_pm, off_pm, rect_src, rect_dst, 0, 0);
+    CHECK_EQ(qd_surface_get_raw(&off_s, 10, 10), 5);
+
+    /* Read back from the offscreen GDevice PixMap. */
+    qd_surface_put_raw(&off_s, 20, 10, 6);
+    wr_rect(rect_src, mkrect(10, 20, 14, 24));
+    wr_rect(rect_dst, mkrect(4, 4, 8, 8));
+    call_trap(0xA8EC, 'V', "LLLLWL", off_pm, heap_pm, rect_src, rect_dst, 0, 0);
+    CHECK_EQ(qd_surface_get_raw(&heap_s, 4, 4), 6);
+    call_trap(0xAA30, 'V', "L", gdh); /* DisposeGDevice */
+
+    mm_dispose_handle(screen_pm_h);
+    mm_dispose_handle(heap_pm_h);
+    mm_dispose_ptr(heap_pixels);
+    mm_dispose_ptr(rect_src);
+    mm_dispose_ptr(rect_dst);
+    wm_dispose(win, 1);
+    CHECK_EQ(wm_front(), 0);
+}
+
+static void test_palettes(void) {
+    CHECK_EQ(display_depth(), 8);
+    Rect bounds = display_bounds();
+    uint32_t win = wm_new_window(0, bounds, "full", 1, 0, 0xFFFFFFFFu, 0, 0, 1);
+    CHECK(win != 0);
+    CHECK_EQ(wm_is_fullscreen(win), 1);
+    qd_set_port(win);
+
+    rsrc_add_system(FOURCC('p', 'l', 't', 't'), 128, pltt_res, sizeof pltt_res);
+
+    static const uint32_t colors[8] = {
+        0xFF0000, 0x00FF00, 0x0000FF, 0xFFFF00, 0x00FFFF, 0xFF00FF, 0xFFFFFF, 0x000000,
+    };
+    uint32_t scratch = mm_new_ptr(16);
+    uint32_t pal = call_trap(0xAA91, 'L', "WLWW", 8, 0, 0, 0); /* NewPalette */
+    CHECK(pal != 0);
+    CHECK_EQ(RD16(deref(pal)), 8);
+    for (int i = 0; i < 8; i++) {
+        rgb_to_mac(colors[i], scratch);
+        call_trap(0xAA9C, 'V', "LWL", pal, (uint32_t)i, scratch); /* SetEntryColor */
+        WR32(scratch, 0);
+        call_trap(0xAA9B, 'V', "LWL", pal, (uint32_t)i, scratch); /* GetEntryColor */
+        CHECK_EQ(rgb_from_mac(scratch), colors[i]);
+    }
+
+    call_trap(0xAA95, 'V', "LLB", win, pal, 1); /* SetPalette(win, pal, true) */
+    CHECK_EQ(call_trap(0xAA96, 'L', "L", win), pal); /* GetPalette */
+    call_trap(0xAA94, 'V', "L", win); /* ActivatePalette */
+
+    uint32_t ctab = qd_display_ctab();
+    for (int i = 0; i < 8; i++) CHECK_EQ(qd_raw_to_rgb(8, ctab, (uint32_t)i), colors[i]);
+    for (int i = 0; i < 8; i++) put_raw(100 + i, 200, (uint32_t)i);
+    for (int i = 0; i < 8; i++) CHECK_EQ(wm_screen_pixel(100 + i, 200), colors[i]);
+
+    /* AnimateEntry changes the displayed pixel without redrawing it. */
+    uint32_t orange = 0xFF8000;
+    rgb_to_mac(orange, scratch);
+    uint32_t seed_before = RD32(deref(ctab));
+    call_trap(0xAA99, 'V', "LWL", win, 1, scratch); /* AnimateEntry(win, 1, orange) */
+    CHECK_EQ(wm_screen_pixel(101, 200), orange);
+    CHECK_EQ(qd_raw_to_rgb(8, qd_display_ctab(), 1), orange);
+    CHECK(RD32(deref(ctab)) != seed_before);
+    WR32(scratch, 0);
+    call_trap(0xAA9B, 'V', "LWL", pal, 1, scratch);
+    CHECK_EQ(rgb_from_mac(scratch), orange);
+
+    /* SetEntryColor on an inactive palette updates only that palette, leaving the active
+     * device colour table and its seed untouched. */
+    uint32_t other = call_trap(0xAA91, 'L', "WLWW", 4, 0, 0, 0); /* NewPalette */
+    CHECK(other != 0);
+    uint32_t seed_hold = RD32(deref(ctab));
+    rgb_to_mac(0x112233, scratch);
+    call_trap(0xAA9C, 'V', "LWL", other, 1, scratch); /* SetEntryColor(other, 1, 0x112233) */
+    WR32(scratch, 0);
+    call_trap(0xAA9B, 'V', "LWL", other, 1, scratch);
+    CHECK_EQ(rgb_from_mac(scratch), 0x112233);
+    CHECK_EQ(qd_raw_to_rgb(8, qd_display_ctab(), 1), orange);
+    CHECK_EQ(RD32(deref(ctab)), seed_hold);
+    CHECK_EQ(wm_screen_pixel(101, 200), orange);
+    call_trap(0xAA93, 'V', "L", other); /* DisposePalette */
+
+    /* AnimatePalette copies a range from a colour table into the palette entries. */
+    static const uint32_t anim[4] = {0x00FF00, 0x0000FF, 0x112233, 0xAABBCC};
+    uint32_t src_ctab = make_src_ctab(anim, 4);
+    call_trap(0xAA9A, 'V', "LLWWW", win, src_ctab, 0, 4, 4);
+    for (int i = 0; i < 4; i++) {
+        WR32(scratch, 0);
+        call_trap(0xAA9B, 'V', "LWL", pal, (uint32_t)(4 + i), scratch);
+        CHECK_EQ(rgb_from_mac(scratch), anim[i]);
+        CHECK_EQ(wm_screen_pixel(104 + i, 200), anim[i]);
+    }
+    mm_dispose_handle(src_ctab);
+
+    /* Palette Manager colours on the current port. */
+    call_trap(0xAA97, 'W', "W", 3); /* PmForeColor(3) yellow */
+    call_trap(0xAA98, 'W', "W", 0); /* PmBackColor(0) red */
+    CHECK_EQ(rgb_from_mac(win + CPORT_RGBFG), 0xFFFF00);
+    CHECK_EQ(rgb_from_mac(win + CPORT_RGBBK), 0xFF0000);
+
+    /* GetNewPalette clones a 'pltt' resource into a fresh handle. */
+    uint32_t rp = call_trap(0xAA92, 'L', "W", 128);
+    CHECK(rp != 0);
+    CHECK_EQ(RD16(deref(rp)), 2);
+    WR32(scratch, 0);
+    call_trap(0xAA9B, 'V', "LWL", rp, 0, scratch);
+    CHECK_EQ(rgb_from_mac(scratch), 0xFF0000);
+    WR32(scratch, 0);
+    call_trap(0xAA9B, 'V', "LWL", rp, 1, scratch);
+    CHECK_EQ(rgb_from_mac(scratch), 0x0000FF);
+    call_trap(0xAA93, 'V', "L", rp); /* DisposePalette */
+
+    /* Disposing a window's palette removes its mapping and active palette. */
+    uint32_t temp = call_trap(0xAA91, 'L', "WLWW", 4, 0, 0, 0);
+    CHECK(temp != 0);
+    call_trap(0xAA95, 'V', "LLB", win, temp, 1);
+    CHECK_EQ(call_trap(0xAA96, 'L', "L", win), temp);
+    call_trap(0xAA93, 'V', "L", temp);
+    CHECK_EQ(call_trap(0xAA96, 'L', "L", win), 0);
+    call_trap(0xAA95, 'V', "LLB", win, pal, 1);
+    CHECK_EQ(call_trap(0xAA96, 'L', "L", win), pal);
+    mm_dispose_ptr(scratch);
+}
+
+#if RT_CPU_PPC
+static void test_ppc(void) {
+    uint32_t main_gd = qd_get_device_list();
+    for (int i = 0; i < rt_import_count; i++)
+        CHECK(ppc_import_is_bound(rt_import_names[i]));
+
+    ppc.r[3] = 0;
+    call_import("GetMainDevice");
+    CHECK_EQ(ppc.r[3], main_gd);
+
+    short id_800 = display_mode_id_for(800, 600, 8);
+    ppc.r[3] = main_gd; ppc.r[4] = 8; ppc.r[5] = 0; ppc.r[6] = 0;
+    call_import("HasDepth");
+    CHECK_EQ((short)ppc.r[3], id_800);
+    ppc.r[3] = main_gd; ppc.r[4] = 3; ppc.r[5] = 0; ppc.r[6] = 0;
+    call_import("HasDepth");
+    CHECK_EQ((short)ppc.r[3], 0);
+
+    ppc.r[3] = main_gd; ppc.r[4] = 3; ppc.r[5] = 0; ppc.r[6] = 0;
+    call_import("SetDepth");
+    CHECK_EQ((int32_t)ppc.r[3], cDepthErr);
+    short mode_640_4 = display_mode_id_for(640, 480, 4);
+    ppc.r[3] = main_gd; ppc.r[4] = (uint32_t)(int32_t)mode_640_4; ppc.r[5] = 0; ppc.r[6] = 0;
+    call_import("SetDepth");
+    CHECK_EQ(ppc.r[3], 0);
+    CHECK_EQ(display_width(), 640);
+    CHECK_EQ(display_height(), 480);
+    CHECK_EQ(display_depth(), 4);
+    ppc.r[3] = main_gd; ppc.r[4] = (uint32_t)(int32_t)id_800; ppc.r[5] = 0; ppc.r[6] = 0;
+    call_import("SetDepth");
+    CHECK_EQ(ppc.r[3], 0);
+    CHECK_EQ(display_width(), 800);
+    CHECK_EQ(display_height(), 600);
+    CHECK_EQ(display_depth(), 8);
+
+    ppc.r[3] = main_gd; ppc.r[4] = 15;
+    call_import("TestDeviceAttribute");
+    CHECK_EQ(ppc.r[3], 1);
+    ppc.r[3] = main_gd; ppc.r[4] = 9;
+    call_import("TestDeviceAttribute");
+    CHECK_EQ(ppc.r[3], 0);
+    ppc.r[3] = main_gd; ppc.r[4] = 9; ppc.r[5] = 1;
+    call_import("SetDeviceAttribute");
+    ppc.r[3] = main_gd; ppc.r[4] = 9;
+    call_import("TestDeviceAttribute");
+    CHECK_EQ(ppc.r[3], 1);
+    ppc.r[3] = main_gd; ppc.r[4] = 9; ppc.r[5] = 0;
+    call_import("SetDeviceAttribute");
+    ppc.r[3] = main_gd; ppc.r[4] = 9;
+    call_import("TestDeviceAttribute");
+    CHECK_EQ(ppc.r[3], 0);
+
+    /* Bridge imports for the GDevice list. */
+    short mode_320_8 = display_mode_id_for(320, 200, 8);
+    ppc.r[3] = 7; ppc.r[4] = (uint32_t)(int32_t)mode_320_8;
+    call_import("NewGDevice");
+    uint32_t gdh = ppc.r[3];
+    CHECK(gdh != 0);
+    uint32_t gd = deref(gdh);
+    CHECK_EQ(RD16(gd + 0), 7);
+    CHECK_EQ(RD16(gd + 4), 0);
+    ppc.r[3] = main_gd;
+    call_import("GetNextDevice");
+    CHECK_EQ(ppc.r[3], gdh);
+    ppc.r[3] = gdh;
+    call_import("GetNextDevice");
+    CHECK_EQ(ppc.r[3], 0);
+    ppc.r[3] = gdh;
+    call_import("DisposeGDevice");
+    ppc.r[3] = main_gd;
+    call_import("GetNextDevice");
+    CHECK_EQ(ppc.r[3], 0);
+
+    uint32_t ih = mm_new_handle(62);
+    short mode_320_4 = display_mode_id_for(320, 240, 4);
+    ppc.r[3] = 11; ppc.r[4] = (uint32_t)(int32_t)mode_320_4; ppc.r[5] = ih;
+    call_import("InitGDevice");
+    uint32_t iid = deref(ih);
+    CHECK_EQ(RD16(iid + 0), 11);
+    CHECK_EQ(RD16(iid + 4), 0);
+    ppc.r[3] = main_gd;
+    call_import("GetNextDevice");
+    CHECK_EQ(ppc.r[3], ih);
+    ppc.r[3] = ih;
+    call_import("DisposeGDevice");
+    ppc.r[3] = main_gd;
+    call_import("GetNextDevice");
+    CHECK_EQ(ppc.r[3], 0);
+
+    uint32_t rectp = mm_new_ptr(8);
+    wr_rect(rectp, mkrect(0, 0, 200, 320));
+    ppc.r[3] = rectp;
+    call_import("GetMaxDevice");
+    CHECK(ppc.r[3] == main_gd || ppc.r[3] == 0); /* main is the only device again */
+    CHECK_EQ(ppc.r[3], main_gd);
+    mm_dispose_ptr(rectp);
+
+    /* GetCTable / DisposeCTable bridges. */
+    ppc.r[3] = 8;
+    call_import("GetCTable");
+    uint32_t ct = ppc.r[3];
+    CHECK(ct != 0);
+    CHECK_EQ(RD16(deref(ct) + 6), 255);
+    ppc.r[3] = ct;
+    call_import("DisposeCTable");
+
+    /* Palette Manager native imports. */
+    uint32_t scratch = mm_new_ptr(16);
+    ppc.r[3] = 128;
+    call_import("GetNewPalette");
+    uint32_t rp = ppc.r[3];
+    CHECK(rp != 0);
+    CHECK_EQ(RD16(deref(rp)), 2);
+    WR32(scratch, 0);
+    ppc.r[3] = rp; ppc.r[4] = 0; ppc.r[5] = scratch;
+    call_import("GetEntryColor");
+    CHECK_EQ(rgb_from_mac(scratch), 0xFF0000);
+    WR32(scratch, 0);
+    ppc.r[3] = rp; ppc.r[4] = 1; ppc.r[5] = scratch;
+    call_import("GetEntryColor");
+    CHECK_EQ(rgb_from_mac(scratch), 0x0000FF);
+    ppc.r[3] = rp;
+    call_import("DisposePalette");
+
+    /* The shared palette tests left a full-screen window with a palette installed. */
+    uint32_t win = wm_find_by_title("full");
+    CHECK(win != 0);
+    CHECK_EQ(wm_is_fullscreen(win), 1);
+    uint32_t pal = 0;
+    ppc.r[3] = win;
+    call_import("GetPalette");
+    pal = ppc.r[3];
+    CHECK(pal != 0);
+
+    /* Repaint raw indices after the mode changes above. */
+    static const uint32_t colors[8] = {
+        0xFF0000, 0x00FF00, 0x0000FF, 0xFFFF00, 0x00FFFF, 0xFF00FF, 0xFFFFFF, 0x000000,
+    };
+    for (int i = 0; i < 8; i++) put_raw(300 + i, 300, (uint32_t)i);
+    CHECK_EQ(wm_screen_pixel(300, 300), colors[0]);
+
+    rgb_to_mac(0x00FF00, scratch);
+    ppc.r[3] = win; ppc.r[4] = 2; ppc.r[5] = scratch;
+    call_import("SetEntryColor");
+    ppc.r[3] = 4; ppc.r[4] = 0; ppc.r[5] = 0; ppc.r[6] = 0;
+    call_import("NewPalette");
+    uint32_t np = ppc.r[3];
+    CHECK(np != 0);
+    CHECK_EQ(RD16(deref(np)), 4);
+    rgb_to_mac(0x123456, scratch);
+    ppc.r[3] = np; ppc.r[4] = 1; ppc.r[5] = scratch;
+    call_import("SetEntryColor");
+    ppc.r[3] = win; ppc.r[4] = np; ppc.r[5] = 1;
+    call_import("SetPalette");
+    ppc.r[3] = win;
+    call_import("GetPalette");
+    CHECK_EQ(ppc.r[3], np);
+    CHECK_EQ(qd_raw_to_rgb(8, qd_display_ctab(), 1), 0x123456);
+    ppc.r[3] = win;
+    call_import("ActivatePalette");
+    ppc.r[3] = win; ppc.r[4] = pal; ppc.r[5] = 1;
+    call_import("SetPalette");
+    ppc.r[3] = win;
+    call_import("GetPalette");
+    CHECK_EQ(ppc.r[3], pal);
+    ppc.r[3] = np;
+    call_import("DisposePalette");
+
+    /* AnimateEntry and AnimatePalette through the native imports. */
+    rgb_to_mac(0xFF8000, scratch);
+    ppc.r[3] = win; ppc.r[4] = 6; ppc.r[5] = scratch;
+    call_import("AnimateEntry");
+    CHECK_EQ(wm_screen_pixel(306, 300), 0xFF8000);
+    WR32(scratch, 0);
+    ppc.r[3] = pal; ppc.r[4] = 6; ppc.r[5] = scratch;
+    call_import("GetEntryColor");
+    CHECK_EQ(rgb_from_mac(scratch), 0xFF8000);
+    static const uint32_t anim[2] = {0x123456, 0xABCDEF};
+    uint32_t src_ctab = make_src_ctab(anim, 2);
+    ppc.r[3] = win; ppc.r[4] = src_ctab; ppc.r[5] = 0; ppc.r[6] = 6; ppc.r[7] = 2;
+    call_import("AnimatePalette");
+    CHECK_EQ(wm_screen_pixel(306, 300), 0x123456);
+    CHECK_EQ(wm_screen_pixel(307, 300), 0xABCDEF);
+    mm_dispose_handle(src_ctab);
+
+    /* PmForeColor / PmBackColor through the native imports. */
+    qd_set_port(win);
+    ppc.r[3] = 3;
+    call_import("PmForeColor");
+    ppc.r[3] = 0;
+    call_import("PmBackColor");
+    CHECK_EQ(rgb_from_mac(win + CPORT_RGBFG), 0xFFFF00);
+    CHECK_EQ(rgb_from_mac(win + CPORT_RGBBK), 0xFF0000);
+
+    mm_dispose_ptr(scratch);
+    wm_dispose(win, 1);
+}
+#endif
+
+int main(void) {
+    screen_w = 800;
+    screen_h = 600;
+    screen_fixed = true;
+    rt_init(true, 1, NULL);
+    /* InitGraf publishes the QuickDraw globals and the current port. */
+    uint32_t globals = mm_new_ptr(512) + 256;
+    call_trap(0xA86E, 'V', "L", globals);
+    CHECK_EQ(qd_port(), 0);
+    test_modes();
+    test_devices();
+    test_fullscreen_and_flips();
+    test_pixel_arena_surfaces();
+    test_palettes();
+#if RT_CPU_PPC
+    test_ppc();
+#endif
+    if (failures)
+        fprintf(stderr, "display tests: %d failure(s)\n", failures);
+    else
+        printf("display tests: ok\n");
+    return failures ? 1 : 0;
+}

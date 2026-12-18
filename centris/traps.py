@@ -120,6 +120,10 @@ TB = {
     0x235: "InvertColor", 0x236: "RealColor", 0x237: "GetSubTable", 0x238: "UpdatePixMap",
     0x240: "QDError", 0x24E: "SetStdCProcs", 0x24F: "CalcCMask", 0x250: "SeedCFill",
     0x251: "CopyDeepMask",
+    0x290: "InitPalettes", 0x291: "NewPalette", 0x292: "GetNewPalette", 0x293: "DisposePalette",
+    0x294: "ActivatePalette", 0x295: "SetPalette", 0x296: "GetPalette", 0x297: "PmForeColor",
+    0x298: "PmBackColor", 0x299: "AnimateEntry", 0x29A: "AnimatePalette", 0x29B: "GetEntryColor",
+    0x29C: "SetEntryColor", 0x2A2: "PaletteDispatch",
 }
 
 

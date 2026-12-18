@@ -19,7 +19,9 @@ static int local_utc_offset(void) {
 }
 
 void ticks_update(void) {
-    WR32(LM_Ticks, plat_ticks());
+    uint32_t t = plat_ticks();
+    WR32(LM_Ticks, t);
+    display_tick(t);
     if (plat_headless) WR32(LM_Time, 2082844800u + plat_ticks() / 60);
     else WR32(LM_Time, (uint32_t)(time(NULL) + 2082844800u + local_utc_offset()));
     uint32_t now = plat_uptime_ms();

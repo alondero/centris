@@ -297,8 +297,10 @@ typedef struct {
     int proc, go_away, grow;
     char title[256];
     Rect content;      /* Mac global coordinates */
-    uint32_t pixels;   /* Mac address of pw x ph 32-bit pixels */
-    int pw, ph;
+    uint32_t pixels;   /* Mac address of the pw x ph pixels at depth */
+    int pw, ph, depth;
+    uint32_t ctab;
+    int fullscreen;    /* borderless full-screen presentation */
     int texw, texh;
     uint32_t *conv;
     int conv_cap;
@@ -315,7 +317,7 @@ static int syncing;
 
 static HostWin *host(int id) { return id > 0 && id <= MAXHOST && hosts[id - 1].window ? &hosts[id - 1] : NULL; }
 static int host_id(const HostWin *hw) { return (int)(hw - hosts) + 1; }
-static int main_bar(const HostWin *hw) { return host_id(hw) == main_id ? MBAR_H : 0; }
+static int main_bar(const HostWin *hw) { return host_id(hw) == main_id && !hw->fullscreen ? MBAR_H : 0; }
 
 static HostWin *host_by_window(SDL_Window *w) {
     for (int i = 0; i < MAXHOST; i++)
@@ -548,6 +550,32 @@ static int ensure_texture(HostWin *hw, int tw, int th) {
     return 1;
 }
 
+/* Window and display pixels live in the pixel arena past the 24-bit Mac address space; address
+ * them directly instead of masking with ADDR_MASK. Returns NULL when the span is out of range. */
+static const uint8_t *host_pixel_base(HostWin *hw, int depth, int *row_bytes) {
+    int rb = display_pixmap_row_bytes(hw->pw, depth);
+    if (!hw->pixels || hw->pixels < LAYOUT_PIXELS_START || hw->pixels >= LAYOUT_PIXELS_END) return NULL;
+    uint64_t len = (uint64_t)(uint32_t)rb * (uint64_t)hw->ph;
+    if (len > (uint64_t)(LAYOUT_PIXELS_END - hw->pixels)) return NULL;
+    *row_bytes = rb;
+    return mem + hw->pixels;
+}
+
+/* Fit the pw x ph image into cw x ch keeping its aspect ratio (borderless full-screen view). */
+static int fullscreen_dest_rect(const HostWin *hw, int cw, int ch, int *dx, int *dy, int *dw, int *dh) {
+    if (hw->pw <= 0 || hw->ph <= 0 || cw <= 0 || ch <= 0) return 0;
+    double sx = (double)cw / hw->pw, sy = (double)ch / hw->ph;
+    double s = sx < sy ? sx : sy;
+    int wv = (int)(hw->pw * s + 0.5), hv = (int)(hw->ph * s + 0.5);
+    if (wv < 1) wv = 1;
+    if (hv < 1) hv = 1;
+    *dx = (cw - wv) / 2;
+    *dy = (ch - hv) / 2;
+    *dw = wv;
+    *dh = hv;
+    return 1;
+}
+
 static void draw_window_base(HostWin *hw) {
     if (!hw->renderer || !hw->pixels || hw->pw <= 0 || hw->ph <= 0) return;
     if (menu_dirty) rebuild_menubar();
@@ -564,30 +592,40 @@ static void draw_window_base(HostWin *hw) {
         }
         hw->conv_cap = n;
     }
+    int depth = hw->depth ? hw->depth : 32;
+    int row_bytes = 0;
+    const uint8_t *pixels = host_pixel_base(hw, depth, &row_bytes);
+    if (!pixels) return;
     if (bar) draw_bar_pixels(hw->conv, hw->pw);
-    const uint8_t *src = mem + hw->pixels;
     uint32_t *dst = hw->conv + (size_t)bar * (size_t)hw->pw;
+    qd_decode_rows(depth, hw->ctab, pixels, row_bytes, hw->pw, hw->ph, dst);
     int count = hw->pw * hw->ph;
-    for (int i = 0; i < count; i++, src += 4)
-        dst[i] = 0xFF000000u | ((uint32_t)src[1] << 16) | ((uint32_t)src[2] << 8) | src[3];
+    for (int i = 0; i < count; i++) dst[i] |= 0xFF000000u;
     SDL_UpdateTexture(hw->texture, NULL, hw->conv, tw * 4);
-    SDL_SetRenderDrawColor(hw->renderer, 240, 240, 240, 255);
+    int cw = 0, ch = 0;
+    SDL_GetWindowSize(hw->window, &cw, &ch);
+    int dx = 0, dy = 0, dw = tw * scale, dh = th * scale;
+    if (hw->fullscreen) {
+        if (!fullscreen_dest_rect(hw, cw, ch, &dx, &dy, &dw, &dh)) return;
+        SDL_SetRenderDrawColor(hw->renderer, 0, 0, 0, 255);
+    } else {
+        SDL_SetRenderDrawColor(hw->renderer, 240, 240, 240, 255);
+    }
     SDL_RenderClear(hw->renderer);
     SDL_RenderSetScale(hw->renderer, 1.0f, 1.0f);
     SDL_RenderSetViewport(hw->renderer, NULL);
     SDL_RenderSetClipRect(hw->renderer, NULL);
-    SDL_Rect dst_rect = {0, 0, tw * scale, th * scale};
+    SDL_Rect dst_rect = {dx, dy, dw, dh};
     SDL_RenderCopy(hw->renderer, hw->texture, NULL, &dst_rect);
-    int cw = 0, ch = 0;
-    SDL_GetWindowSize(hw->window, &cw, &ch);
-    int drawn_w = tw * scale, drawn_h = th * scale;
-    if (cw > drawn_w) {
-        SDL_Rect r = {drawn_w, 0, cw - drawn_w, ch};
-        SDL_RenderFillRect(hw->renderer, &r);
-    }
-    if (ch > drawn_h) {
-        SDL_Rect r = {0, drawn_h, drawn_w < cw ? drawn_w : cw, ch - drawn_h};
-        SDL_RenderFillRect(hw->renderer, &r);
+    if (!hw->fullscreen) {
+        if (cw > dw) {
+            SDL_Rect r = {dw, 0, cw - dw, ch};
+            SDL_RenderFillRect(hw->renderer, &r);
+        }
+        if (ch > dh) {
+            SDL_Rect r = {0, dh, dw < cw ? dw : cw, ch - dh};
+            SDL_RenderFillRect(hw->renderer, &r);
+        }
     }
 }
 
@@ -600,6 +638,7 @@ static void present_window(HostWin *hw) {
 
 static void place(HostWin *hw) {
     if (!hw->window || hw->pw <= 0 || hw->ph <= 0) return;
+    if (hw->fullscreen) return;
     int bar = main_bar(hw);
     int ww = hw->pw * scale, wh = (hw->ph + bar) * scale;
     int cw = 0, chh = 0;
@@ -898,17 +937,32 @@ void plat_win_set_title(int id, const char *title) {
     apply_title(hw);
 }
 
-void plat_win_set_frame(int id, Rect content, uint32_t pixels, int width, int height) {
+void plat_win_set_frame(int id, Rect content, uint32_t pixels, int width, int height, int depth, uint32_t ctab) {
     HostWin *hw = host(id);
     if (!hw) return;
     hw->content = content;
     hw->pixels = pixels;
     hw->pw = width;
     hw->ph = height;
+    hw->depth = depth;
+    hw->ctab = ctab;
     if (hw->pending_grow && hw->pending_grow_w == width && hw->pending_grow_h == height)
         hw->pending_grow = 0;
     hw->dirty = 1;
     place(hw);
+}
+
+void plat_win_set_fullscreen(int id, int fullscreen) {
+    HostWin *hw = host(id);
+    if (!hw) return;
+    fullscreen = fullscreen ? 1 : 0;
+    if (hw->fullscreen == fullscreen) return;
+    hw->fullscreen = fullscreen;
+    syncing++;
+    SDL_SetWindowFullscreen(hw->window, fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
+    syncing--;
+    if (!fullscreen) place(hw);
+    hw->dirty = 1;
 }
 
 void plat_win_show(int id, int show, int activate) {
@@ -1076,6 +1130,21 @@ static int key_host_enabled(void) {
 }
 
 static void update_mouse_for(HostWin *hw, int px, int py) {
+    if (hw->fullscreen) {
+        int cw = 0, ch = 0;
+        SDL_GetWindowSize(hw->window, &cw, &ch);
+        int dx = 0, dy = 0, dw = 0, dh = 0;
+        if (fullscreen_dest_rect(hw, cw, ch, &dx, &dy, &dw, &dh) && dw > 0 && dh > 0) {
+            int x = (px - dx) * hw->pw / dw, y = (py - dy) * hw->ph / dh;
+            if (x < 0) x = 0;
+            if (x >= hw->pw) x = hw->pw - 1;
+            if (y < 0) y = 0;
+            if (y >= hw->ph) y = hw->ph - 1;
+            mouse.h = (int16_t)(hw->content.left + x);
+            mouse.v = (int16_t)(hw->content.top + y);
+            return;
+        }
+    }
     int bar = main_bar(hw);
     mouse.h = (int16_t)(hw->content.left + floor_div(px, scale));
     mouse.v = (int16_t)(hw->content.top + floor_div(py - bar * scale, scale));
@@ -1111,6 +1180,7 @@ static void handle_sdl_event(const SDL_Event *ev) {
             break;
         case SDL_WINDOWEVENT_SIZE_CHANGED: {
             hw->dirty = 1;
+            if (hw->fullscreen || syncing) break;
             int bar = main_bar(hw);
             int ew = hw->pw * scale, eh = (hw->ph + bar) * scale;
             if (plat_headless || !hw->visible || (ev->window.data1 == ew && ev->window.data2 == eh)) break;
@@ -1353,6 +1423,21 @@ void plat_present(void) {
         presented = 1;
     }
     if (presented) last_present_ms = plat_uptime_ms();
+}
+
+void plat_present_fullscreen(uint32_t pixels, int width, int height, int depth, uint32_t ctab) {
+    if (plat_headless) return;
+    for (int i = 0; i < MAXHOST; i++) {
+        HostWin *hw = &hosts[i];
+        if (!hw->window || !hw->fullscreen) continue;
+        hw->pixels = pixels;
+        hw->pw = width;
+        hw->ph = height;
+        hw->depth = depth;
+        hw->ctab = ctab;
+        hw->dirty = 1;
+    }
+    plat_present();
 }
 
 void plat_maybe_present(void) {

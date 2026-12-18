@@ -50,6 +50,12 @@ void wm_redraw_all(void);
 int wm_proc_id(uint32_t w);
 void wm_track_pump(void);
 
+/* Display, page-flip and palette changes refresh window buffers, ports and native windows. */
+void wm_display_mode_changed(void);
+void wm_display_page_changed(void);
+void wm_palette_changed(void);
+int wm_is_fullscreen(uint32_t w);
+
 /* Every mouse-down handed to the game is noted, so FindWindow can tell which native window it
  * came from and what a native close, resize or menu choice stands for. */
 void wm_note_mouse_down(const HostEvent *e);
@@ -98,4 +104,5 @@ void wm_debug_dump(FILE *f);
 
 /* Policies a game may change from its init hook. */
 extern int (*wm_main_rank_hook)(uint32_t w);   /* which window gets the menu bar */
+extern int (*wm_fullscreen_hook)(uint32_t w);  /* borderless full-screen presentation; <0 = default */
 extern int wm_all_dialogs_modal;               /* 1: every dialog blocks the other windows */

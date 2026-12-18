@@ -27,6 +27,7 @@ static Point mouse;
 static int button;
 static uint8_t keymap[16];
 static char data_dir[MAX_PATH];
+static int menu_dirty;
 
 #define QSIZE 256
 static HostEvent queue[QSIZE];
@@ -218,8 +219,10 @@ typedef struct {
     int proc, go_away, grow;
     char title[256];
     Rect content;      /* Mac global coordinates */
-    uint32_t pixels;   /* Mac address of pw x ph 32-bit pixels */
-    int pw, ph;
+    uint32_t pixels;   /* Mac address of the pw x ph pixels at depth */
+    int pw, ph, depth;
+    uint32_t ctab;
+    int fullscreen;    /* borderless full-screen presentation */
 #if HOST_BACKEND_SDL
     int texw, texh;
 #endif
@@ -278,6 +281,11 @@ static void unsubclass_window(HostWin *hw) {
  * button runs the game's own Close or Quit (see sync_close_box and WM_CLOSE); dialog-style windows are captioned
  * popups, with a close button only if the Mac window has a close box; document windows are tool windows, resizable if they have a grow box. */
 static void host_style(const HostWin *hw, int is_main, DWORD *style, DWORD *ex) {
+    if (hw->fullscreen) {
+        *style = WS_POPUP;
+        *ex = 0;
+        return;
+    }
     DWORD sizing = hw->grow ? WS_THICKFRAME | WS_MAXIMIZEBOX : 0;
     if (is_main) {
         *style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | sizing;
@@ -302,10 +310,52 @@ static void apply_title(HostWin *hw) {
     syncing--;
 }
 
+/* Where the pixels are drawn inside the client area: the window's own scaled frame, or a
+ * borderless full-screen view fitted to the client area with its aspect ratio kept. */
+static int dest_rect(const HostWin *hw, RECT cr, int *dx, int *dy, int *dw, int *dh) {
+    if (hw->pw <= 0 || hw->ph <= 0) return 0;
+    if (!hw->fullscreen) {
+        *dx = *dy = 0;
+        *dw = hw->pw * scale;
+        *dh = hw->ph * scale;
+        return 1;
+    }
+    if (cr.right <= 0 || cr.bottom <= 0) return 0;
+    double sx = (double)cr.right / hw->pw, sy = (double)cr.bottom / hw->ph;
+    double s = sx < sy ? sx : sy;
+    int dwv = (int)(hw->pw * s + 0.5), dhv = (int)(hw->ph * s + 0.5);
+    if (dwv < 1) dwv = 1;
+    if (dhv < 1) dhv = 1;
+    *dx = (cr.right - dwv) / 2;
+    *dy = (cr.bottom - dhv) / 2;
+    *dw = dwv;
+    *dh = dhv;
+    return 1;
+}
+
 /* Move and size the native window so its client area covers the Mac content, allowing for the
  * frame, the menu bar (which may wrap) and a scaled position that is off by less than a pixel. */
 static void place(HostWin *hw) {
-    if (!hw->hwnd || IsIconic(hw->hwnd) || hw->pw <= 0 || hw->ph <= 0) return;
+    if (!hw->hwnd || IsIconic(hw->hwnd)) return;
+    if (hw->fullscreen) {
+        RECT wa = work_area;
+        if (wa.right <= wa.left || wa.bottom <= wa.top) {
+            HMONITOR mon = MonitorFromWindow(hw->hwnd, MONITOR_DEFAULTTONEAREST);
+            MONITORINFO mi;
+            mi.cbSize = sizeof mi;
+            if (mon && GetMonitorInfoW(mon, &mi)) wa = mi.rcMonitor;
+        }
+        RECT now;
+        GetWindowRect(hw->hwnd, &now);
+        if (now.left != wa.left || now.top != wa.top || now.right != wa.right || now.bottom != wa.bottom) {
+            syncing++;
+            SetWindowPos(hw->hwnd, NULL, wa.left, wa.top, wa.right - wa.left, wa.bottom - wa.top,
+                         SWP_NOZORDER | SWP_NOACTIVATE);
+            syncing--;
+        }
+        return;
+    }
+    if (hw->pw <= 0 || hw->ph <= 0) return;
     RECT want = {desk.x + hw->content.left * scale, desk.y + hw->content.top * scale, 0, 0};
     want.right = want.left + hw->pw * scale;
     want.bottom = want.top + hw->ph * scale;
@@ -389,7 +439,19 @@ static void restyle(HostWin *hw) {
     SetWindowPos(hw->hwnd, NULL, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     syncing--;
     sync_close_box(hw);
+    if (host_id(hw) == main_id) menu_dirty = 1;
     place(hw);
+}
+
+/* Window and display pixels live in the pixel arena past the 24-bit Mac address space; address
+ * them directly instead of masking with ADDR_MASK. Returns NULL when the span is out of range. */
+static const uint8_t *host_pixel_base(HostWin *hw, int depth, int *row_bytes) {
+    int rb = display_pixmap_row_bytes(hw->pw, depth);
+    if (!hw->pixels || hw->pixels < LAYOUT_PIXELS_START || hw->pixels >= LAYOUT_PIXELS_END) return NULL;
+    uint64_t len = (uint64_t)(uint32_t)rb * (uint64_t)hw->ph;
+    if (len > (uint64_t)(LAYOUT_PIXELS_END - hw->pixels)) return NULL;
+    *row_bytes = rb;
+    return mem + hw->pixels;
 }
 
 #if HOST_BACKEND_SDL
@@ -436,27 +498,34 @@ static void blit(HostWin *hw) {
         }
         hw->conv_cap = n;
     }
-    const uint8_t *src = mem + hw->pixels;
-    for (int i = 0; i < n; i++, src += 4)
-        hw->conv[i] = 0xFF000000u | ((uint32_t)src[1] << 16) | ((uint32_t)src[2] << 8) | src[3];
+    int depth = hw->depth ? hw->depth : 32;
+    int row_bytes = 0;
+    const uint8_t *pixels = host_pixel_base(hw, depth, &row_bytes);
+    if (!pixels) return;
+    qd_decode_rows(depth, hw->ctab, pixels, row_bytes, hw->pw, hw->ph, hw->conv);
+    for (int i = 0; i < n; i++) hw->conv[i] |= 0xFF000000u;
     SDL_UpdateTexture(hw->texture, NULL, hw->conv, hw->pw * 4);
-    SDL_SetRenderDrawColor(hw->renderer, 240, 240, 240, 255);
+    RECT cr;
+    GetClientRect(hw->hwnd, &cr);
+    int dx = 0, dy = 0, dw = hw->pw * scale, dh = hw->ph * scale;
+    if (!dest_rect(hw, cr, &dx, &dy, &dw, &dh)) return;
+    if (hw->fullscreen) SDL_SetRenderDrawColor(hw->renderer, 0, 0, 0, 255);
+    else SDL_SetRenderDrawColor(hw->renderer, 240, 240, 240, 255);
     SDL_RenderClear(hw->renderer);
     SDL_RenderSetScale(hw->renderer, 1.0f, 1.0f);
     SDL_RenderSetViewport(hw->renderer, NULL);
     SDL_RenderSetClipRect(hw->renderer, NULL);
-    SDL_Rect dst = {0, 0, hw->pw * scale, hw->ph * scale};
+    SDL_Rect dst = {dx, dy, dw, dh};
     SDL_RenderCopy(hw->renderer, hw->texture, NULL, &dst);
-    RECT cr;
-    GetClientRect(hw->hwnd, &cr);
-    int drawn_w = hw->pw * scale, drawn_h = hw->ph * scale;
-    if (cr.right > drawn_w) {
-        SDL_Rect r = {drawn_w, 0, cr.right - drawn_w, cr.bottom};
-        SDL_RenderFillRect(hw->renderer, &r);
-    }
-    if (cr.bottom > drawn_h) {
-        SDL_Rect r = {0, drawn_h, drawn_w < cr.right ? drawn_w : cr.right, cr.bottom - drawn_h};
-        SDL_RenderFillRect(hw->renderer, &r);
+    if (!hw->fullscreen) {
+        if (cr.right > dw) {
+            SDL_Rect r = {dw, 0, cr.right - dw, cr.bottom};
+            SDL_RenderFillRect(hw->renderer, &r);
+        }
+        if (cr.bottom > dh) {
+            SDL_Rect r = {0, dh, dw < cr.right ? dw : cr.right, cr.bottom - dh};
+            SDL_RenderFillRect(hw->renderer, &r);
+        }
     }
     SDL_RenderPresent(hw->renderer);
     hw->dirty = 0;
@@ -466,7 +535,7 @@ static void blit(HostWin *hw) {
 static void blit(HostWin *hw, HDC dc) {
     RECT cr;
     GetClientRect(hw->hwnd, &cr);
-    HBRUSH bg = CreateSolidBrush(RGB(240, 240, 240));
+    HBRUSH bg = CreateSolidBrush(hw->fullscreen ? RGB(0, 0, 0) : RGB(240, 240, 240));
     FillRect(dc, &cr, bg);
     DeleteObject(bg);
     if (!hw->pixels || hw->pw <= 0 || hw->ph <= 0) return;
@@ -477,9 +546,13 @@ static void blit(HostWin *hw, HDC dc) {
         if (!hw->conv) { hw->conv_cap = 0; return; }
         hw->conv_cap = n;
     }
-    const uint8_t *src = mem + hw->pixels;
-    for (int i = 0; i < n; i++, src += 4)
-        hw->conv[i] = ((uint32_t)src[1] << 16) | ((uint32_t)src[2] << 8) | src[3];
+    int depth = hw->depth ? hw->depth : 32;
+    int row_bytes = 0;
+    const uint8_t *pixels = host_pixel_base(hw, depth, &row_bytes);
+    if (!pixels) return;
+    qd_decode_rows(depth, hw->ctab, pixels, row_bytes, hw->pw, hw->ph, hw->conv);
+    int dx = 0, dy = 0, dw = hw->pw * scale, dh = hw->ph * scale;
+    if (!dest_rect(hw, cr, &dx, &dy, &dw, &dh)) return;
     BITMAPINFO bi;
     memset(&bi, 0, sizeof bi);
     bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
@@ -488,7 +561,7 @@ static void blit(HostWin *hw, HDC dc) {
     bi.bmiHeader.biPlanes = 1;
     bi.bmiHeader.biBitCount = 32;
     bi.bmiHeader.biCompression = BI_RGB;
-    StretchDIBits(dc, 0, 0, hw->pw * scale, hw->ph * scale, 0, 0, hw->pw, hw->ph, hw->conv, &bi, DIB_RGB_COLORS, SRCCOPY);
+    StretchDIBits(dc, dx, dy, dw, dh, 0, 0, hw->pw, hw->ph, hw->conv, &bi, DIB_RGB_COLORS, SRCCOPY);
     hw->dirty = 0;
 }
 #endif
@@ -577,15 +650,28 @@ void plat_win_set_title(int id, const char *title) {
     apply_title(hw);
 }
 
-void plat_win_set_frame(int id, Rect content, uint32_t pixels, int width, int height) {
+void plat_win_set_frame(int id, Rect content, uint32_t pixels, int width, int height, int depth, uint32_t ctab) {
     HostWin *hw = host(id);
     if (!hw) return;
     hw->content = content;
     hw->pixels = pixels;
     hw->pw = width;
     hw->ph = height;
+    hw->depth = depth;
+    hw->ctab = ctab;
     hw->dirty = 1;
     place(hw);
+    InvalidateRect(hw->hwnd, NULL, FALSE);
+}
+
+void plat_win_set_fullscreen(int id, int fullscreen) {
+    HostWin *hw = host(id);
+    if (!hw) return;
+    fullscreen = fullscreen ? 1 : 0;
+    if (hw->fullscreen == fullscreen) return;
+    hw->fullscreen = fullscreen;
+    restyle(hw);
+    hw->dirty = 1;
     InvalidateRect(hw->hwnd, NULL, FALSE);
 }
 
@@ -614,7 +700,7 @@ void plat_win_enable(int id, int enable) {
 /* ---- menu bar ------------------------------------------------------------------------------- */
 #define MAXPOP 16
 static struct { HMENU h; uint32_t mac; } popups[MAXPOP];
-static int npopups, menu_dirty;
+static int npopups;
 
 void plat_menu_changed(void) { menu_dirty = 1; }
 
@@ -672,6 +758,15 @@ static void rebuild_menubar(void) {
     menu_dirty = 0;
     HostWin *mw = host(main_id);
     if (!mw) return;
+    if (mw->fullscreen) {
+        HMENU old = GetMenu(mw->hwnd);
+        syncing++;
+        SetMenu(mw->hwnd, NULL);
+        syncing--;
+        if (old) DestroyMenu(old);
+        npopups = 0;
+        return;
+    }
     sync_close_box(mw);
     HMENU bar = CreateMenu();
     npopups = 0;
@@ -852,6 +947,7 @@ static void host_moved(HostWin *hw) {
 /* The game resizes its windows itself (GrowWindow then SizeWindow), so a native resize is handed
  * over as a click in the grow box. */
 static void host_resized(HostWin *hw) {
+    if (hw->fullscreen) return;
     RECT cr;
     GetClientRect(hw->hwnd, &cr);
     int w = cr.right / scale, h = cr.bottom / scale;
@@ -882,6 +978,22 @@ int plat_win_track_grow(int id, int *width, int *height) {
 }
 
 static void set_mouse(const HostWin *hw, LPARAM lp) {
+    if (hw->fullscreen) {
+        RECT cr;
+        GetClientRect(hw->hwnd, &cr);
+        int dx = 0, dy = 0, dw = 0, dh = 0;
+        int mx = GET_X_LPARAM(lp), my = GET_Y_LPARAM(lp);
+        if (dest_rect(hw, cr, &dx, &dy, &dw, &dh) && dw > 0 && dh > 0) {
+            int x = (mx - dx) * hw->pw / dw, y = (my - dy) * hw->ph / dh;
+            if (x < 0) x = 0;
+            if (x >= hw->pw) x = hw->pw - 1;
+            if (y < 0) y = 0;
+            if (y >= hw->ph) y = hw->ph - 1;
+            mouse.h = (int16_t)(hw->content.left + x);
+            mouse.v = (int16_t)(hw->content.top + y);
+            return;
+        }
+    }
     mouse.h = (int16_t)(hw->content.left + floor_div(GET_X_LPARAM(lp), scale));
     mouse.v = (int16_t)(hw->content.top + floor_div(GET_Y_LPARAM(lp), scale));
 }
@@ -1097,6 +1209,21 @@ void plat_present(void) {
         presented = 1;
     }
     if (presented) last_present_ms = GetTickCount();
+}
+
+void plat_present_fullscreen(uint32_t pixels, int width, int height, int depth, uint32_t ctab) {
+    if (plat_headless) return;
+    for (int i = 0; i < MAXHOST; i++) {
+        HostWin *hw = &hosts[i];
+        if (!hw->hwnd || !hw->fullscreen) continue;
+        hw->pixels = pixels;
+        hw->pw = width;
+        hw->ph = height;
+        hw->depth = depth;
+        hw->ctab = ctab;
+        hw->dirty = 1;
+    }
+    plat_present();
 }
 
 void plat_win_dirty(int id) {

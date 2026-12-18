@@ -19,7 +19,7 @@ RUNTIME = build_mod.RUNTIME
 # traps whose routine selector is pushed as the last word argument
 STACK_SELECTOR = {0xA9E7, 0xA9EA, 0xA9EB, 0xA9EE, 0xA9ED, 0xA82E}
 # traps whose selector is in D0
-D0_SELECTOR = {0xAB1D, 0xAA52, 0xA060, 0xA8B5, 0xA0DD}
+D0_SELECTOR = {0xAB1D, 0xAA52, 0xA060, 0xA8B5, 0xA0DD, 0xAAA2}
 
 
 def _selector(f, addrs, i, trap):

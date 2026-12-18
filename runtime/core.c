@@ -303,5 +303,6 @@ void traps_register_all(void) {
     sane_register();
     misc_register();
     extras_register();
+    palette_register();
     if (rt_game.init) rt_game.init();
 }

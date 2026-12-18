@@ -201,72 +201,7 @@ static void t_GetCCursor(uint32_t op) {
 static void t_SetCCursor(uint32_t op) { (void)op; pop_l(); }
 static void t_HiliteColor(uint32_t op) { (void)op; pop_l(); }
 
-/* Palette Manager: 'pltt' resources are 16-byte header + 16 bytes per entry; the first two
- * bytes of the resource hold the entry count, and each entry starts with an RGBColor (three
- * 16-bit components). Windows remember the palette last set with SetPalette, and PmForeColor /
- * PmBackColor pick an entry from the current port's palette. */
-#define MAX_WIN_PALETTES 32
-static struct { uint32_t win, palette; } win_palettes[MAX_WIN_PALETTES];
-static int n_win_palettes;
-static uint32_t last_palette;
 
-static int palette_entry(uint32_t palette, int index, uint16_t rgb[3]) {
-    uint32_t p = palette ? deref(palette) : 0;
-    if (!p) return 0;
-    int n = (int16_t)RD16(p);
-    if (index < 0 || index >= n) return 0;
-    uint32_t e = p + 16 + (uint32_t)index * 16;
-    rgb[0] = RD16(e);
-    rgb[1] = RD16(e + 2);
-    rgb[2] = RD16(e + 4);
-    return 1;
-}
-
-static uint32_t port_palette(uint32_t port) {
-    for (int i = n_win_palettes - 1; i >= 0; i--)
-        if (win_palettes[i].win == port) return win_palettes[i].palette;
-    return last_palette;
-}
-
-static void t_GetNewPalette(uint32_t op) {
-    (void)op;
-    int16_t id = pop_w();
-    ret_l(rsrc_get(FOURCC('p', 'l', 't', 't'), id));
-}
-static void t_DisposePalette(uint32_t op) { (void)op; pop_l(); }
-static void t_SetPalette(uint32_t op) {
-    (void)op;
-    pop_uw();
-    uint32_t pal = pop_l(), win = pop_l();
-    if (!pal) return;
-    for (int i = 0; i < n_win_palettes; i++)
-        if (win_palettes[i].win == win) { win_palettes[i].palette = pal; last_palette = pal; return; }
-    if (n_win_palettes < MAX_WIN_PALETTES) win_palettes[n_win_palettes++] = (typeof(win_palettes[0])){win, pal};
-    last_palette = pal;
-}
-static void t_PmColor(uint32_t op) {
-    (void)op;
-    int16_t index = pop_w();
-    uint32_t port = qd_port();
-    if (!port_is_color(port)) return;
-    uint16_t rgb[3];
-    if (!palette_entry(port_palette(port), index, rgb)) return;
-    uint32_t at = port + (op == 0xAA97 ? CPORT_RGBFG : CPORT_RGBBK);
-    WR16(at, rgb[0]);
-    WR16(at + 2, rgb[1]);
-    WR16(at + 4, rgb[2]);
-}
-static void t_AnimateEntry(uint32_t op) { (void)op; pop_l(); pop_w(); pop_l(); }
-static void t_AnimatePalette(uint32_t op) { (void)op; pop_w(); pop_w(); pop_w(); pop_l(); pop_l(); }
-static void t_GetEntryColor(uint32_t op) {
-    (void)op;
-    uint32_t rgb = pop_l();
-    int16_t index = pop_w();
-    uint32_t pal = pop_l();
-    uint16_t c[3] = {0, 0, 0};
-    palette_entry(pal, index, c);
-    if (rgb) { WR16(rgb, c[0]); WR16(rgb + 2, c[1]); WR16(rgb + 4, c[2]); }
-}
 
 #define D_ITEMS 156
 static uint32_t mono_item_at(uint32_t d, int item) {
@@ -412,14 +347,6 @@ void extras_register(void) {
     TB(0xAA1B, t_GetCCursor);
     TB(0xAA1C, t_SetCCursor);
     TB(0xAA22, t_HiliteColor);
-    TB(0xAA92, t_GetNewPalette);
-    TB(0xAA93, t_DisposePalette);
-    TB(0xAA95, t_SetPalette);
-    TB(0xAA97, t_PmColor);
-    TB(0xAA98, t_PmColor);
-    TB(0xAA99, t_AnimateEntry);
-    TB(0xAA9A, t_AnimatePalette);
-    TB(0xAA9B, t_GetEntryColor);
     TB(0xA827, t_HideDialogItem);
     TB(0xA828, t_ShowDialogItem);
     TB(0xA984, t_FindDialogItem);

@@ -1,11 +1,39 @@
 /* QuickDraw / Color QuickDraw reimplementation drawing into emulated memory. */
 #include <math.h>
 #include "qd.h"
+#include "pixels.h"
 
 static uint32_t g_screen_pixmap_h;   /* PixMapHandle for the main screen */
 static uint32_t g_main_gdevice_h;    /* GDHandle */
 static uint32_t g_cur_gdevice_h;
+static uint32_t g_device_ctab_h;      /* the main display's CTabHandle */
 static uint32_t g_default_ctab[9];   /* CTabHandle per depth */
+static int g_next_gd_id = 1;
+static uint32_t make_empty_ctab(void);
+static uint32_t make_ctab(int depth);
+static int ctab_index(uint32_t ctab, int depth, uint32_t rgb);
+
+typedef struct {
+    uint32_t gdh;
+    uint32_t pm;
+    uint32_t pixels;
+    uint32_t ctab_owned;
+    int main_device;
+} GdInfo;
+#define MAX_GDEVICES 32
+static GdInfo gdevices[MAX_GDEVICES];
+static int n_gdevices;
+
+static GdInfo *gdinfo(uint32_t gdh) {
+    for (int i = 0; i < n_gdevices; i++)
+        if (gdevices[i].gdh == gdh) return &gdevices[i];
+    return NULL;
+}
+
+static uint32_t host_ctab_for_depth(int depth) {
+    if (depth <= 8) return make_ctab(depth);
+    return make_empty_ctab();
+}
 
 /* ---- colour tables ----------------------------------------------------------------- */
 static const uint32_t clut4[16] = {
@@ -54,6 +82,70 @@ void rgb_to_mac(uint32_t rgb, uint32_t a) {
     WR16(a, r * 0x101);
     WR16(a + 2, g * 0x101);
     WR16(a + 4, b * 0x101);
+}
+
+uint32_t qd_raw_to_rgb(int depth, uint32_t ctab, uint32_t v) {
+    if (depth == 32) return v & 0xFFFFFF;
+    if (depth == 16) {
+        uint32_t r = (v >> 10) & 31, g = (v >> 5) & 31, b = v & 31;
+        return ((r * 255 / 31) << 16) | ((g * 255 / 31) << 8) | (b * 255 / 31);
+    }
+    if (depth == 1) return v ? 0 : 0xFFFFFF;
+    return ctab_rgb(ctab, depth, (int)v);
+}
+
+uint32_t qd_rgb_to_raw(int depth, uint32_t ctab, uint32_t rgb) {
+    if (depth == 32) return rgb & 0xFFFFFF;
+    if (depth == 16) return (((rgb >> 19) & 31) << 10) | (((rgb >> 11) & 31) << 5) | ((rgb >> 3) & 31);
+    if (depth == 1) {
+        int l = (int)(((rgb >> 16) & 0xFF) * 3 + ((rgb >> 8) & 0xFF) * 6 + (rgb & 0xFF));
+        return l < 128 * 10 ? 1 : 0;
+    }
+    return (uint32_t)ctab_index(ctab, depth, rgb);
+}
+
+void qd_decode_rows(int depth, uint32_t ctab, const uint8_t *base, int row_bytes, int width, int height,
+                    uint32_t *out_rgb) {
+    uint32_t pal[256];
+    if (depth <= 8) {
+        int n = (depth == 1) ? 2 : (1 << depth);
+        for (int i = 0; i < n; i++) pal[i] = qd_raw_to_rgb(depth, ctab, (uint32_t)i);
+    }
+    for (int y = 0; y < height; y++) {
+        const uint8_t *row = base + (long long)y * row_bytes;
+        uint32_t *dst = out_rgb + (long long)y * width;
+        switch (depth) {
+        case 32:
+            for (int x = 0; x < width; x++)
+                dst[x] = ((uint32_t)row[x * 4 + 1] << 16) | ((uint32_t)row[x * 4 + 2] << 8) | row[x * 4 + 3];
+            break;
+        case 16:
+            for (int x = 0; x < width; x++)
+                dst[x] = qd_raw_to_rgb(16, ctab, ((uint32_t)row[x * 2] << 8) | row[x * 2 + 1]);
+            break;
+        case 8:
+            for (int x = 0; x < width; x++) dst[x] = pal[row[x] & 0xFF];
+            break;
+        case 4:
+            for (int x = 0; x < width; x++) {
+                uint8_t b = row[x >> 1];
+                dst[x] = pal[(x & 1) ? (b & 15) : (b >> 4)];
+            }
+            break;
+        case 2:
+            for (int x = 0; x < width; x++) {
+                uint8_t b = row[x >> 2];
+                dst[x] = pal[(b >> (6 - 2 * (x & 3))) & 3];
+            }
+            break;
+        default:
+            for (int x = 0; x < width; x++) {
+                uint8_t b = row[x >> 3];
+                dst[x] = pal[(b >> (7 - (x & 7))) & 1];
+            }
+            break;
+        }
+    }
 }
 
 typedef struct { uint32_t h, seed; int n; uint32_t rgb[256]; } CtabCache;
@@ -118,8 +210,16 @@ uint32_t classic_color(int32_t c) {
 }
 
 /* ---- surfaces ---------------------------------------------------------------------- */
+static void qd_init_screen(void);
+
 static Surface screen_surface(void) {
-    Surface s = {LAYOUT_SCREEN_BASE, SCREEN_BUF_W * 4, 32, mkrect(0, 0, SCREEN_BUF_H, SCREEN_BUF_W), 0};
+    qd_init_screen();
+    Surface s;
+    s.base = display_draw_page();
+    s.rowBytes = display_row_bytes();
+    s.depth = display_depth();
+    s.ctab = g_device_ctab_h;
+    s.bounds = display_bounds();
     return s;
 }
 
@@ -127,7 +227,10 @@ static Surface surface_from_bits(uint32_t bm) {
     Surface s;
     uint32_t rb = RD16(bm + 4);
     if ((rb & 0xC000) == 0xC000) return surface_from_bits(deref(RD32(bm)));
-    s.base = RD32(bm) & ADDR_MASK;
+    /* Window, display and offscreen-GDevice pixels live in the pixel arena past the 24-bit
+     * Mac address space; keep those addresses whole. Anything else is masked like RD/WR. */
+    uint32_t base = RD32(bm);
+    s.base = (base >= LAYOUT_PIXELS_START && base < LAYOUT_PIXELS_END) ? base : (base & ADDR_MASK);
     s.bounds = rd_rect(bm + 6);
     if (rb & 0x8000) {
         s.rowBytes = rb & 0x3FFF;
@@ -138,12 +241,18 @@ static Surface surface_from_bits(uint32_t bm) {
         s.depth = 1;
         s.ctab = 0;
     }
-    if (s.base == LAYOUT_SCREEN_BASE) {
-        if (wm_window_surface(bm, &s)) return s;
+    /* A window's port bitmap record is a copy of the screen's; drawing reaches the window's
+     * own pixels through wm_window_surface(), which also knows its depth and colour table. */
+    if (wm_window_surface(bm, &s)) return s;
+    qd_init_screen();
+    if (s.base == display_draw_page() || s.base == display_front_page()) {
         Rect b = s.bounds;
         s = screen_surface();
-        s.bounds = mkrect(b.top, b.left, b.top + (b.bottom - b.top < SCREEN_BUF_H ? b.bottom - b.top : SCREEN_BUF_H),
-                          b.left + (b.right - b.left < SCREEN_BUF_W ? b.right - b.left : SCREEN_BUF_W));
+        int w = display_width(), h = display_height();
+        int bw = b.right - b.left, bh = b.bottom - b.top;
+        if (bw > w) bw = w;
+        if (bh > h) bh = h;
+        if (bw > 0 && bh > 0) s.bounds = mkrect(b.top, b.left, b.top + bh, b.left + bw);
     }
     if (s.depth != 1 && s.depth != 2 && s.depth != 4 && s.depth != 8 && s.depth != 16 && s.depth != 32) s.depth = 8;
     return s;
@@ -184,23 +293,11 @@ static uint32_t surf_get_raw(const Surface *s, int px, int py) {
 }
 
 static uint32_t raw_to_rgb(const Surface *s, uint32_t v) {
-    if (s->depth == 32) return v & 0xFFFFFF;
-    if (s->depth == 16) {
-        uint32_t r = (v >> 10) & 31, g = (v >> 5) & 31, b = v & 31;
-        return ((r * 255 / 31) << 16) | ((g * 255 / 31) << 8) | (b * 255 / 31);
-    }
-    if (s->depth == 1) return v ? 0 : 0xFFFFFF;
-    return ctab_rgb(s->ctab, s->depth, (int)v);
+    return qd_raw_to_rgb(s->depth, s->ctab, v);
 }
 
 static uint32_t rgb_to_raw(const Surface *s, uint32_t rgb) {
-    if (s->depth == 32) return rgb & 0xFFFFFF;
-    if (s->depth == 16) return (((rgb >> 19) & 31) << 10) | (((rgb >> 11) & 31) << 5) | ((rgb >> 3) & 31);
-    if (s->depth == 1) {
-        int l = (int)(((rgb >> 16) & 0xFF) * 3 + ((rgb >> 8) & 0xFF) * 6 + (rgb & 0xFF));
-        return l < 128 * 10 ? 1 : 0;
-    }
-    return (uint32_t)ctab_index(s->ctab, s->depth, rgb);
+    return qd_rgb_to_raw(s->depth, s->ctab, rgb);
 }
 
 static void surf_put_raw(const Surface *s, int px, int py, uint32_t v) {
@@ -214,6 +311,9 @@ static void surf_put_raw(const Surface *s, int px, int py, uint32_t v) {
     default: PX_WR32(a, v & 0xFFFFFF); break;
     }
 }
+
+uint32_t qd_surface_get_raw(const Surface *s, int px, int py) { return surf_get_raw(s, px, py); }
+void qd_surface_put_raw(const Surface *s, int px, int py, uint32_t raw) { surf_put_raw(s, px, py, raw); }
 
 static inline int surf_inside(const Surface *s, int x, int y) {
     return x >= s->bounds.left && x < s->bounds.right && y >= s->bounds.top && y < s->bounds.bottom;
@@ -387,39 +487,118 @@ static void write_pixmap(uint32_t pm, uint32_t base, int rowBytes, Rect bounds, 
     WR32(pm + 46, 0);
 }
 
+uint32_t qd_make_device_ctab(int depth) { return host_ctab_for_depth(depth); }
+
+void qd_pixmap_set(uint32_t pm, uint32_t base, int rowBytes, Rect bounds, int depth, uint32_t ctab) {
+    if (!pm || !deref(pm)) return;
+    write_pixmap(pm, base, rowBytes, bounds, depth, ctab);
+}
+
+uint32_t qd_display_ctab(void) {
+    qd_init_screen();
+    return g_device_ctab_h;
+}
+
+static void fill_display_pages(uint32_t rgb) {
+    int w = display_width(), h = display_height(), depth = display_depth();
+    uint32_t raw = qd_rgb_to_raw(depth, g_device_ctab_h, rgb);
+    int rb = display_row_bytes();
+    uint32_t bases[2] = {display_draw_page(), display_front_page()};
+    for (int k = 0; k < 2; k++) {
+        if (!bases[k] || (k == 1 && bases[1] == bases[0])) continue;
+        Surface s = {bases[k], rb, depth, display_bounds(), g_device_ctab_h};
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++) surf_put_raw(&s, x, y, raw);
+    }
+}
+
 static void qd_init_screen(void) {
     if (g_screen_pixmap_h) return;
+    int depth = rt_game.screen_depth == 8 ? 8 : 32;
+    uint32_t err = 0;
+    if (display_init(SCREEN_W, SCREEN_H, depth, &err) != 0)
+        rt_fatal("no room for the display buffer");
     g_screen_pixmap_h = mm_new_handle(50);
-    /* The screen the game is told about: windows always hold 32-bit pixels, but games written
-     * for 256 colours check the main device and want to see an indexed 8-bit screen. */
-    int indexed = rt_game.screen_depth == 8;
-    uint32_t ct;
-    if (indexed) {
-        ct = make_ctab(8);
-    } else {
-        ct = mm_new_handle(8);
-        WR16(deref(ct) + 6, 0xFFFF);
-    }
-    write_pixmap(deref(g_screen_pixmap_h), LAYOUT_SCREEN_BASE, SCREEN_W * 4, mkrect(0, 0, SCREEN_H, SCREEN_W), indexed ? 8 : 32, ct);
+    g_device_ctab_h = host_ctab_for_depth(display_depth());
+    write_pixmap(deref(g_screen_pixmap_h), display_draw_page(), display_row_bytes(), display_bounds(),
+                 display_depth(), g_device_ctab_h);
     g_main_gdevice_h = mm_new_handle(62);
     uint32_t gd = deref(g_main_gdevice_h);
-    WR16(gd + 4, indexed ? 0 : 2); /* clutType or directType */
-    WR16(gd + 20, 0x8000 | 0x2000 | 0x0400 | 0x0001); /* gdDevType|mainScreen|screenDevice|noDriver */
+    memset(mem + gd, 0, 62);
+    WR16(gd + 2, (uint16_t)g_next_gd_id++);
+    WR16(gd + 4, display_depth() <= 8 ? 0 : 2); /* clutType or directType */
+    /* gdDevType|ext32Device|noDriver|allInit|mainScreen|ramInit|screenDevice|screenActive */
+    WR16(gd + 20, 0x8000 | 0x4000 | 0x2000 | 0x1000 | 0x0800 | 0x0400 | 0x0100 | 0x0001);
     WR32(gd + 22, g_screen_pixmap_h);
-    wr_rect(gd + 34, mkrect(0, 0, SCREEN_H, SCREEN_W));
-    WR32(gd + 42, 0x84);
+    wr_rect(gd + 34, display_bounds());
+    WR32(gd + 42, display_current_mode_id());
     g_cur_gdevice_h = g_main_gdevice_h;
+    WR32(LM_ScrnBase, display_draw_page());
     WR32(LM_MainDevice, g_main_gdevice_h);
     WR32(LM_DeviceList, g_main_gdevice_h);
     WR32(LM_TheGDevice, g_main_gdevice_h);
-    /* desktop background */
-    for (uint32_t i = 0; i < SCREEN_BUF_W * SCREEN_BUF_H; i++) WR32(LAYOUT_SCREEN_BASE + i * 4, 0x808080);
+    n_gdevices = 0;
+    gdevices[n_gdevices++] = (GdInfo){g_main_gdevice_h, g_screen_pixmap_h, 0, g_device_ctab_h, 1};
+    fill_display_pages(0x808080);
+}
+
+static void qd_write_screen_bits(uint32_t g) {
+    if (!g) return;
+    WR32(g - 122, display_draw_page());
+    WR16(g - 118, (uint16_t)(display_row_bytes() & 0x3FFF));
+    wr_rect(g - 116, display_bounds());
+}
+
+static uint32_t g_retired_ctab_h;
+
+void qd_release_display_ctab(void) {
+    if (g_retired_ctab_h && mm_is_handle(g_retired_ctab_h)) mm_dispose_handle(g_retired_ctab_h);
+    g_retired_ctab_h = 0;
+}
+
+void qd_on_display_mode_changed(void) {
+    if (!g_screen_pixmap_h || !g_main_gdevice_h) return;
+    int depth = display_depth();
+    uint32_t nct = host_ctab_for_depth(depth);
+    if (!nct) return;
+    qd_release_display_ctab();
+    if (g_device_ctab_h && g_device_ctab_h != nct && mm_is_handle(g_device_ctab_h))
+        g_retired_ctab_h = g_device_ctab_h;
+    g_device_ctab_h = nct;
+    write_pixmap(deref(g_screen_pixmap_h), display_draw_page(), display_row_bytes(), display_bounds(), depth,
+                 g_device_ctab_h);
+    uint32_t gd = deref(g_main_gdevice_h);
+    if (gd) {
+        short flags = (short)RD16(gd + 20);
+        if (!flags)
+            flags = (short)(0x8000 | 0x4000 | 0x2000 | 0x1000 | 0x0800 | 0x0400 | 0x0100 | 0x0001);
+        WR16(gd + 20, (uint16_t)flags);
+        WR16(gd + 4, depth <= 8 ? 0 : 2);
+        WR32(gd + 22, g_screen_pixmap_h);
+        wr_rect(gd + 34, display_bounds());
+        WR32(gd + 42, display_current_mode_id());
+    }
+    if (n_gdevices && gdevices[0].gdh == g_main_gdevice_h) {
+        gdevices[0].pm = g_screen_pixmap_h;
+        gdevices[0].ctab_owned = g_device_ctab_h;
+    }
+    WR32(LM_ScrnBase, display_draw_page());
+    qd_write_screen_bits(qd_globals());
+    fill_display_pages(0x808080);
+}
+
+void qd_on_display_page_changed(void) {
+    if (!g_screen_pixmap_h) return;
+    write_pixmap(deref(g_screen_pixmap_h), display_draw_page(), display_row_bytes(), display_bounds(), display_depth(),
+                 g_device_ctab_h);
+    WR32(LM_ScrnBase, display_draw_page());
+    qd_write_screen_bits(qd_globals());
 }
 
 void port_init(uint32_t port, int color) {
     qd_init_screen();
     memset(mem + port, 0, PORT_SIZE);
-    Rect scr = mkrect(0, 0, SCREEN_H, SCREEN_W);
+    Rect scr = display_bounds();
     if (color) {
         uint32_t pmh = mm_new_handle(50);
         memcpy(mem + deref(pmh), mem + deref(g_screen_pixmap_h), 50);
@@ -433,8 +612,8 @@ void port_init(uint32_t port, int color) {
         rgb_to_mac(0x000000, port + CPORT_RGBFG);
         rgb_to_mac(0xFFFFFF, port + CPORT_RGBBK);
     } else {
-        WR32(port + 2, LAYOUT_SCREEN_BASE);
-        WR16(port + 6, SCREEN_W * 4 & 0x3FFF);
+        WR32(port + 2, display_draw_page());
+        WR16(port + 6, (uint16_t)(display_row_bytes() & 0x3FFF));
         wr_rect(port + 8, scr);
         for (int i = 0; i < 8; i++) {
             WR8(port + PORT_BKPAT + i, 0);
@@ -494,7 +673,7 @@ void ctx_screen(DrawCtx *c, const HRgn *clip) {
     c->s = screen_surface();
     hr_init(&c->clip);
     if (clip) hr_copy(&c->clip, clip);
-    else hr_from_rect(&c->clip, mkrect(0, 0, SCREEN_H, SCREEN_W));
+    else hr_from_rect(&c->clip, display_bounds());
     c->fg = 0;
     c->bk = 0xFFFFFF;
 }
@@ -2131,9 +2310,7 @@ void t_InitGraf(uint32_t op) {
     for (int k = 0; k < 5; k++)
         for (int i = 0; i < 8; i++) WR8(g - 8 * (k + 1) + i, pats[k][i]);
     /* arrow cursor at g-108 (68 bytes) left zero except hotspot */
-    WR32(g - 122, LAYOUT_SCREEN_BASE);
-    WR16(g - 118, SCREEN_W * 4 & 0x3FFF);
-    wr_rect(g - 116, mkrect(0, 0, SCREEN_H, SCREEN_W));
+    qd_write_screen_bits(g);
     WR32(g - 126, 1);
 }
 
@@ -2871,12 +3048,315 @@ void t_NewPixPat(uint32_t op) {
 void t_GetPattern(uint32_t op) { (void)op; int16_t id = pop_w(); ret_l(rsrc_get(FOURCC('P', 'A', 'T', ' '), id)); }
 
 /* devices */
+static int depth_valid(int d) { return d == 1 || d == 2 || d == 4 || d == 8 || d == 16 || d == 32; }
+
+uint32_t qd_get_device_list(void) {
+    qd_init_screen();
+    return g_main_gdevice_h;
+}
+
+uint32_t qd_get_next_device(uint32_t gdh) {
+    qd_init_screen();
+    uint32_t gd = gdh ? deref(gdh) : 0;
+    return gd ? RD32(gd + 30) : 0;
+}
+
+uint32_t qd_get_max_device(uint32_t rectp) {
+    qd_init_screen();
+    Rect want = rectp ? rd_rect(rectp) : display_bounds();
+    uint32_t best = g_main_gdevice_h;
+    long best_area = -1;
+    for (uint32_t gdh = g_main_gdevice_h; gdh; gdh = qd_get_next_device(gdh)) {
+        uint32_t gd = deref(gdh);
+        if (!gd) continue;
+        Rect r = rd_rect(gd + 34);
+        Rect s = rect_sect(r, want);
+        long area = rect_empty(s) ? 0 : (long)(s.bottom - s.top) * (s.right - s.left);
+        if (area > best_area || (area == best_area && gdh == g_main_gdevice_h)) {
+            best_area = area;
+            best = gdh;
+        }
+    }
+    return best ? best : g_main_gdevice_h;
+}
+
+int qd_test_device_attribute(uint32_t gdh, int attribute) {
+    qd_init_screen();
+    uint32_t gd = gdh ? deref(gdh) : 0;
+    if (!gd || attribute < 0 || attribute > 15) return 0;
+    return (int)((RD16(gd + 20) >> attribute) & 1);
+}
+
+void qd_set_device_attribute(uint32_t gdh, int attribute, int value) {
+    qd_init_screen();
+    uint32_t gd = gdh ? deref(gdh) : 0;
+    if (!gd || attribute < 0 || attribute > 15) return;
+    uint16_t flags = (uint16_t)RD16(gd + 20);
+    if (value) flags |= (uint16_t)(1u << attribute);
+    else flags &= (uint16_t)~(1u << attribute);
+    WR16(gd + 20, flags);
+}
+
+short qd_has_depth(uint32_t gdh, int depth, int which_flags, int flags) {
+    qd_init_screen();
+    uint32_t gd = gdh ? deref(gdh) : 0;
+    if (!gd) return 0;
+    int is_main = gdh == g_main_gdevice_h;
+    int width = display_width(), height = display_height(), d = depth;
+    if (depth >= DISPLAY_MODE_ID_BASE) {
+        int found = 0;
+        for (int i = 0; i < display_mode_count(); i++) {
+            DisplayMode m;
+            if (display_mode_info(i, &m) && m.id == depth) {
+                width = m.width;
+                height = m.height;
+                d = m.depth;
+                found = 1;
+                break;
+            }
+        }
+        if (!found) return 0;
+    } else if (!depth_valid(depth)) {
+        return 0;
+    }
+    if (!is_main) {
+        Rect r = rd_rect(gd + 34);
+        width = r.right - r.left;
+        height = r.bottom - r.top;
+        if (width <= 0 || height <= 0) return 0;
+    }
+    uint16_t cur = (uint16_t)RD16(gd + 20);
+    int mask = which_flags & 0xFFFF;
+    if (mask & ~1) {
+        if ((int)(cur & (uint16_t)(mask & ~1)) != (flags & mask & ~1)) return 0;
+    }
+    if ((mask & 1) && !(flags & 1) && d > 8) return 0; /* monochrome only up to 8 bits */
+    if (is_main) {
+        short mode = display_mode_id_for(width, height, d);
+        if (!mode) return 0;
+        return mode;
+    }
+    short mode = display_mode_id_for(width, height, d);
+    return mode ? mode : (short)d;
+}
+
+static void offscreen_set_layout(GdInfo *gi, int width, int height, int depth, uint32_t mode) {
+    if (!gi) return;
+    uint32_t gd = deref(gi->gdh);
+    uint32_t pm = gi->pm ? gi->pm : mm_new_handle(50);
+    if (!pm) return;
+    uint32_t bytes = (uint32_t)display_pixmap_row_bytes(width, depth) * (uint32_t)height;
+    uint32_t pixels = px_alloc(bytes);
+    if (!pixels) return;
+    uint32_t ct = host_ctab_for_depth(depth);
+    if (!ct) { px_free(pixels); return; }
+    if (gi->pixels) px_free(gi->pixels);
+    if (gi->ctab_owned && mm_is_handle(gi->ctab_owned)) mm_dispose_handle(gi->ctab_owned);
+    gi->pixels = pixels;
+    gi->pm = pm;
+    gi->ctab_owned = ct;
+    write_pixmap(deref(pm), pixels, display_pixmap_row_bytes(width, depth), mkrect(0, 0, height, width), depth, ct);
+    Surface s = {pixels, display_pixmap_row_bytes(width, depth), depth, mkrect(0, 0, height, width), ct};
+    for (int y = 0; y < height; y++)
+        for (int x = 0; x < width; x++) surf_put_raw(&s, x, y, qd_rgb_to_raw(depth, ct, 0x000000));
+    if (gd) {
+        WR16(gd + 4, depth <= 8 ? 0 : 2);
+        WR32(gd + 22, pm);
+        wr_rect(gd + 34, mkrect(0, 0, height, width));
+        WR32(gd + 42, mode);
+    }
+}
+
+short qd_set_depth(uint32_t gdh, int depth, int which_flags, int flags) {
+    qd_init_screen();
+    uint32_t gd = gdh ? deref(gdh) : 0;
+    if (!gd) return paramErr;
+    short mode = qd_has_depth(gdh, depth, which_flags, flags);
+    if (!mode) return cDepthErr;
+    int width = display_width(), height = display_height(), d = depth;
+    if (mode >= DISPLAY_MODE_ID_BASE) {
+        for (int i = 0; i < display_mode_count(); i++) {
+            DisplayMode m;
+            if (display_mode_info(i, &m) && m.id == mode) {
+                width = m.width;
+                height = m.height;
+                d = m.depth;
+                break;
+            }
+        }
+    } else {
+        d = mode;
+    }
+    int mask = which_flags & 0xFFFF;
+    if (gdh == g_main_gdevice_h) {
+        int err = (mode >= DISPLAY_MODE_ID_BASE) ? display_set_mode_id(mode)
+                                                 : display_set_mode(display_width(), display_height(), mode);
+        if (err) return (short)err;
+        gd = deref(g_main_gdevice_h);
+        if (gd && (mask & 1)) {
+            uint16_t fl = (uint16_t)RD16(gd + 20);
+            fl = (uint16_t)((fl & ~1u) | (flags & 1 & mask));
+            WR16(gd + 20, fl);
+        }
+        return 0;
+    }
+    GdInfo *gi = gdinfo(gdh);
+    if (!gi) return paramErr;
+    offscreen_set_layout(gi, width, height, d, (uint32_t)(uint16_t)mode);
+    if (gd && (mask & 1)) {
+        uint16_t fl = (uint16_t)RD16(gd + 20);
+        fl = (uint16_t)((fl & ~1u) | (flags & 1 & mask));
+        WR16(gd + 20, fl);
+    }
+    return 0;
+}
+
+static void resolve_gdevice_mode(uint32_t mode, int *w, int *h, int *d, uint32_t *mode_id) {
+    *w = display_width();
+    *h = display_height();
+    *d = display_depth();
+    *mode_id = 0;
+    if (mode >= DISPLAY_MODE_ID_BASE && mode <= 0x7FFF) {
+        for (int i = 0; i < display_mode_count(); i++) {
+            DisplayMode m;
+            if (display_mode_info(i, &m) && m.id == (short)mode) {
+                *w = m.width;
+                *h = m.height;
+                *d = m.depth;
+                *mode_id = (uint32_t)(uint16_t)m.id;
+                return;
+            }
+        }
+    }
+    int dep = (int)(mode & 0xFFFF);
+    if (!depth_valid(dep)) dep = display_depth();
+    *d = dep;
+    short id = display_mode_id_for(*w, *h, dep);
+    *mode_id = id ? (uint32_t)(uint16_t)id : (uint32_t)dep;
+}
+
+uint32_t qd_new_gdevice(int16_t ref_num, uint32_t mode) {
+    qd_init_screen();
+    if (n_gdevices >= MAX_GDEVICES) return 0;
+    uint32_t gdh = mm_new_handle(62);
+    if (!gdh) return 0;
+    uint32_t gd = deref(gdh);
+    if (!gd) { mm_dispose_handle(gdh); return 0; }
+    memset(mem + gd, 0, 62);
+    int w, h, d;
+    uint32_t mode_id;
+    resolve_gdevice_mode(mode, &w, &h, &d, &mode_id);
+    uint32_t pm = mm_new_handle(50);
+    if (!pm) { mm_dispose_handle(gdh); return 0; }
+    WR16(gd + 0, (uint16_t)ref_num);
+    WR16(gd + 2, (uint16_t)g_next_gd_id++);
+    WR16(gd + 20, (uint16_t)(0x5401 | (d == 32 ? 0x0100 : 0)));
+    GdInfo *gi = &gdevices[n_gdevices++];
+    *gi = (GdInfo){gdh, pm, 0, 0, 0};
+    offscreen_set_layout(gi, w, h, d, mode_id);
+    if (!gi->pixels) {
+        n_gdevices--;
+        mm_dispose_handle(pm);
+        mm_dispose_handle(gdh);
+        return 0;
+    }
+    /* append to the main display's device list */
+    uint32_t tail = g_main_gdevice_h;
+    while (tail) {
+        uint32_t tg = deref(tail);
+        if (!tg) break;
+        uint32_t nx = RD32(tg + 30);
+        if (!nx) { WR32(tg + 30, gdh); break; }
+        tail = nx;
+    }
+    return gdh;
+}
+
+void qd_init_gdevice(uint32_t gdh, int16_t ref_num, uint32_t mode) {
+    qd_init_screen();
+    if (!gdh) return;
+    uint32_t gd = deref(gdh);
+    if (!gd) {
+        if (!mm_is_handle(gdh)) return;
+        /* an empty handle: allocate a record if the handle has room */
+        if (mm_set_handle_size(gdh, 62)) gd = deref(gdh);
+        if (!gd) return;
+    }
+    if (gdh == g_main_gdevice_h) {
+        qd_set_depth(gdh, (int)mode, 1, 1);
+        WR16(gd + 0, (uint16_t)ref_num);
+        return;
+    }
+    GdInfo *gi = gdinfo(gdh);
+    if (!gi) {
+        if (n_gdevices >= MAX_GDEVICES) return;
+        gi = &gdevices[n_gdevices++];
+        *gi = (GdInfo){gdh, 0, 0, 0, 0};
+    }
+    memset(mem + gd, 0, 62);
+    WR16(gd + 0, (uint16_t)ref_num);
+    WR16(gd + 2, (uint16_t)g_next_gd_id++);
+    WR16(gd + 20, 0x5401);
+    int w, h, d;
+    uint32_t mode_id;
+    resolve_gdevice_mode(mode, &w, &h, &d, &mode_id);
+    offscreen_set_layout(gi, w, h, d, mode_id);
+    /* make sure it is reachable from the device list exactly once */
+    int listed = 0;
+    for (uint32_t x = g_main_gdevice_h; x; x = qd_get_next_device(x))
+        if (x == gdh) { listed = 1; break; }
+    if (!listed) {
+        uint32_t tail = g_main_gdevice_h;
+        while (tail) {
+            uint32_t tg = deref(tail);
+            uint32_t nx = tg ? RD32(tg + 30) : 0;
+            if (!nx) { if (tg) WR32(tg + 30, gdh); break; }
+            tail = nx;
+        }
+    }
+}
+
+void qd_dispose_gdevice(uint32_t gdh) {
+    qd_init_screen();
+    if (!gdh || gdh == g_main_gdevice_h) return;
+    /* unlink from the device list */
+    uint32_t prev = 0;
+    for (uint32_t x = g_main_gdevice_h; x; x = qd_get_next_device(x)) {
+        uint32_t xd = deref(x);
+        if (x == gdh) {
+            uint32_t nx = xd ? RD32(xd + 30) : 0;
+            uint32_t pd = prev ? deref(prev) : 0;
+            if (pd) WR32(pd + 30, nx);
+            else if (xd) WR32(xd + 30, 0);
+            break;
+        }
+        prev = x;
+    }
+    GdInfo *gi = gdinfo(gdh);
+    if (gi) {
+        if (gi->pixels) px_free(gi->pixels);
+        if (gi->pm && mm_is_handle(gi->pm)) mm_dispose_handle(gi->pm);
+        if (gi->ctab_owned && mm_is_handle(gi->ctab_owned)) mm_dispose_handle(gi->ctab_owned);
+        int idx = (int)(gi - gdevices);
+        gdevices[idx] = gdevices[--n_gdevices];
+    } else {
+        uint32_t gd = deref(gdh);
+        if (gd) {
+            uint32_t pm = RD32(gd + 22);
+            if (pm && mm_is_handle(pm)) mm_dispose_handle(pm);
+        }
+    }
+    if (g_cur_gdevice_h == gdh) g_cur_gdevice_h = g_main_gdevice_h;
+    if (mm_is_handle(gdh)) mm_dispose_handle(gdh);
+    WR32(LM_TheGDevice, g_cur_gdevice_h);
+}
+
 void t_GetMainDevice(uint32_t op) { (void)op; qd_init_screen(); ret_l(g_main_gdevice_h); }
 void t_GetGDevice(uint32_t op) { (void)op; qd_init_screen(); ret_l(g_cur_gdevice_h); }
 void t_SetGDevice(uint32_t op) { (void)op; g_cur_gdevice_h = pop_l(); WR32(LM_TheGDevice, g_cur_gdevice_h); }
-void t_GetDeviceList(uint32_t op) { (void)op; qd_init_screen(); ret_l(g_main_gdevice_h); }
-void t_GetNextDevice(uint32_t op) { (void)op; pop_l(); ret_l(0); }
-void t_GetMaxDevice(uint32_t op) { (void)op; pop_l(); qd_init_screen(); ret_l(g_main_gdevice_h); }
+void t_GetDeviceList(uint32_t op) { (void)op; ret_l(qd_get_device_list()); }
+void t_GetNextDevice(uint32_t op) { (void)op; ret_l(qd_get_next_device(pop_l())); }
+void t_GetMaxDevice(uint32_t op) { (void)op; ret_l(qd_get_max_device(pop_l())); }
 void t_GetCTable(uint32_t op) { (void)op; int16_t id = pop_w(); ret_l(make_ctab(id >= 8 ? 8 : id >= 4 ? 4 : id >= 2 ? 2 : 1)); }
 void t_DisposeCTable(uint32_t op) { (void)op; mm_dispose_handle(pop_l()); }
 
@@ -3616,63 +4096,31 @@ void t_GetCTSeed(uint32_t op) {
 
 void t_TestDeviceAttribute(uint32_t op) {
     (void)op;
-    pop_w();
-    pop_l();
-    ret_bool(1);
+    int attr = pop_w();
+    uint32_t gdh = pop_l();
+    ret_bool(qd_test_device_attribute(gdh, attr));
 }
 void t_SetDeviceAttribute(uint32_t op) {
     (void)op;
-    pop_bool();
-    pop_w();
-    pop_l();
+    int value = pop_bool();
+    int attr = pop_w();
+    uint32_t gdh = pop_l();
+    qd_set_device_attribute(gdh, attr, value);
 }
 void t_InitGDevice(uint32_t op) {
     (void)op;
     uint32_t gdh = pop_l();
     uint32_t mode = pop_l();
     int16_t refNum = pop_w();
-    uint32_t gd = gdh ? deref(gdh) : 0;
-    if (!gd) return;
-    qd_init_screen();
-    memset(mem + gd, 0, 62);
-    WR16(gd, (uint16_t)refNum);
-    WR16(gd + 4, 0);
-    WR16(gd + 20, 0x0400);
-    uint32_t pm = mm_new_handle(50);
-    if (pm) memcpy(mem + deref(pm), mem + deref(g_screen_pixmap_h), 50);
-    WR32(gd + 22, pm);
-    wr_rect(gd + 34, mkrect(0, 0, SCREEN_H, SCREEN_W));
-    WR32(gd + 42, mode & 0xFFFFu);
+    qd_init_gdevice(gdh, refNum, mode);
 }
 void t_NewGDevice(uint32_t op) {
     (void)op;
     uint32_t mode = pop_l();
     int16_t refNum = pop_w();
-    uint32_t gdh = mm_new_handle(62);
-    if (!gdh) { ret_l(0); return; }
-    uint32_t gd = deref(gdh);
-    qd_init_screen();
-    memset(mem + gd, 0, 62);
-    WR16(gd, (uint16_t)refNum);
-    WR16(gd + 20, 0x0400);
-    uint32_t pm = mm_new_handle(50);
-    if (pm) memcpy(mem + deref(pm), mem + deref(g_screen_pixmap_h), 50);
-    WR32(gd + 22, pm);
-    wr_rect(gd + 34, mkrect(0, 0, SCREEN_H, SCREEN_W));
-    WR32(gd + 42, mode & 0xFFFFu);
-    ret_l(gdh);
+    ret_l(qd_new_gdevice(refNum, mode));
 }
-void t_DisposeGDevice(uint32_t op) {
-    (void)op;
-    uint32_t gdh = pop_l();
-    if (!gdh || gdh == g_main_gdevice_h) return;
-    uint32_t gd = deref(gdh);
-    if (gd) {
-        uint32_t pm = RD32(gd + 22);
-        if (pm && mm_is_handle(pm)) mm_dispose_handle(pm);
-    }
-    if (mm_is_handle(gdh)) mm_dispose_handle(gdh);
-}
+void t_DisposeGDevice(uint32_t op) { (void)op; qd_dispose_gdevice(pop_l()); }
 
 void t_Color2Index(uint32_t op) {
     (void)op;
@@ -3823,7 +4271,7 @@ static int gworld_valid_depth(int depth) {
     return depth == 1 || depth == 2 || depth == 4 || depth == 8 || depth == 16 || depth == 32;
 }
 
-static int gworld_default_depth(void) { return rt_game.screen_depth == 8 ? 8 : 32; }
+static int gworld_default_depth(void) { qd_init_screen(); return display_depth(); }
 
 static uint32_t ctab_clone(uint32_t src, int depth) {
     if (src && deref(src)) {
