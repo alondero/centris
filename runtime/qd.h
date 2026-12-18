@@ -1,6 +1,7 @@
 /* QuickDraw internals shared by the graphics, window, menu, dialog and text modules. */
 #pragma once
 #include "runtime.h"
+#include "display.h"
 
 /* ---- host regions: per-row sorted boundary lists ([x0,x1) [x2,x3) ...) ------------ */
 typedef struct {
@@ -139,6 +140,31 @@ uint32_t rgb_from_mac(uint32_t rgbaddr);
 void rgb_to_mac(uint32_t rgb, uint32_t addr);
 uint32_t classic_color(int32_t c);
 
+/* colour conversion shared by window pixels, the host presentation layer and tests */
+uint32_t qd_raw_to_rgb(int depth, uint32_t ctab, uint32_t raw);
+uint32_t qd_rgb_to_raw(int depth, uint32_t ctab, uint32_t rgb);
+uint32_t qd_surface_get_raw(const Surface *s, int px, int py);
+void qd_surface_put_raw(const Surface *s, int px, int py, uint32_t raw);
+void qd_decode_rows(int depth, uint32_t ctab, const uint8_t *base, int row_bytes, int width, int height,
+                    uint32_t *out_rgb);
+
+/* display/device helpers shared by QuickDraw, the Window Manager and PowerPC imports */
+uint32_t qd_display_ctab(void);
+void qd_pixmap_set(uint32_t pm, uint32_t base, int rowBytes, Rect bounds, int depth, uint32_t ctab);
+void qd_on_display_mode_changed(void);
+void qd_on_display_page_changed(void);
+void qd_release_display_ctab(void);
+short qd_has_depth(uint32_t gdh, int depth, int which_flags, int flags);
+short qd_set_depth(uint32_t gdh, int depth, int which_flags, int flags);
+int qd_test_device_attribute(uint32_t gdh, int attribute);
+void qd_set_device_attribute(uint32_t gdh, int attribute, int value);
+uint32_t qd_new_gdevice(int16_t ref_num, uint32_t mode);
+void qd_init_gdevice(uint32_t gdh, int16_t ref_num, uint32_t mode);
+void qd_dispose_gdevice(uint32_t gdh);
+uint32_t qd_get_device_list(void);
+uint32_t qd_get_next_device(uint32_t gdh);
+uint32_t qd_get_max_device(uint32_t rectp);
+
 /* drawing helpers used by Window/Menu/Dialog managers */
 void draw_bits_from_surface(DrawCtx *dst, const Surface *src, Rect srcR, Rect dstR, int mode,
                             const HRgn *mask);
@@ -156,6 +182,7 @@ uint32_t qd_get_pixpat(int16_t id);
 
 /* ---- offscreen GWorld helpers (shared by 68k QDExtensions and PowerPC native imports) --- */
 int16_t qd_new_gworld(uint32_t out, int depth, uint32_t bounds, uint32_t ctab, uint32_t gdev, uint32_t flags);
+uint32_t qd_make_device_ctab(int depth);
 uint32_t qd_update_gworld(uint32_t out, int depth, uint32_t bounds, uint32_t ctab, uint32_t gdev, uint32_t flags);
 void qd_dispose_gworld(uint32_t port);
 uint32_t qd_current_gdevice(void);

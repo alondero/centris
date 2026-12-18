@@ -41,7 +41,8 @@ your copy of the game (.sit, disk image, ...)
 | `core_m68k.c` / `core_ppc.c` | the CPU-specific part: register state, indirect calls, calls back into the game, PowerPC import binding |
 | `cpu.h`, `ppc.h` | what the generated C is written in: register macros, big-endian memory access, flag helpers |
 | `mm.c`, `rsrc.c`, `file.c`, `file_posix.inc` | Memory, Resource and File Managers (POSIX file backend) |
-| `qd.c`, `qd_region.c`, `qd_text.c` | QuickDraw: ports, pixel maps, regions, pictures, text |
+| `qd.c`, `qd_region.c`, `qd_text.c` | QuickDraw: ports, pixel maps, GDevices, regions, pictures, text |
+| `display.c`, `palette.c`, `pixels.c` | display modes and pages, page flips, Palette Manager, pixel buffer arena |
 | `wm.c`, `menu.c`, `dialog.c`, `control.c`, `te.c`, `list.c`, `event.c` | windows, menus, dialogs, controls, text editing, lists, events |
 | `sound.c`, `sane.c`, `misc.c`, `extras.c` | Sound Manager, numerics, the long tail of small traps |
 | `ppc_imports.inc`, `ppc_custom.c` | PowerPC: the system library functions by name |
@@ -89,32 +90,54 @@ everything is. `centris/layout.py` is the single source; it writes `layout.h`.
 | low memory | `0x000000` | the Mac's system globals that games read directly |
 | code | `0x020000` | 68k `CODE` segments, or the PowerPC code then data sections |
 | SYS | `0x080000` | structures the runtime owns (fonts, the Window Manager port) |
-| screen | `0x100000` | 640×480 32-bit pixels |
+| screen | `0x100000` | the default 640×480 32-bit screen pixels |
 | heap | `0x240000` | the application heap (`NewHandle`, `NewPtr`) |
 | stack, A5 world | `0xEFFF00`, `0xF00000` | the stack; 68k globals below A5 and the jump table above it |
-| window pixels | `0x1000000`+ | one 32-bit buffer per window, outside the 24-bit space |
+| pixel arena | `0x1000000`+ | display pages and per-window pixel buffers, sized by mode, depth and window rect, outside the 24-bit space |
 
 A program with more code than fits before SYS gets the later areas moved up automatically
 (`Layout.fit_code`).
 
 ## Drawing and the host interface
 
-QuickDraw is implemented in software. Every window owns a 32-bit pixel buffer; drawing calls
-write into it and mark it dirty. The host layer shows each Mac window as a real native window,
-scaled by an integer factor, and the Mac menu bar as a real native menu bar.
+QuickDraw is implemented in software. Every window owns a pixel buffer at the current display
+depth (1, 2, 4, 8, 16 or 32 bits); drawing calls write into it and mark it dirty. The display
+model (`display.c`) has a mode list — the host's native geometry plus the standard Macintosh
+resolutions that fit inside it, at every depth — with short mode identifiers starting at `0x100`
+returned by `HasDepth`. `SetDepth` accepts a mode identifier or a plain depth (with the
+monochrome attribute respected), and the QuickDraw GDevice list exposes the modes. Changing mode
+or depth reallocates the display pages and resamples existing windows' buffers into the new
+depth.
+
+Display pages live in the pixel arena (`pixels.c`); double buffering keeps a front page and a
+draw page. `display_flip()` queues a swap that runs on the next 60 Hz tick while vblank locking
+is on (the default); `display_flip_now()` swaps immediately, and disabling double buffering
+copies the draw page to the front. A visible frontmost window whose content fills the display is
+presented full-screen: it shares the display draw page rather than owning a separate buffer, and
+the host shows it borderless, scaled to fit the work area.
+
+Indexed surfaces decode through the device colour table, so installing or animating a palette
+changes the displayed colours without a redraw. The Palette Manager (`palette.c`) implements
+`NewPalette`, `SetPalette`, `GetPalette`, `ActivatePalette`, `AnimateEntry`, `AnimatePalette`,
+entry colours and the 68k Palette Manager traps; `PaletteDispatch` covers `SetDepth` and
+`HasDepth`.
+
+The host layer shows each Mac window as a real native window, scaled by an integer factor, and
+the Mac menu bar as a real native menu bar, hidden while a window is full-screen.
 
 Everything the runtime needs from the operating system goes through the `plat_*` functions
-declared in `runtime.h` (create/move/show a window, present its pixels, post an event, play
-samples, show a file dialog, the clock). `plat_host_win32.inc` implements them for Win32, with an
-SDL2 variant for window contents. `plat_host_posix.inc` implements them for Linux with SDL2: each
-Mac window is an SDL window, the main window reserves the top rows of its client area for an
-in-window menu bar, and drop-down/pop-up menus are drawn as overlays so they do not depend on
-native popup positioning on X11 or Wayland. System text is rasterised with FreeType when a program has no `NFNT`/`FONT`
-resources, sound uses SDL2 audio, and file dialogs use `zenity` or `kdialog` when available
-(falling back to the data folder in scripted runs). The POSIX File Manager mirrors Mac names
-case-insensitively and keeps Finder type/creator bytes in a hidden `.<name>.macfinder` sidecar.
-A port to another host, or a different presenter (filtering, GPU upscaling), replaces only this
-layer. See `docs/prior-art.md` for why the renderer is not a separate library.
+declared in `runtime.h` (create/move/show a window, present its pixels, present full-screen
+pages, post an event, play samples, show a file dialog, the clock). `plat_host_win32.inc`
+implements them for Win32, with an SDL2 variant for window contents. `plat_host_posix.inc`
+implements them for Linux with SDL2: each Mac window is an SDL window, the main window reserves
+the top rows of its client area for an in-window menu bar, and drop-down/pop-up menus are drawn
+as overlays so they do not depend on native popup positioning on X11 or Wayland. System text is
+rasterised with FreeType when a program has no `NFNT`/`FONT` resources, sound uses SDL2 audio,
+and file dialogs use `zenity` or `kdialog` when available (falling back to the data folder in
+scripted runs). The POSIX File Manager mirrors Mac names case-insensitively and keeps Finder
+type/creator bytes in a hidden `.<name>.macfinder` sidecar. A port to another host, or a
+different presenter (filtering, GPU upscaling), replaces only this layer. See `docs/prior-art.md`
+for why the renderer is not a separate library.
 
 ## Where game-specific behaviour goes
 
@@ -129,6 +152,7 @@ The runtime has one default for each policy and lets a game override it. In orde
    | --- | --- |
    | `rt_resolve_hook` | redirect indirect calls, for example to dispatch a program's own method tables |
    | `wm_main_rank_hook` | choose which window carries the menu bar |
+   | `wm_fullscreen_hook` | choose whether a window is presented full-screen (`<0` = default rule) |
    | `wm_all_dialogs_modal` | make every dialog block the other windows |
    | `rt_button_breaks_waits` | let a pending close or menu choice end a `while (!Button())` loop |
    | `rt_headless_open_hook` | choose the file an Open dialog returns in scripted runs |

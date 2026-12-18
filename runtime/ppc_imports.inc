@@ -411,3 +411,13 @@ IMPORT_NATIVE(SetGWorld)
 IMPORT_NATIVE(SetPixelsState)
 IMPORT_NATIVE(UnlockPixels)
 IMPORT_NATIVE(UpdateGWorld)
+
+/* Palette Manager, native register-ABI wrappers. */
+IMPORT_NATIVE(AnimateEntry)
+IMPORT_NATIVE(AnimatePalette)
+IMPORT_NATIVE(DisposePalette)
+IMPORT_NATIVE(GetEntryColor)
+IMPORT_NATIVE(NewPalette)
+IMPORT_NATIVE(PmBackColor)
+IMPORT_NATIVE(PmForeColor)
+IMPORT_NATIVE(SetEntryColor)

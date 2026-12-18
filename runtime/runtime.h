@@ -219,7 +219,8 @@ int gestalt_query(uint32_t selector, uint32_t *value);
 enum { noErr = 0, memFullErr = -108, nilHandleErr = -109, memWZErr = -111, resNotFound = -192,
        fnfErr = -43, eofErr = -39, ioErr = -36, dupFNErr = -48, paramErr = -50, rfNumErr = -51,
        tmfoErr = -42, opWrErr = -49, permErr = -54, posErr = -40, nsvErr = -35, bdNamErr = -37,
-       fBsyErr = -47, wrPermErr = -61, dirNFErr = -120, userCanceledErr = -128 };
+       fBsyErr = -47, wrPermErr = -61, dirNFErr = -120, userCanceledErr = -128,
+       cDepthErr = -157 };
 
 void mm_init(void);
 uint32_t mm_new_ptr(uint32_t size);
@@ -258,10 +259,6 @@ extern int screen_w, screen_h;
 extern bool screen_fixed;
 #define SCREEN_W screen_w
 #define SCREEN_H screen_h
-/* Windows draw into their own pixels, so the screen's own pixels (for ports that are not
- * windows) need not cover the whole desktop: drawing past this is clipped. */
-#define SCREEN_BUF_W 640
-#define SCREEN_BUF_H 480
 #define MBAR_H 20
 
 enum { evNull = 0, evMouseDown = 1, evMouseUp = 2, evKeyDown = 3, evKeyUp = 4, evAutoKey = 5,
@@ -317,8 +314,13 @@ extern bool plat_headless;
 int plat_win_create(uint32_t macw, int proc, int go_away, const char *title);
 void plat_win_destroy(int id);
 void plat_win_set_title(int id, const char *title);
-/* content in Mac global coordinates; pixels is the Mac address of width x height 32-bit pixels */
-void plat_win_set_frame(int id, Rect content, uint32_t pixels, int width, int height);
+/* Content in Mac global coordinates; pixels is the Mac address of width x height pixels at
+ * depth (1/2/4/8/16/32) with the given color table for indexed depths. */
+void plat_win_set_frame(int id, Rect content, uint32_t pixels, int width, int height, int depth, uint32_t ctab);
+/* Borderless presentation for a full-screen window (no caption, fitted to the work area). */
+void plat_win_set_fullscreen(int id, int fullscreen);
+/* A full-screen display page became visible (page flip or mode change); present it now. */
+void plat_present_fullscreen(uint32_t pixels, int width, int height, int depth, uint32_t ctab);
 void plat_win_show(int id, int show, int activate);
 void plat_win_activate(int id);
 void plat_win_enable(int id, int enable);
@@ -373,6 +375,7 @@ void file_register(void);
 void sane_register(void);
 void misc_register(void);
 void extras_register(void);
+void palette_register(void);
 
 void ticks_update(void);
 void sound_idle(void);

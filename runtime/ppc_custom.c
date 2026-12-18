@@ -7,6 +7,7 @@
 #include <string.h>
 #include "runtime.h"
 #include "qd.h"
+#include "palette.h"
 
 /* Legacy stack-based implementations invoked through ppc_bridge. */
 extern void t_FrameRoundRect(uint32_t);
@@ -136,22 +137,52 @@ void ppc_custom_GetCCursor(void) { ppc.r[3] = 0; }
 void ppc_custom_SetCCursor(void) {}
 void ppc_custom_DisposeCCursor(void) {}
 void ppc_custom_HasDepth(void) {
-    /* HasDepth(GDHandle, short depth, short whichFlags, short wantFlags) -> Boolean */
-    int depth = (int16_t)ppc.r[4];
-    ppc.r[3] = (depth == 1 || depth == 2 || depth == 4 || depth == 8 ||
-                depth == 16 || depth == 32) ? 1u : 0u;
+    /* HasDepth(GDHandle, short depth, short whichFlags, short wantFlags) -> short mode/Boolean */
+    ppc.r[3] = (uint32_t)(int32_t)qd_has_depth(ppc.r[3], (int16_t)ppc.r[4], (int16_t)ppc.r[5],
+                                               (int16_t)ppc.r[6]);
 }
-void ppc_custom_SetDepth(void) { ppc.r[3] = 0; }
-void ppc_custom_TestDeviceAttribute(void) { ppc.r[3] = 1; }
+void ppc_custom_SetDepth(void) {
+    /* SetDepth(GDHandle, short depth, short whichFlags, short newFlags) -> OSErr */
+    ppc.r[3] = (uint32_t)(int32_t)qd_set_depth(ppc.r[3], (int16_t)ppc.r[4], (int16_t)ppc.r[5],
+                                               (int16_t)ppc.r[6]);
+}
+void ppc_custom_TestDeviceAttribute(void) {
+    ppc.r[3] = qd_test_device_attribute(ppc.r[3], (int16_t)ppc.r[4]) ? 1u : 0u;
+}
 void ppc_custom_GetNewPalette(void) {
-    int16_t id = (int16_t)ppc.r[3];
-    uint32_t len;
-    const uint8_t *d = rsrc_raw(FOURCC('p', 'l', 't', 't'), id, &len);
-    ppc.r[3] = d ? rsrc_get(FOURCC('p', 'l', 't', 't'), id) : 0;
+    ppc.r[3] = palette_get_new((int16_t)ppc.r[3]);
 }
-void ppc_custom_GetPalette(void) {}
-void ppc_custom_SetPalette(void) {}
-void ppc_custom_ActivatePalette(void) {}
+void ppc_custom_NewPalette(void) {
+    ppc.r[3] = palette_new((int16_t)ppc.r[3], ppc.r[4], (int16_t)ppc.r[5], (int16_t)ppc.r[6]);
+}
+void ppc_custom_DisposePalette(void) { palette_dispose(ppc.r[3]); }
+void ppc_custom_GetPalette(void) {
+    /* FUNCTION GetPalette(srcWindow: WindowPtr): PaletteHandle */
+    ppc.r[3] = palette_get(ppc.r[3]);
+}
+void ppc_custom_SetPalette(void) {
+    /* SetPalette(WindowPtr w, PaletteHandle pal, Boolean update) */
+    palette_set(ppc.r[3], ppc.r[4], ppc.r[5] != 0);
+}
+void ppc_custom_ActivatePalette(void) { palette_activate(ppc.r[3]); }
+void ppc_custom_AnimateEntry(void) {
+    /* AnimateEntry(WindowPtr w, short dstEntry, RGBColor *rgb) */
+    palette_animate_entry(ppc.r[3], (int16_t)ppc.r[4], ppc.r[5]);
+}
+void ppc_custom_AnimatePalette(void) {
+    /* AnimatePalette(WindowPtr w, CTabHandle src, short srcIndex, short dstEntry, short dstLen) */
+    palette_animate_palette(ppc.r[3], ppc.r[4], (int16_t)ppc.r[5], (int16_t)ppc.r[6], (int16_t)ppc.r[7]);
+}
+void ppc_custom_GetEntryColor(void) {
+    /* GetEntryColor(PaletteHandle pal, short index, RGBColor *rgb) */
+    palette_get_entry_color(ppc.r[3], (int16_t)ppc.r[4], ppc.r[5]);
+}
+void ppc_custom_SetEntryColor(void) {
+    /* SetEntryColor(PaletteHandle pal, short index, RGBColor *rgb) */
+    palette_set_entry_color(ppc.r[3], (int16_t)ppc.r[4], ppc.r[5]);
+}
+void ppc_custom_PmForeColor(void) { palette_pm_color(qd_port(), (int16_t)ppc.r[3], 1); }
+void ppc_custom_PmBackColor(void) { palette_pm_color(qd_port(), (int16_t)ppc.r[3], 0); }
 void ppc_custom_CloseCPort(void) { ppc_bridge(t_CloseCPort, "L", 'V'); }
 void ppc_custom_NewGWorld(void) {
     uint32_t out = ppc.r[3];

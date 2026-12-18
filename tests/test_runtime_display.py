@@ -1,0 +1,119 @@
+"""Deterministic headless runtime tests for display modes, full-screen windows, page flips and
+Palette Manager colour cycling, compiled for both 68k and PowerPC CPU modes.
+
+    python -m unittest discover -s tests -v
+"""
+import concurrent.futures
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+from centris import traps  # noqa: E402
+from centris.build import (  # noqa: E402
+    COMMON,
+    LIBS,
+    RUNTIME,
+    RUNTIME_FLAGS,
+    WINDOWS,
+    BuildError,
+    _compile,
+    find_freetype,
+    find_gcc,
+    find_sdl2,
+)
+from centris.layout import Layout  # noqa: E402
+
+TEST_SRC = os.path.join(ROOT, "tests", "runtime_display_test.c")
+
+
+def _runtime_sources():
+    # Match centris/build.py: Windows has both Win32 hosts, POSIX only the SDL2 host.
+    excluded = {"main.c", "plat_sdl.c"} if WINDOWS else {"main.c", "plat_win32.c"}
+    return [os.path.join(RUNTIME, f) for f in sorted(os.listdir(RUNTIME))
+            if f.endswith(".c") and f not in excluded]
+
+
+def build_test(cpu, tmp):
+    gcc = find_gcc()
+    rsrc = os.path.join(tmp, f"trapnames_cpu{cpu}.c")
+    with open(rsrc, "w", encoding="utf-8") as f:
+        f.write(traps.c_table())
+    sdl = None if WINDOWS else find_sdl2()
+    freetype = None if WINDOWS else find_freetype()
+    base_flags = RUNTIME_FLAGS + ([] if WINDOWS else ["-pthread"])
+    base_flags += ["-I", RUNTIME, "-I", tmp, f"-DRT_CPU_PPC={cpu}"]
+    if freetype:
+        base_flags += ["-I", freetype["include"]] + freetype.get("cflags", [])
+    objs = []
+    jobs = []
+    for src in _runtime_sources() + [rsrc, TEST_SRC]:
+        name = os.path.splitext(os.path.basename(src))[0]
+        obj = os.path.join(tmp, f"{name}_cpu{cpu}.o")
+        src_flags = list(base_flags)
+        if sdl and name in ("plat_sdl", "sound"):
+            src_flags += ["-I", sdl["include"]] + sdl.get("cflags", [])
+        objs.append(obj)
+        jobs.append((src, obj, src_flags, []))
+    errors = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as ex:
+        for err in ex.map(lambda j: _compile(gcc, *j), jobs):
+            if err:
+                errors.append(err)
+    if errors:
+        raise AssertionError("compile failed\n" + "\n".join(errors))
+    exe = os.path.join(tmp, f"display_test_cpu{cpu}" + (".exe" if WINDOWS else ""))
+    if WINDOWS:
+        libs = LIBS
+    else:
+        libs = (sdl.get("libs") or ["-lSDL2"]) if sdl else []
+        if freetype:
+            libs += freetype.get("libs") or ["-lfreetype"]
+        libs += ["-pthread", "-lm"]
+    r = subprocess.run([gcc] + COMMON + ["-o", exe] + objs + libs, capture_output=True, text=True)
+    if r.returncode != 0:
+        raise AssertionError("link failed\n" + r.stdout + r.stderr)
+    return exe
+
+
+class RuntimeDisplayTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        try:
+            cls.gcc = find_gcc()
+        except BuildError as e:
+            raise unittest.SkipTest(str(e)) from e
+        cls._tmp = tempfile.TemporaryDirectory(prefix="centris-display-test-")
+        tmp = cls._tmp.name
+        with open(os.path.join(tmp, "layout.h"), "w", encoding="utf-8") as f:
+            f.write(Layout().c_header())
+        try:
+            cls.exe = {cpu: build_test(cpu, tmp) for cpu in (0, 1)}
+        except BuildError as e:
+            cls._tmp.cleanup()
+            raise unittest.SkipTest(str(e)) from e
+
+    @classmethod
+    def tearDownClass(cls):
+        if getattr(cls, "_tmp", None):
+            cls._tmp.cleanup()
+
+    def _run(self, cpu):
+        r = subprocess.run([self.exe[cpu]], capture_output=True, text=True, timeout=120)
+        self.assertEqual(r.returncode, 0, f"cpu={cpu}\nstdout:\n{r.stdout}\nstderr:\n{r.stderr}")
+        self.assertIn("display tests: ok", r.stdout)
+
+    def test_68k_display_model(self):
+        self._run(0)
+
+    def test_ppc_display_model(self):
+        self._run(1)
+
+
+if __name__ == "__main__":
+    unittest.main()
