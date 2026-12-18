@@ -443,6 +443,17 @@ static void restyle(HostWin *hw) {
     place(hw);
 }
 
+/* Window and display pixels live in the pixel arena past the 24-bit Mac address space; address
+ * them directly instead of masking with ADDR_MASK. Returns NULL when the span is out of range. */
+static const uint8_t *host_pixel_base(HostWin *hw, int depth, int *row_bytes) {
+    int rb = display_pixmap_row_bytes(hw->pw, depth);
+    if (!hw->pixels || hw->pixels < LAYOUT_PIXELS_START || hw->pixels >= LAYOUT_PIXELS_END) return NULL;
+    uint64_t len = (uint64_t)(uint32_t)rb * (uint64_t)hw->ph;
+    if (len > (uint64_t)(LAYOUT_PIXELS_END - hw->pixels)) return NULL;
+    *row_bytes = rb;
+    return mem + hw->pixels;
+}
+
 #if HOST_BACKEND_SDL
 /* Resize notifications can arrive through the Win32 proc while SDL's renderer still has the old
  * output size, so make the renderer track the actual client area before presenting. */
@@ -488,8 +499,10 @@ static void blit(HostWin *hw) {
         hw->conv_cap = n;
     }
     int depth = hw->depth ? hw->depth : 32;
-    qd_decode_rows(depth, hw->ctab, mem + (hw->pixels & ADDR_MASK),
-                   display_pixmap_row_bytes(hw->pw, depth), hw->pw, hw->ph, hw->conv);
+    int row_bytes = 0;
+    const uint8_t *pixels = host_pixel_base(hw, depth, &row_bytes);
+    if (!pixels) return;
+    qd_decode_rows(depth, hw->ctab, pixels, row_bytes, hw->pw, hw->ph, hw->conv);
     for (int i = 0; i < n; i++) hw->conv[i] |= 0xFF000000u;
     SDL_UpdateTexture(hw->texture, NULL, hw->conv, hw->pw * 4);
     RECT cr;
@@ -534,8 +547,10 @@ static void blit(HostWin *hw, HDC dc) {
         hw->conv_cap = n;
     }
     int depth = hw->depth ? hw->depth : 32;
-    qd_decode_rows(depth, hw->ctab, mem + (hw->pixels & ADDR_MASK),
-                   display_pixmap_row_bytes(hw->pw, depth), hw->pw, hw->ph, hw->conv);
+    int row_bytes = 0;
+    const uint8_t *pixels = host_pixel_base(hw, depth, &row_bytes);
+    if (!pixels) return;
+    qd_decode_rows(depth, hw->ctab, pixels, row_bytes, hw->pw, hw->ph, hw->conv);
     int dx = 0, dy = 0, dw = hw->pw * scale, dh = hw->ph * scale;
     if (!dest_rect(hw, cr, &dx, &dy, &dw, &dh)) return;
     BITMAPINFO bi;

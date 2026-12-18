@@ -124,6 +124,17 @@ static void put_raw(int x, int y, uint32_t raw) {
     qd_surface_put_raw(&s, x, y, raw);
 }
 
+/* A free-standing PixMap handle (not owned by a window) with the given pixel base. */
+static uint32_t make_pixmap_h(uint32_t base, int width, int height, int depth, uint32_t ctab) {
+    uint32_t h = mm_new_handle(50);
+    uint32_t pm = deref(h);
+    if (!pm) return 0;
+    memset(mem + pm, 0, 50);
+    WR32(pm, 0x100000); /* qd_pixmap_set skips records with a null current base */
+    qd_pixmap_set(pm, base, display_pixmap_row_bytes(width, depth), mkrect(0, 0, height, width), depth, ctab);
+    return h;
+}
+
 /* A 'pltt' resource with two entries: red and blue. */
 static const uint8_t pltt_res[] = {
     0x00, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -428,6 +439,94 @@ static void test_fullscreen_and_flips(void) {
     CHECK_EQ(wm_front(), 0);
 }
 
+/* Pixel arena addresses (LAYOUT_PIXELS_START and above) must survive the BitMap/PixMap and
+ * host-blitter paths; ADDR_MASK would truncate them into low memory. */
+static void test_pixel_arena_surfaces(void) {
+    CHECK_EQ(display_width(), 800);
+    CHECK_EQ(display_height(), 600);
+    CHECK_EQ(display_depth(), 8);
+    CHECK(!display_double_buffered());
+    uint32_t win = wm_new_window(0, display_bounds(), "arena", 1, 0, 0xFFFFFFFFu, 0, 0, 1);
+    CHECK(win != 0);
+    qd_set_port(win);
+
+    uint32_t ctab = qd_display_ctab();
+    uint32_t drawp = display_draw_page();
+    CHECK(drawp >= LAYOUT_PIXELS_START && drawp < LAYOUT_PIXELS_END);
+
+    /* A non-window PixMap pointing at the display draw page. */
+    uint32_t screen_pm_h = make_pixmap_h(drawp, display_width(), display_height(), 8, ctab);
+    uint32_t screen_pm = deref(screen_pm_h);
+    CHECK(screen_pm != 0);
+    CHECK_EQ(RD32(screen_pm), drawp);
+
+    uint32_t heap_pixels = mm_new_ptr(16 * 16);
+    memset(mem + heap_pixels, 0, 16 * 16);
+    uint32_t heap_pm_h = make_pixmap_h(heap_pixels, 16, 16, 8, ctab);
+    uint32_t heap_pm = deref(heap_pm_h);
+    CHECK(heap_pm != 0);
+    Surface heap_s = {heap_pixels, 16, 8, mkrect(0, 0, 16, 16), ctab};
+    uint32_t rect_src = mm_new_ptr(8);
+    uint32_t rect_dst = mm_new_ptr(8);
+
+    /* Reading the draw page through a non-window PixMap. The source pixel sits at byte offset
+     * 0x40000 (empty code space), which a masked base would read as zero instead of index 3. */
+    put_raw(544, 327, 3);
+    put_raw(559, 342, 4);
+    wr_rect(rect_src, mkrect(327, 544, 343, 560));
+    wr_rect(rect_dst, mkrect(0, 0, 16, 16));
+    call_trap(0xA8EC, 'V', "LLLLWL", screen_pm, heap_pm, rect_src, rect_dst, 0, 0); /* CopyBits */
+    CHECK_EQ(qd_surface_get_raw(&heap_s, 0, 0), 3);
+    CHECK_EQ(qd_surface_get_raw(&heap_s, 15, 15), 4);
+
+    /* Drawing into the draw page through the same non-window PixMap. */
+    qd_surface_put_raw(&heap_s, 0, 0, 5);
+    qd_surface_put_raw(&heap_s, 3, 3, 7);
+    wr_rect(rect_src, mkrect(0, 0, 4, 4));
+    wr_rect(rect_dst, mkrect(400, 600, 404, 604));
+    call_trap(0xA8EC, 'V', "LLLLWL", heap_pm, screen_pm, rect_src, rect_dst, 0, 0);
+    CHECK_EQ(display_draw_raw(600, 400), 5);
+    CHECK_EQ(display_draw_raw(603, 403), 7);
+
+    /* An offscreen GDevice's pixmap lives in the pixel arena too. */
+    short mode_320_8 = display_mode_id_for(320, 200, 8);
+    uint32_t gdh = call_trap(0xAA2F, 'L', "WL", 5, (uint32_t)(int32_t)mode_320_8); /* NewGDevice */
+    CHECK(gdh != 0);
+    uint32_t gd = deref(gdh);
+    uint32_t off_pm = deref(RD32(gd + 22));
+    CHECK(off_pm != 0);
+    uint32_t off_base = RD32(off_pm);
+    CHECK(off_base >= LAYOUT_PIXELS_START && off_base < LAYOUT_PIXELS_END);
+    uint32_t off_ctab = RD32(off_pm + 42);
+    int off_rb = display_pixmap_row_bytes(320, 8);
+    Surface off_s = {off_base, off_rb, 8, mkrect(0, 0, 200, 320), off_ctab};
+    uint32_t off_black = qd_rgb_to_raw(8, off_ctab, 0x000000);
+    CHECK_EQ(qd_surface_get_raw(&off_s, 10, 10), off_black);
+
+    /* Draw from a heap PixMap into the offscreen GDevice PixMap. */
+    qd_surface_put_raw(&heap_s, 0, 0, 5);
+    wr_rect(rect_src, mkrect(0, 0, 4, 4));
+    wr_rect(rect_dst, mkrect(10, 10, 14, 14));
+    call_trap(0xA8EC, 'V', "LLLLWL", heap_pm, off_pm, rect_src, rect_dst, 0, 0);
+    CHECK_EQ(qd_surface_get_raw(&off_s, 10, 10), 5);
+
+    /* Read back from the offscreen GDevice PixMap. */
+    qd_surface_put_raw(&off_s, 20, 10, 6);
+    wr_rect(rect_src, mkrect(10, 20, 14, 24));
+    wr_rect(rect_dst, mkrect(4, 4, 8, 8));
+    call_trap(0xA8EC, 'V', "LLLLWL", off_pm, heap_pm, rect_src, rect_dst, 0, 0);
+    CHECK_EQ(qd_surface_get_raw(&heap_s, 4, 4), 6);
+    call_trap(0xAA30, 'V', "L", gdh); /* DisposeGDevice */
+
+    mm_dispose_handle(screen_pm_h);
+    mm_dispose_handle(heap_pm_h);
+    mm_dispose_ptr(heap_pixels);
+    mm_dispose_ptr(rect_src);
+    mm_dispose_ptr(rect_dst);
+    wm_dispose(win, 1);
+    CHECK_EQ(wm_front(), 0);
+}
+
 static void test_palettes(void) {
     CHECK_EQ(display_depth(), 8);
     Rect bounds = display_bounds();
@@ -473,6 +572,21 @@ static void test_palettes(void) {
     WR32(scratch, 0);
     call_trap(0xAA9B, 'V', "LWL", pal, 1, scratch);
     CHECK_EQ(rgb_from_mac(scratch), orange);
+
+    /* SetEntryColor on an inactive palette updates only that palette, leaving the active
+     * device colour table and its seed untouched. */
+    uint32_t other = call_trap(0xAA91, 'L', "WLWW", 4, 0, 0, 0); /* NewPalette */
+    CHECK(other != 0);
+    uint32_t seed_hold = RD32(deref(ctab));
+    rgb_to_mac(0x112233, scratch);
+    call_trap(0xAA9C, 'V', "LWL", other, 1, scratch); /* SetEntryColor(other, 1, 0x112233) */
+    WR32(scratch, 0);
+    call_trap(0xAA9B, 'V', "LWL", other, 1, scratch);
+    CHECK_EQ(rgb_from_mac(scratch), 0x112233);
+    CHECK_EQ(qd_raw_to_rgb(8, qd_display_ctab(), 1), orange);
+    CHECK_EQ(RD32(deref(ctab)), seed_hold);
+    CHECK_EQ(wm_screen_pixel(101, 200), orange);
+    call_trap(0xAA93, 'V', "L", other); /* DisposePalette */
 
     /* AnimatePalette copies a range from a colour table into the palette entries. */
     static const uint32_t anim[4] = {0x00FF00, 0x0000FF, 0x112233, 0xAABBCC};
@@ -727,6 +841,7 @@ int main(void) {
     test_modes();
     test_devices();
     test_fullscreen_and_flips();
+    test_pixel_arena_surfaces();
     test_palettes();
 #if RT_CPU_PPC
     test_ppc();

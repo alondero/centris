@@ -250,8 +250,10 @@ void palette_set_entry_color(uint32_t pal, int index, uint32_t rgb_ptr) {
     if (!rgb_ptr) return;
     uint16_t rgb[3] = {(uint16_t)RD16(rgb_ptr), (uint16_t)RD16(rgb_ptr + 2), (uint16_t)RD16(rgb_ptr + 4)};
     if (pal && palette_ptr(pal)) palette_write_entry_rgb(pal, index, rgb);
+    /* Only the palette driving the display may change the device CTab. */
+    int affects_display = !pal || pal == active_palette || !active_palette || pal == last_palette;
     uint32_t ct = qd_display_ctab();
-    if (ct && ctab_set_rgb(ct, index, rgb) && (!pal || pal == active_palette || !active_palette || pal == last_palette)) {
+    if (ct && affects_display && ctab_set_rgb(ct, index, rgb)) {
         ctab_bump_seed(ct);
         wm_palette_changed();
     }
@@ -269,8 +271,8 @@ void palette_pm_color(uint32_t port, int index, int foreground) {
 }
 
 /* ---- 68k traps ------------------------------------------------------------------------- */
-static void t_InitPalettes(uint32_t op) { (void)op; }
-static void t_NewPalette(uint32_t op) {
+void t_InitPalettes(uint32_t op) { (void)op; }
+void t_NewPalette(uint32_t op) {
     (void)op;
     int tolerance = pop_w();
     int usage = pop_w();
@@ -278,29 +280,29 @@ static void t_NewPalette(uint32_t op) {
     int entries = pop_w();
     ret_l(palette_new(entries, src, usage, tolerance));
 }
-static void t_GetNewPalette(uint32_t op) { (void)op; int16_t id = pop_w(); ret_l(palette_get_new(id)); }
-static void t_DisposePalette(uint32_t op) { (void)op; palette_dispose(pop_l()); }
-static void t_ActivatePalette(uint32_t op) { (void)op; palette_activate(pop_l()); }
-static void t_SetPalette(uint32_t op) {
+void t_GetNewPalette(uint32_t op) { (void)op; int16_t id = pop_w(); ret_l(palette_get_new(id)); }
+void t_DisposePalette(uint32_t op) { (void)op; palette_dispose(pop_l()); }
+void t_ActivatePalette(uint32_t op) { (void)op; palette_activate(pop_l()); }
+void t_SetPalette(uint32_t op) {
     (void)op;
     int update = (int)pop_uw();
     uint32_t pal = pop_l(), win = pop_l();
     palette_set(win, pal, update);
 }
-static void t_GetPalette(uint32_t op) { (void)op; ret_l(palette_get(pop_l())); }
-static void t_PmColor(uint32_t op) {
+void t_GetPalette(uint32_t op) { (void)op; ret_l(palette_get(pop_l())); }
+void t_PmColor(uint32_t op) {
     (void)op;
     int index = pop_w();
     palette_pm_color(qd_port(), index, op == 0xAA97);
 }
-static void t_AnimateEntry(uint32_t op) {
+void t_AnimateEntry(uint32_t op) {
     (void)op;
     uint32_t rgb = pop_l();
     int index = pop_w();
     uint32_t win = pop_l();
     palette_animate_entry(win, index, rgb);
 }
-static void t_AnimatePalette(uint32_t op) {
+void t_AnimatePalette(uint32_t op) {
     (void)op;
     int dst_len = pop_w();
     int dst_entry = pop_w();
@@ -309,14 +311,14 @@ static void t_AnimatePalette(uint32_t op) {
     uint32_t win = pop_l();
     palette_animate_palette(win, src_ctab, src_index, dst_entry, dst_len);
 }
-static void t_GetEntryColor(uint32_t op) {
+void t_GetEntryColor(uint32_t op) {
     (void)op;
     uint32_t rgb = pop_l();
     int index = pop_w();
     uint32_t pal = pop_l();
     palette_get_entry_color(pal, index, rgb);
 }
-static void t_SetEntryColor(uint32_t op) {
+void t_SetEntryColor(uint32_t op) {
     (void)op;
     uint32_t rgb = pop_l();
     int index = pop_w();
@@ -325,7 +327,7 @@ static void t_SetEntryColor(uint32_t op) {
 }
 /* MPW headers emit the selector in D0 as a 16-bit value (0x0A13/0x0A14); some callers build
  * the full 32-bit dispatch selector instead. Accept both, plus the bare 0x0013/0x0014 form. */
-static void t_PaletteDispatch(uint32_t op) {
+void t_PaletteDispatch(uint32_t op) {
     (void)op;
     uint32_t sel = D(0);
     int new_flags = pop_w();

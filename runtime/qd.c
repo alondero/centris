@@ -227,7 +227,10 @@ static Surface surface_from_bits(uint32_t bm) {
     Surface s;
     uint32_t rb = RD16(bm + 4);
     if ((rb & 0xC000) == 0xC000) return surface_from_bits(deref(RD32(bm)));
-    s.base = RD32(bm) & ADDR_MASK;
+    /* Window, display and offscreen-GDevice pixels live in the pixel arena past the 24-bit
+     * Mac address space; keep those addresses whole. Anything else is masked like RD/WR. */
+    uint32_t base = RD32(bm);
+    s.base = (base >= LAYOUT_PIXELS_START && base < LAYOUT_PIXELS_END) ? base : (base & ADDR_MASK);
     s.bounds = rd_rect(bm + 6);
     if (rb & 0x8000) {
         s.rowBytes = rb & 0x3FFF;
