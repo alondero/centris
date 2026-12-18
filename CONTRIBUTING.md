@@ -10,11 +10,12 @@ commit anything from a game.
 
 ## Checks
 
-Run both before you open a pull request:
+Run these before you open a pull request:
 
 ```powershell
 .venv\Scripts\python -m unittest discover -s tests -v
 .venv\Scripts\python -m ruff check .
+.venv\Scripts\python -m centris check-runtime
 ```
 
 If you change the runtime, also build and run a project that uses it, because the runtime serves

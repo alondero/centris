@@ -15,6 +15,7 @@ build/
 # Notes and settings that belong to one machine or one assistant session
 CLAUDE.local.md
 .claude/
+.devin/hooks.v1.json
 
 # Tools downloaded on demand (The Unarchiver's command-line tools)
 tools/unar/
@@ -23,5 +24,6 @@ tools/unar/
 .venv/
 __pycache__/
 *.pyc
+*.egg-info/
 .ruff_cache/
 *.stackdump
