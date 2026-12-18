@@ -11,6 +11,7 @@ project.
 ```powershell
 .venv\Scripts\python -m centris build <project folder> [--clean]
 .venv\Scripts\python -m centris survey <project folder>
+.venv\Scripts\python -m centris check-runtime
 .venv\Scripts\python -m unittest discover -s tests -v
 .venv\Scripts\python -m ruff check .
 ```

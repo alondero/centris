@@ -3,13 +3,19 @@ import argparse
 import sys
 
 from . import build as build_mod
-from . import config, extract
+from . import config, extract, runtime_check
 from .formats import archive
 
 
 def cmd_build(a):
     game = config.load(a.game)
     build_mod.build(game, clean=a.clean, source=a.source, backend=a.backend)
+    return 0
+
+
+def cmd_check_runtime(_):
+    jobs = runtime_check.check()
+    print(f"runtime check passed ({jobs} compile jobs)")
     return 0
 
 
@@ -56,6 +62,9 @@ def main(argv=None):
     b.add_argument("--source", help="your copy of the original game (overrides [source] archive)")
     b.add_argument("--backend", choices=("win32", "sdl2"), help="window backend (overrides [runtime] backend)")
     b.set_defaults(fn=cmd_build)
+
+    c = sub.add_parser("check-runtime", help="compile the runtime without a game")
+    c.set_defaults(fn=cmd_check_runtime)
 
     i = sub.add_parser("inspect", help="list the files inside an archive or disk image")
     i.add_argument("source")

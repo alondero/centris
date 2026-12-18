@@ -5,6 +5,7 @@
 import hashlib
 import os
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -363,6 +364,101 @@ class SurveyTest(unittest.TestCase):
         self.assertIn("WaitNextEvent", imports)
         self.assertIn("NewPtr", imports)
         self.assertGreater(len(imports), 200)
+
+
+class RuntimeCheckTest(unittest.TestCase):
+    def runtime_sources(self):
+        runtime = os.path.join(ROOT, "runtime")
+        return {f for f in os.listdir(runtime) if f.endswith(".c") and f != "plat_sdl.c"}
+
+    def test_every_runtime_source_is_compiled_for_both_cpus(self):
+        from centris import build as build_mod
+        from centris import runtime_check
+
+        calls = []
+
+        def fake_run(cmd, capture_output, text):
+            self.assertTrue(capture_output)
+            self.assertTrue(text)
+            calls.append(cmd)
+            includes = [cmd[i + 1] for i in range(len(cmd) - 1) if cmd[i] == "-I"]
+            with open(os.path.join(includes[1], "layout.h"), encoding="utf-8") as f:
+                self.assertIn("LAYOUT_CODE_BASE", f.read())
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with mock.patch.object(runtime_check, "find_gcc", return_value="gcc"), \
+                mock.patch.object(runtime_check, "find_sdl2", side_effect=build_mod.BuildError("no SDL")), \
+                mock.patch.object(build_mod.subprocess, "run", side_effect=fake_run):
+            checked = runtime_check.check()
+
+        expected = self.runtime_sources()
+        self.assertEqual(checked, len(expected) * 2)
+        seen = {}
+        for cmd in calls:
+            source = os.path.basename(cmd[-3])
+            cpu = next(x.rsplit("=", 1)[1] for x in cmd if x.startswith("-DRT_CPU_PPC="))
+            seen.setdefault(source, set()).add(cpu)
+        self.assertEqual(seen, {source: {"0", "1"} for source in expected})
+
+    def test_sdl_backend_is_compiled_when_sdl2_is_available(self):
+        from centris import build as build_mod
+        from centris import runtime_check
+
+        calls = []
+
+        def fake_run(cmd, capture_output, text):
+            calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        sdl = {"include": "sdl-include", "lib": "sdl-lib", "dll": "sdl-dll"}
+        with mock.patch.object(runtime_check, "find_gcc", return_value="gcc"), \
+                mock.patch.object(runtime_check, "find_sdl2", return_value=sdl), \
+                mock.patch.object(build_mod.subprocess, "run", side_effect=fake_run):
+            checked = runtime_check.check()
+
+        sdl_calls = [cmd for cmd in calls if os.path.basename(cmd[-3]) == "plat_sdl.c"]
+        self.assertEqual(checked, (len(self.runtime_sources()) + 1) * 2)
+        self.assertEqual(len(sdl_calls), 2)
+        self.assertEqual({next(x.rsplit("=", 1)[1] for x in cmd if x.startswith("-DRT_CPU_PPC="))
+                          for cmd in sdl_calls}, {"0", "1"})
+        for cmd in sdl_calls:
+            include = cmd[cmd.index("sdl-include") - 1]
+            self.assertEqual(include, "-I")
+
+    def test_compile_failure_is_reported_as_a_build_error(self):
+        from centris import build as build_mod
+        from centris import runtime_check
+
+        def fake_run(cmd, capture_output, text):
+            return subprocess.CompletedProcess(cmd, 1, "", "boom")
+
+        with mock.patch.object(runtime_check, "find_gcc", return_value="gcc"), \
+                mock.patch.object(runtime_check, "find_sdl2", side_effect=build_mod.BuildError("no SDL")), \
+                mock.patch.object(build_mod.subprocess, "run", side_effect=fake_run), \
+                self.assertRaises(build_mod.BuildError) as cm:
+            runtime_check.check()
+        self.assertIn("compile failed", str(cm.exception))
+        self.assertIn("boom", str(cm.exception))
+
+    def test_command_line_runs_the_check(self):
+        from centris import cli, runtime_check
+
+        with mock.patch.object(runtime_check, "check", return_value=2) as check, \
+                mock.patch("builtins.print"):
+            self.assertEqual(cli.main(["check-runtime"]), 0)
+        check.assert_called_once_with()
+
+
+class RepositoryHygieneTest(unittest.TestCase):
+    def test_setuptools_editable_metadata_is_ignored(self):
+        with open(os.path.join(ROOT, ".gitignore"), encoding="utf-8") as f:
+            lines = [line.strip() for line in f]
+        self.assertIn("*.egg-info/", lines)
+
+    def test_devin_session_hooks_are_ignored(self):
+        with open(os.path.join(ROOT, ".gitignore"), encoding="utf-8") as f:
+            lines = [line.strip() for line in f]
+        self.assertIn(".devin/hooks.v1.json", lines)
 
 
 class ScaffoldTest(unittest.TestCase):

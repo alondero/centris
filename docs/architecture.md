@@ -28,6 +28,7 @@ your copy of the game (.sit, disk image, ...)
 | `ppc/` | PowerPC: `decode`, `analyze` (relocations, import glue, transition vectors, switches), `emit` |
 | `gen.py` | files common to both CPUs: embedded images, trap names, the `rt_game` settings |
 | `build.py` | drives extract → generate → compile → link |
+| `runtime_check.py` | compiles the runtime without a game, for both CPU modes |
 | `survey.py` | which Toolbox calls a game uses, and which the runtime lacks |
 | `scaffold.py` | `centris new` |
 | `testing.py` | test harness: build a game, run scripts, inspect screenshots |

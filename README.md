@@ -72,6 +72,7 @@ Every built program accepts these options:
 ```powershell
 .venv\Scripts\python -m unittest discover -s tests -v   # the library's own tests
 .venv\Scripts\python -m ruff check .                    # lint
+.venv\Scripts\python -m centris check-runtime           # compile the runtime for both CPUs
 ```
 
 These tests need no program. Tests of a particular program belong to its project, and a change to
