@@ -59,7 +59,8 @@ def write_common(w, game, layout, blobs, rsrc_path):
     w.write("layout.h", layout.c_header())
     w.write("trapnames.c", traps.c_table())
 
-    asm = ['.section .rdata,"dr"', incbin("rt_rsrc_fork", rsrc_path), ".global rt_rsrc_fork_end", "rt_rsrc_fork_end:"]
+    section = '.section .rdata,"dr"' if os.name == "nt" else ".section .rodata"
+    asm = [section, incbin("rt_rsrc_fork", rsrc_path), ".global rt_rsrc_fork_end", "rt_rsrc_fork_end:"]
     img = ['#include "runtime.h"', ""]
     for name, _, data in blobs:
         w.write_bytes(f"{name}.bin", data)
@@ -70,6 +71,8 @@ def write_common(w, game, layout, blobs, rsrc_path):
         img.append(f"    {{ 0x{base:08X}u, {len(data)}u, rt_blob_{name} }},")
     img.append("};")
     img.append(f"const int rt_blob_count = {len(blobs)};")
+    if os.name != "nt":
+        asm.append('.section .note.GNU-stack,"",@progbits')
     w.write("images.S", "\n".join(asm) + "\n")
     w.write("blobs.c", "\n".join(img) + "\n")
 

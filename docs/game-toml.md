@@ -9,7 +9,7 @@ copy of the game is). It is ignored by git.
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `name` | required | Display name: window title fallback and the name the game sees as its own |
-| `exe` | name in lower case, letters and digits only | `<exe>.exe` is written into the game folder |
+| `exe` | name in lower case, letters and digits only | `<exe>` (`<exe>.exe` on Windows) is written into the game folder |
 | `data_dir` | name without spaces + `Data` | Folder next to the executable for saves, preferences and data files |
 | `default_save` | name without spaces + `.save` | File name offered when the game suggests none |
 | `cpu` | detected | `"m68k"` or `"ppc"`; only needed for a "fat" application holding both |
@@ -37,8 +37,8 @@ to = "maps"           # folder inside the data folder
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `scale` | `2` | Screen pixels per Mac pixel. `0` uses the scale the user last chose, 2 on first run |
-| `controls` | `"classic"` | `"classic"`: black-and-white System 7 buttons, check boxes and scroll bars. `"modern"`: flat Windows-style controls and grey dialog backgrounds |
-| `backend` | `"win32"` | `"win32"` or `"sdl2"` (window contents through SDL2; needs SDL2 for MinGW-w64) |
+| `controls` | `"classic"` | `"classic"`: black-and-white System 7 buttons, check boxes and scroll bars. `"modern"`: flat desktop-style controls and grey dialog backgrounds |
+| `backend` | `"auto"` | `"auto"` picks `win32` on Windows and `sdl2` on Linux. `"win32"` (Windows only) or `"sdl2"` (needs SDL2 for MinGW-w64 on Windows; Linux always uses SDL2 and also needs FreeType) |
 | `screen_depth` | `32` | `8` reports a 256-colour indexed screen to games that insist on one. Pixels are 32-bit either way |
 | `enhancements_menu` | `false` | Add an Enhancements menu (UI scale 2x/3x) to the native menu bar |
 | `hooks` | `[]` | C files compiled into the game, relative to the game folder |

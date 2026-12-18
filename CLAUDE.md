@@ -16,6 +16,8 @@ project.
 .venv\Scripts\python -m ruff check .
 ```
 
+On Linux use `.venv/bin/python` or `python3`; `check-runtime` and `build` need gcc/clang,
+`pkg-config`, SDL2 and FreeType development files (`libsdl2-dev libfreetype-dev` on Debian/Ubuntu).
 The runtime is compiled with `-Wall -Wextra -Werror`.
 
 ## Rules

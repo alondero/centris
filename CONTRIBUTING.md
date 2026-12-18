@@ -18,6 +18,9 @@ Run these before you open a pull request:
 .venv\Scripts\python -m centris check-runtime
 ```
 
+On Linux use `.venv/bin/python` (or `python3`); install `gcc`/`clang`, `pkg-config`,
+`libsdl2-dev` and `libfreetype-dev` first.
+
 If you change the runtime, also build and run a project that uses it, because the runtime serves
 every project.
 

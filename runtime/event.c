@@ -1,19 +1,28 @@
 /* Event Manager: queue of host input, activate/update synthesis, mouse/keyboard state. */
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
 #include <time.h>
 #include "wm.h"
 
 #define EQ_MAX 128
 static HostEvent eq[EQ_MAX];
 static int neq;
-static DWORD last_pump_ms;
+static uint32_t last_pump_ms;
+
+static int local_utc_offset(void) {
+#ifdef _WIN32
+    return -_timezone;
+#else
+    time_t t = time(NULL);
+    struct tm lt;
+    if (!localtime_r(&t, &lt)) return 0;
+    return (int)lt.tm_gmtoff;
+#endif
+}
 
 void ticks_update(void) {
     WR32(LM_Ticks, plat_ticks());
     if (plat_headless) WR32(LM_Time, 2082844800u + plat_ticks() / 60);
-    else WR32(LM_Time, (uint32_t)(time(NULL) + 2082844800u - _timezone));
-    DWORD now = GetTickCount();
+    else WR32(LM_Time, (uint32_t)(time(NULL) + 2082844800u + local_utc_offset()));
+    uint32_t now = plat_uptime_ms();
     if (plat_headless || now - last_pump_ms >= 30) {
         last_pump_ms = now;
         plat_pump(0);

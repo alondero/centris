@@ -2,8 +2,6 @@
 /* PPC-ABI wrappers for InterfaceLib / MathLib imports that need custom
  * handling (register-based arguments, high-level File Manager, Time Manager,
  * text utilities, QuickDraw region capture, memory manager, etc.). */
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
 #include <math.h>
 #include <time.h>
 #include <string.h>
@@ -306,7 +304,11 @@ void ppc_custom_IUDatePString(void) {
     uint32_t out = ppc.r[5];
     time_t t = (time_t)((int64_t)dt - 2082844800LL);
     struct tm tmv;
+#ifdef _WIN32
     localtime_s(&tmv, &t);
+#else
+    localtime_r(&t, &tmv);
+#endif
     char buf[128];
     if (longFlag)
         strftime(buf, sizeof buf, "%A, %B %d, %Y", &tmv);
@@ -426,7 +428,7 @@ void ppc_custom_CustomGetFile(void) {
     /* CustomGetFile(fileFilter, numTypes, typeList, reply, dlgID, where, dlgHook,
        filterProc, activeList, activateProc, yourDataPtr) */
     uint32_t reply = ppc.r[6];
-    char out[MAX_PATH] = "";
+    char out[RT_PATH_MAX] = "";
     int ok = 0;
     if (plat_headless) {
         ok = rt_headless_open_hook ? rt_headless_open_hook(out, sizeof out) : 0;
@@ -445,10 +447,10 @@ void ppc_custom_CustomPutFile(void) {
     if (prompt) pstr_to_c(prompt, pr, sizeof pr);
     if (defname) pstr_to_c(defname, def, sizeof def);
     if (!def[0]) snprintf(def, sizeof def, "%s", rt_game.default_save);
-    char out[MAX_PATH] = "";
+    char out[RT_PATH_MAX] = "";
     int ok = 0;
     if (plat_headless) {
-        snprintf(out, sizeof out, "%s\\%s", plat_data_dir(), def);
+        snprintf(out, sizeof out, "%s%c%s", plat_data_dir(), RT_PATH_SEP, def);
         ok = 1;
     } else {
         ok = plat_file_dialog(1, pr, def, out, sizeof out);

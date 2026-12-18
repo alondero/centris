@@ -1,28 +1,33 @@
 """Compile the runtime without a game, catching C errors before a project build.
 
-The SDL2 presenter is optional, so it is included when SDL2 is installed and skipped otherwise.
+The SDL2 presenter is optional on Windows, so it is included there when SDL2 is installed and
+skipped otherwise. Linux builds always use the SDL2 host and also need FreeType for text.
 """
 import concurrent.futures
 import os
 import tempfile
 
-from .build import RUNTIME, RUNTIME_FLAGS, BuildError, _compile, find_gcc, find_sdl2
+from .build import RUNTIME, RUNTIME_FLAGS, WINDOWS, BuildError, _compile, find_freetype, find_gcc, find_sdl2
 from .layout import Layout
 
 OPTIONAL_BACKENDS = {"plat_sdl.c"}
 
 
 def sources(include_optional=False):
+    excluded = {"plat_win32.c"} if not WINDOWS else set()
     return [os.path.join(RUNTIME, f) for f in sorted(os.listdir(RUNTIME))
-            if f.endswith(".c") and (include_optional or f not in OPTIONAL_BACKENDS)]
+            if f.endswith(".c") and f not in excluded and (include_optional or f not in OPTIONAL_BACKENDS)]
 
 
 def check():
     """Compile the runtime for both CPU modes and return the number of compile jobs."""
     gcc = find_gcc()
+    freetype = None if WINDOWS else find_freetype()
     try:
         sdl = find_sdl2()
     except BuildError:
+        if not WINDOWS:
+            raise
         sdl = None
     jobs = []
     srcs = sources(include_optional=sdl is not None)
@@ -30,10 +35,16 @@ def check():
         with open(os.path.join(tmp, "layout.h"), "w", encoding="utf-8") as f:
             f.write(Layout().c_header())
         for cpu in (0, 1):
-            flags = RUNTIME_FLAGS + ["-I", RUNTIME, "-I", tmp, f"-DRT_CPU_PPC={cpu}"]
+            base_flags = RUNTIME_FLAGS + (["-pthread"] if not WINDOWS else [])
+            base_flags += ["-I", RUNTIME, "-I", tmp, f"-DRT_CPU_PPC={cpu}"]
+            if freetype:
+                base_flags += ["-I", freetype["include"]] + freetype.get("cflags", [])
             for src in srcs:
-                name = os.path.splitext(os.path.basename(src))[0]
-                src_flags = flags + (["-I", sdl["include"]] if sdl and os.path.basename(src) in OPTIONAL_BACKENDS else [])
+                base = os.path.basename(src)
+                name = os.path.splitext(base)[0]
+                src_flags = list(base_flags)
+                if sdl and (base == "plat_sdl.c" or (not WINDOWS and base == "sound.c")):
+                    src_flags += ["-I", sdl["include"]] + sdl.get("cflags", [])
                 jobs.append((src, os.path.join(tmp, f"{name}_cpu{cpu}.o"), src_flags))
 
         errors = []

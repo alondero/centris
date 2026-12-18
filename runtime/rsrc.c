@@ -1,7 +1,5 @@
 /* Resource Manager over the application's embedded resource fork, host-synthesised "System
  * file" resources, and external classic Mac resource files opened by the game. */
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
 #include "runtime.h"
 
 typedef struct {
@@ -22,7 +20,7 @@ typedef struct {
     int used;
     int16_t refnum;
     int16_t prev;
-    char path[MAX_PATH];
+    char path[RT_PATH_MAX];
     int dirty;
 } ResFile;
 
@@ -629,7 +627,7 @@ void t_GetResAttrs(uint32_t op) {
 void t_OpenResFile(uint32_t op) {
     (void)op;
     uint32_t pname = pop_l();
-    char name[256], path[MAX_PATH];
+    char name[256], path[RT_PATH_MAX];
     pstr_to_c(pname, name, sizeof name);
     host_mac_path(name, path, sizeof path);
     FILE *chk = fopen(path, "rb");
@@ -640,7 +638,7 @@ void t_OpenResFile(uint32_t op) {
     }
     fclose(chk);
     for (int i = 0; i < MAX_RESFILES; i++) {
-        if (resfiles[i].used && !_stricmp(resfiles[i].path, path)) {
+        if (resfiles[i].used && !rt_stricmp(resfiles[i].path, path)) {
             cur_ref = resfiles[i].refnum;
             set_res_err(noErr);
             ret_w((uint16_t)cur_ref);
@@ -675,7 +673,7 @@ void t_OpenResFile(uint32_t op) {
 void t_CreateResFile(uint32_t op) {
     (void)op;
     uint32_t pname = pop_l();
-    char name[256], path[MAX_PATH];
+    char name[256], path[RT_PATH_MAX];
     pstr_to_c(pname, name, sizeof name);
     host_mac_path(name, path, sizeof path);
     FILE *chk = fopen(path, "rb");

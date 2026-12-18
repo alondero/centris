@@ -12,7 +12,7 @@ from .formats import archive
 GAME_TOML = '''# {name}. Build with:  python -m centris build {dir}
 [game]
 name = "{name}"
-exe = "{exe}"                  # {exe}.exe is written next to this file
+exe = "{exe}"                  # {exe} (or {exe}.exe on Windows) is written next to this file
 data_dir = "{data_dir}"        # saves and preferences live here, next to the executable
 default_save = "{name}.save"
 
@@ -33,8 +33,8 @@ archive = "{archive}"
 
 [runtime]
 scale = 2                      # screen pixels per Mac pixel; 0 remembers the user's choice
-controls = "classic"           # "classic" System 7 look, or "modern" flat Windows-style controls
-backend = "win32"              # or "sdl2"
+controls = "classic"           # "classic" System 7 look, or "modern" flat desktop-style controls
+backend = "auto"               # auto: win32 on Windows, sdl2 on Linux
 # screen_depth = 8             # for games that insist on a 256-colour screen
 # hooks = ["hooks.c"]          # C code for what the generic runtime cannot know about this game
 # init = "{ident}_init"        # function in hooks.c, run once at startup

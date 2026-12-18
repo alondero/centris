@@ -1,7 +1,13 @@
-/* Sound Manager: sampled 'snd ' playback through waveOut, with callBackCmd support. */
+/* Sound Manager: sampled 'snd ' playback through waveOut (Windows) or SDL audio (POSIX),
+ * with callBackCmd support. */
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <mmsystem.h>
+#else
+#define SDL_MAIN_HANDLED 1
+#include <SDL.h>
+#endif
 #include "runtime.h"
 
 enum { nullCmd = 0, quietCmd = 3, flushCmd = 4, callBackCmd = 13, soundCmd = 80, bufferCmd = 81 };
@@ -10,11 +16,13 @@ typedef struct {
     uint32_t chan;           /* SndChannel pointer in 68k memory */
     uint32_t user_routine;
     int dev;
+#ifdef _WIN32
     WAVEHDR hdr;
     int prepared;
+#endif
     uint8_t *pcm;
     int playing;
-    uint32_t done_tick;      /* headless: tick at which playback ends */
+    uint32_t done_tick;      /* headless or no audio device: tick at which playback ends */
     uint8_t pending[8][8];   /* commands waiting for playback to finish */
     int npending;
 } Chan;
@@ -23,7 +31,11 @@ typedef struct {
 static Chan chans[MAXCHAN];
 
 typedef struct {
+#ifdef _WIN32
     HWAVEOUT wo;
+#else
+    SDL_AudioDeviceID dev;
+#endif
     uint32_t rate;
     int inuse;
 } WaveDevice;
@@ -31,23 +43,48 @@ typedef struct {
 #define MAXWAVEDEV 8
 static WaveDevice wave_devs[MAXWAVEDEV];
 
+static int wave_open(const WaveDevice *wd) {
+#ifdef _WIN32
+    return wd->wo != NULL;
+#else
+    return wd->dev != 0;
+#endif
+}
+
 static int acquire_wave_device(uint32_t rate) {
     int empty = -1, reusable = -1;
     for (int i = 0; i < MAXWAVEDEV; i++) {
         if (wave_devs[i].inuse) continue;
-        if (wave_devs[i].wo && wave_devs[i].rate == rate) {
+        if (wave_open(&wave_devs[i]) && wave_devs[i].rate == rate) {
             wave_devs[i].inuse = 1;
             return i;
         }
-        if (!wave_devs[i].wo && empty < 0) empty = i;
+        if (!wave_open(&wave_devs[i]) && empty < 0) empty = i;
         else if (reusable < 0) reusable = i;
     }
     int slot = empty >= 0 ? empty : reusable;
     if (slot < 0) return -1;
+#ifdef _WIN32
     if (wave_devs[slot].wo) waveOutClose(wave_devs[slot].wo);
     wave_devs[slot].wo = NULL;
     WAVEFORMATEX fmt = {WAVE_FORMAT_PCM, 1, rate, rate, 1, 8, 0};
     if (waveOutOpen(&wave_devs[slot].wo, WAVE_MAPPER, &fmt, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR) return -1;
+#else
+    if (wave_devs[slot].dev) SDL_CloseAudioDevice(wave_devs[slot].dev);
+    wave_devs[slot].dev = 0;
+    if (!SDL_WasInit(SDL_INIT_AUDIO) && SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) return -1;
+    SDL_AudioSpec want, got;
+    SDL_zero(want);
+    want.freq = (int)rate;
+    want.format = AUDIO_U8;
+    want.channels = 1;
+    want.samples = 512;
+    want.callback = NULL;
+    SDL_AudioDeviceID dev = SDL_OpenAudioDevice(NULL, 0, &want, &got, 0);
+    if (!dev) return -1;
+    SDL_PauseAudioDevice(dev, 0);
+    wave_devs[slot].dev = dev;
+#endif
     wave_devs[slot].rate = rate;
     wave_devs[slot].inuse = 1;
     return slot;
@@ -62,9 +99,15 @@ static Chan *chan_of(uint32_t p) {
 static void stop(Chan *c) {
     if (c->dev >= 0) {
         WaveDevice *wd = &wave_devs[c->dev];
+#ifdef _WIN32
         waveOutReset(wd->wo);
         if (c->prepared) waveOutUnprepareHeader(wd->wo, &c->hdr, sizeof c->hdr);
         c->prepared = 0;
+#else
+        SDL_ClearQueuedAudio(wd->dev);
+        SDL_CloseAudioDevice(wd->dev);
+        wd->dev = 0;
+#endif
         wd->inuse = 0;
         c->dev = -1;
     }
@@ -76,7 +119,11 @@ static void stop(Chan *c) {
 static int finished(Chan *c) {
     if (!c->playing) return 1;
     if (plat_headless || c->dev < 0) return plat_ticks() >= c->done_tick;
+#ifdef _WIN32
     return (c->hdr.dwFlags & WHDR_DONE) != 0;
+#else
+    return SDL_GetQueuedAudioSize(wave_devs[c->dev].dev) == 0;
+#endif
 }
 
 /* Locate the sampled-sound header inside a 'snd ' resource. */
@@ -134,7 +181,12 @@ static void start(Chan *c, const uint8_t *d, uint32_t len) {
     rt_lag("snd acquire dev=%d", c->dev);
     if (c->dev < 0) return;
     c->pcm = (uint8_t *)malloc(n ? n : 1);
+    if (!c->pcm) {
+        c->dev = -1;
+        return;
+    }
     memcpy(c->pcm, samples, n);
+#ifdef _WIN32
     memset(&c->hdr, 0, sizeof c->hdr);
     c->hdr.lpData = (LPSTR)c->pcm;
     c->hdr.dwBufferLength = n;
@@ -148,6 +200,19 @@ static void start(Chan *c, const uint8_t *d, uint32_t len) {
     rt_lag("snd write before");
     waveOutWrite(wave_devs[c->dev].wo, &c->hdr, sizeof c->hdr);
     rt_lag("snd write after");
+#else
+    WaveDevice *wd = &wave_devs[c->dev];
+    if (SDL_QueueAudio(wd->dev, c->pcm, (Uint32)n) != 0) {
+        SDL_ClearQueuedAudio(wd->dev);
+        SDL_CloseAudioDevice(wd->dev);
+        wd->dev = 0;
+        wd->inuse = 0;
+        c->dev = -1;
+        free(c->pcm);
+        c->pcm = NULL;
+        c->playing = 1;
+    }
+#endif
 }
 
 static void run_callback(Chan *c, const uint8_t cmd[8]) {

@@ -1,10 +1,10 @@
 # Centris
 
 A static recompiler and runtime library: it turns a classic Macintosh program into a native
-Windows program, without an emulator.
+Windows or Linux program, without an emulator.
 
 A static recompiler translates a program's machine code, once, into C source code that is then
-compiled into an ordinary Windows executable. Nothing runs the original code through an emulator
+compiled into an ordinary native executable. Nothing runs the original code through an emulator
 at play time.
 
 - The **recompiler** (Python, `centris/`) reads the original program and writes C, one C function
@@ -12,7 +12,8 @@ at play time.
   Motorola 68000 series (68k) and the PowerPC.
 - The **runtime** (C, `runtime/`) reimplements the parts of the Macintosh "Toolbox", the system
   library that programs call for graphics (QuickDraw), windows, menus, dialogs, resources, files
-  and sound. The translated code calls into it, and it draws through real Windows windows and menus.
+  and sound. The translated code calls into it, and it draws through native windows and menus:
+  Win32 on Windows, SDL2 on Linux.
 
 Centris contains no programs and no game files. Each program you port is a **project** of its
 own, a folder with a `game.toml` configuration file, optional C hooks and its own tests. The
@@ -25,14 +26,24 @@ PowerPC programs in PEF containers. The runtime implements over 400 Toolbox call
 PowerPC library functions. It has been exercised through real programs, which live in their own
 repositories.
 
-Not yet supported: hosts other than Windows, 32-bit "far model" 68k code segments, and 68k
-floating-point instructions. See [docs/architecture.md](docs/architecture.md) for the design.
+Supported hosts: Windows (Win32, with an optional SDL2 presentation backend) and Linux
+(SDL2 + FreeType, including x86_64 Steam Deck / SteamOS). Not yet supported: 32-bit "far model"
+68k code segments, and 68k floating-point instructions. See [docs/architecture.md](docs/architecture.md)
+for the design.
 
 ## Quick start
 
-You need Windows, Python 3.11 or later, and MinGW-w64 gcc (a free C compiler). Put gcc on your
-`PATH`, or set the `CC` environment variable to its path. SDL2 is optional; it is needed only for
-the `sdl2` window backend.
+You need Python 3.11 or later and a C compiler. On Windows install MinGW-w64 gcc and put it on
+`PATH` (or set `CC`); SDL2 is optional and needed only for the `sdl2` backend. On Linux you need
+gcc or clang, `pkg-config`, SDL2 development files and FreeType development files, for example on
+Debian/Ubuntu:
+
+```sh
+sudo apt install gcc pkg-config libsdl2-dev libfreetype-dev
+```
+
+On Linux the runtime uses the SDL2 backend (with an in-window menu bar and FreeType system fonts);
+the built program has no `.exe` suffix.
 
 ```powershell
 git clone https://github.com/alondero/centris
@@ -53,8 +64,20 @@ python -m venv .venv
 .venv\Scripts\python -m centris build ..\somegame
 ```
 
-Install with `-e` (editable): the build compiles the runtime from this checkout, so the runtime
-folder must stay in place.
+On Linux the same commands use `python3` / `.venv/bin/python` and POSIX paths; the build writes
+`../somegame/somegame`. Install with `-e` (editable): the build compiles the runtime from this
+checkout, so the runtime folder must stay in place.
+
+### Linux and Steam Deck
+
+The Linux host needs only SDL2 and FreeType at build time, and the standard SDL2 runtime libraries
+at play time (`libSDL2-2.0.so.0`, `libfreetype.so.6`). It uses plain SDL2 windows, renderers,
+menus and keyboard/mouse events, targeting X11 and Wayland sessions (including gamescope on
+SteamOS); Steam Input can map a controller to those keyboard/mouse events. Paths are taken from
+the executable's directory and the `--data-dir` option, and saves use a hidden
+`.<name>.macfinder` sidecar for Finder type/creator bytes. On SteamOS, which keeps the root
+filesystem read-only, build in a container (for example Distrobox) or on another Linux machine
+and copy the executable and its data folder, or use Desktop Mode's developer tooling.
 
 Every built program accepts these options:
 
@@ -75,6 +98,7 @@ Every built program accepts these options:
 .venv\Scripts\python -m centris check-runtime           # compile the runtime for both CPUs
 ```
 
+On Linux, replace `.venv\Scripts\python` with `.venv/bin/python` (or `python3`).
 These tests need no program. Tests of a particular program belong to its project, and a change to
 the runtime should be checked against every project that uses it.
 

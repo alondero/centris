@@ -41,9 +41,11 @@ class Harness:
         self.require_source()
         return build_mod.build(self.game, quiet=True, **kw)
 
-    def build_unit(self, main_src, name="unit_tests.exe"):
+    def build_unit(self, main_src, name=None):
         """Link a C test program (it replaces main.c) against the game and the runtime."""
         self.require_source()
+        if name is None:
+            name = "unit_tests.exe" if os.name == "nt" else "unit_tests"
         exe = os.path.join(self.build_dir, name)
         build_mod.build(self.game, exe=exe, main_src=main_src, quiet=True)
         return exe

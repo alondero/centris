@@ -12,6 +12,7 @@ from .layout import Layout
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RUNTIME = os.path.join(ROOT, "runtime")
+WINDOWS = os.name == "nt"
 
 COMMON = ["-std=gnu11", "-O3", "-g", "-fno-strict-aliasing"]
 RUNTIME_FLAGS = ["-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-missing-field-initializers",
@@ -25,13 +26,56 @@ class BuildError(Exception):
 
 
 def find_gcc():
-    for cand in (os.environ.get("CC"), shutil.which("gcc"), r"C:\ProgramData\mingw64\mingw64\bin\gcc.exe"):
-        if cand and os.path.exists(cand):
+    if WINDOWS:
+        for cand in (os.environ.get("CC"), shutil.which("gcc"), r"C:\ProgramData\mingw64\mingw64\bin\gcc.exe"):
+            if cand and os.path.exists(cand):
+                return cand
+        raise BuildError("gcc (MinGW-w64) not found: set CC or add it to PATH")
+    for cand in (os.environ.get("CC"), shutil.which("gcc"), shutil.which("cc"), shutil.which("clang")):
+        if not cand:
+            continue
+        if os.path.exists(cand):
             return cand
-    raise BuildError("gcc (MinGW-w64) not found: set CC or add it to PATH")
+        found = shutil.which(cand)
+        if found:
+            return found
+    raise BuildError("C compiler not found: set CC or install gcc or clang")
+
+
+def _pkg_config(package, option):
+    if not shutil.which("pkg-config"):
+        return None
+    r = subprocess.run(["pkg-config", option, package], capture_output=True, text=True)
+    if r.returncode != 0:
+        return None
+    return r.stdout.split()
+
+
+def _split_cflags(tokens):
+    includes, cflags = [], []
+    for token in tokens or []:
+        if token.startswith("-I") and len(token) > 2:
+            includes.append(token[2:])
+        else:
+            cflags.append(token)
+    include = includes[0] if includes else ""
+    if len(includes) > 1:
+        cflags = ["-I" + p for p in includes[1:]] + cflags
+    return include, cflags
 
 
 def find_sdl2():
+    if not WINDOWS:
+        cflags = _pkg_config("sdl2", "--cflags")
+        libs = _pkg_config("sdl2", "--libs")
+        if cflags is not None and libs is not None:
+            include, extra = _split_cflags(cflags)
+            if include:
+                return {"include": include, "cflags": extra, "libs": libs or ["-lSDL2"], "lib": "", "dll": ""}
+        for inc in ("/usr/include/SDL2", "/usr/local/include/SDL2"):
+            if os.path.exists(os.path.join(inc, "SDL.h")):
+                return {"include": inc, "cflags": [], "libs": ["-lSDL2"], "lib": "", "dll": ""}
+        raise BuildError("SDL2 not found: install libsdl2-dev and pkg-config")
     candidates = [os.environ["SDL2_DIR"]] if os.environ.get("SDL2_DIR") else []
     candidates += [r"C:\msys64\mingw64", r"C:\ProgramData\mingw64\mingw64"]
     for root in candidates:
@@ -41,6 +85,28 @@ def find_sdl2():
             return {"include": inc, "lib": lib, "dll": os.path.join(root, "bin", "SDL2.dll")}
     raise BuildError("SDL2 not found: install mingw-w64 SDL2 or set SDL2_DIR to its prefix "
                      "(or use the win32 backend)")
+
+
+def find_freetype():
+    if WINDOWS:
+        return None
+    cflags = _pkg_config("freetype2", "--cflags")
+    libs = _pkg_config("freetype2", "--libs")
+    if cflags is not None and libs is not None:
+        include, extra = _split_cflags(cflags)
+        if include:
+            return {"include": include, "cflags": extra, "libs": libs or ["-lfreetype"]}
+    for inc in ("/usr/include/freetype2", "/usr/local/include/freetype2"):
+        if os.path.exists(os.path.join(inc, "ft2build.h")):
+            return {"include": inc, "cflags": [], "libs": ["-lfreetype"]}
+    raise BuildError("FreeType not found: install libfreetype-dev and pkg-config")
+
+
+def resolve_backend(backend):
+    """Pick the window backend that can run here: win32 on Windows, SDL2 elsewhere."""
+    if not WINDOWS:
+        return "sdl2"
+    return "sdl2" if backend == "sdl2" else "win32"
 
 
 def detect_cpu(game, data_path):
@@ -94,8 +160,12 @@ def build(game, clean=False, source=None, backend=None, exe=None, main_src=None,
     main_src replaces the runtime's main.c (C unit tests link against the game this way) and
     makes a console program instead of a windowed one."""
     gcc = find_gcc()
-    backend = backend or os.environ.get("CENTRIS_BACKEND") or game.backend
+    requested = backend or os.environ.get("CENTRIS_BACKEND") or game.backend
+    if requested not in ("auto", "win32", "sdl2"):
+        raise BuildError(f"unknown window backend: {requested!r}")
+    backend = resolve_backend(requested)
     sdl = find_sdl2() if backend == "sdl2" else None
+    freetype = find_freetype() if not WINDOWS else None
     gen_dir = os.path.join(game.build_dir, "gen")
     obj_dir = os.path.join(game.build_dir, "obj")
     if clean:
@@ -105,7 +175,13 @@ def build(game, clean=False, source=None, backend=None, exe=None, main_src=None,
     cpu, result = generate(game, source, clean)
 
     include = ["-I", RUNTIME, "-I", gen_dir, f"-DRT_CPU_PPC={1 if cpu == 'ppc' else 0}"]
-    rt_flags = RUNTIME_FLAGS + include + (["-I", sdl["include"]] if sdl else [])
+    rt_flags = RUNTIME_FLAGS + include
+    if not WINDOWS:
+        rt_flags += ["-pthread"]
+    if sdl:
+        rt_flags += ["-I", sdl["include"]] + sdl.get("cflags", [])
+    if freetype:
+        rt_flags += ["-I", freetype["include"]] + freetype.get("cflags", [])
     headers = [os.path.join(RUNTIME, f) for f in os.listdir(RUNTIME) if f.endswith((".h", ".inc"))]
     headers += [os.path.join(gen_dir, f) for f in os.listdir(gen_dir) if f.endswith(".h")]
     blobs = [os.path.join(gen_dir, f) for f in os.listdir(gen_dir) if f.endswith(".bin")]
@@ -115,7 +191,10 @@ def build(game, clean=False, source=None, backend=None, exe=None, main_src=None,
     for f in sorted(os.listdir(RUNTIME)):
         if not f.endswith(".c") or (main_src is not None and f == "main.c"):
             continue
-        if f == ("plat_win32.c" if backend == "sdl2" else "plat_sdl.c"):
+        if WINDOWS:
+            if f == ("plat_win32.c" if backend == "sdl2" else "plat_sdl.c"):
+                continue
+        elif f == "plat_win32.c":
             continue
         jobs.append((os.path.join(RUNTIME, f), os.path.join(obj_dir, "rt_" + tag + f[:-2] + ".o"), rt_flags, headers))
     for f in sorted(os.listdir(gen_dir)):
@@ -141,12 +220,21 @@ def build(game, clean=False, source=None, backend=None, exe=None, main_src=None,
         raise BuildError("compile failed\n" + "\n".join(errors))
 
     exe = exe or game.exe_path
-    libs = (["-L", sdl["lib"], "-lmingw32", "-lSDL2main", "-lSDL2"] if sdl else []) + LIBS
-    gui = ["-mwindows"] if main_src is None else []   # the game opens no console window; unit tests do
+    gui = []
+    if WINDOWS:
+        libs = (["-L", sdl["lib"], "-lmingw32", "-lSDL2main", "-lSDL2"] if sdl else []) + LIBS
+        gui = ["-mwindows"] if main_src is None else []   # the game opens no console window; unit tests do
+    else:
+        libs = []
+        if sdl:
+            libs += sdl.get("libs") or ["-lSDL2"]
+        if freetype:
+            libs += freetype.get("libs") or ["-lfreetype"]
+        libs += ["-pthread", "-lm"]
     r = subprocess.run([gcc, "-o", exe] + [j[1] for j in jobs] + libs + gui, capture_output=True, text=True)
     if r.returncode != 0:
         raise BuildError("link failed\n" + r.stdout + r.stderr)
-    if sdl and os.path.exists(sdl["dll"]):
+    if WINDOWS and sdl and os.path.exists(sdl.get("dll", "")):
         dest = os.path.join(os.path.dirname(os.path.abspath(exe)), "SDL2.dll")
         if os.path.abspath(sdl["dll"]) != os.path.abspath(dest):
             shutil.copyfile(sdl["dll"], dest)

@@ -62,7 +62,7 @@ class Game:
 
     @property
     def exe_path(self):
-        return os.path.join(self.dir, self.exe + ".exe")
+        return os.path.join(self.dir, self.exe + (".exe" if os.name == "nt" else ""))
 
     def path(self, rel):
         return rel if os.path.isabs(rel) else os.path.join(self.dir, rel)
@@ -149,9 +149,9 @@ def load(path):
     controls = r.get("controls", "classic")
     if controls not in ("classic", "modern"):
         raise ConfigError("[runtime] controls must be \"classic\" or \"modern\"")
-    backend = r.get("backend", "win32")
-    if backend not in ("win32", "sdl2"):
-        raise ConfigError("[runtime] backend must be \"win32\" or \"sdl2\"")
+    backend = r.get("backend", "auto")
+    if backend not in ("auto", "win32", "sdl2"):
+        raise ConfigError("[runtime] backend must be \"auto\", \"win32\" or \"sdl2\"")
 
     screen_depth = int(r.get("screen_depth", 32))
     if screen_depth not in (8, 32):
