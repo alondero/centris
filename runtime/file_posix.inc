@@ -430,10 +430,15 @@ void t_GetFileInfo(uint32_t op) {
         uint32_t np = RD32(pb + IO_NAMEPTR);
         if (np) c_to_pstr(names[index - 1], np);
         snprintf(path, sizeof path, "%s/%s", dir_for(vref), names[index - 1]);
-    } else {
-        host_path(vref, RD32(pb + IO_NAMEPTR), path, sizeof path);
+        fill_info(pb, path);
+        return;
     }
-    fill_info(pb, path);
+    {
+        char resolved[RT_PATH_MAX];
+        host_path(vref, RD32(pb + IO_NAMEPTR), path, sizeof path);
+        if (!resolve_ci(path, resolved, sizeof resolved)) { result(pb, fnfErr); return; }
+        fill_info(pb, resolved);
+    }
 }
 
 void t_SetFileInfo(uint32_t op) {

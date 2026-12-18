@@ -182,7 +182,8 @@ static void start(Chan *c, const uint8_t *d, uint32_t len) {
     if (c->dev < 0) return;
     c->pcm = (uint8_t *)malloc(n ? n : 1);
     if (!c->pcm) {
-        c->dev = -1;
+        stop(c);
+        c->playing = 1;
         return;
     }
     memcpy(c->pcm, samples, n);
