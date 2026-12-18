@@ -370,14 +370,15 @@ class SurveyTest(unittest.TestCase):
             g = config.load(game_dir(tmp))
             found_traps, found_imports = survey.implemented_traps(g), survey.implemented_imports(g)
         for op in (0xA836, 0xA838, 0xA839, 0xA864, 0xA8B4, 0xA8BB, 0xA8BE, 0xA8C2,
-                   0xA8CB, 0xA8DA, 0xA8F3, 0xA8F8, 0xA8F9, 0xAA01, 0xAA20, 0xAA2F,
-                   0xAA4F, 0xAA50, 0xAA51, 0xAB1D):
+                   0xA8C9, 0xA8CB, 0xA8DA, 0xA8F3, 0xA8F8, 0xA8F9, 0xAA01, 0xAA20, 0xAA2F,
+                   0xAA34, 0xAA4F, 0xAA50, 0xAA51, 0xAB1D):
             self.assertIn(op, found_traps)
         for name in ("NewGWorld", "UpdateGWorld", "DisposeGWorld", "GetGWorld",
                      "GetGWorldDevice", "GetGWorldPixMap", "GetPixBaseAddr", "LockPixels",
                      "UnlockPixels", "AllowPurgePixels", "GetPixelsState", "PixMap32Bit",
                      "NewScreenBuffer", "DisposeScreenBuffer", "FillCRect", "FillRoundRect",
-                     "FillPoly", "OpenCPicture", "ClosePicture", "SeedCFill", "CalcCMask",
+                     "FillPoly", "InvertPoly", "Index2Color", "GetMaskTable", "OpenCPicture",
+                     "ClosePicture", "SeedCFill", "CalcCMask",
                      "CopyDeepMask", "MapRect", "MapRgn", "Gestalt"):
             self.assertIn(name, found_imports)
         self.assertEqual(traps.trap_name(0xA8B4), "FillRoundRect")

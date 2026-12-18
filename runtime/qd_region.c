@@ -164,9 +164,29 @@ void hr_sect_rect(HRgn *r, Rect rc) {
     hr_free(&t);
 }
 
+static long long hr_floor_div(long long n, long long d) {
+    long long q = n / d, r = n % d;
+    if (r != 0 && n < 0) q--;
+    return q;
+}
+
+static long long hr_ceil_div(long long n, long long d) {
+    long long q = n / d, r = n % d;
+    if (r != 0 && n > 0) q++;
+    return q;
+}
+
+static int hr_clamp_coord(long long v) {
+    if (v < -32768) return -32768;
+    if (v > 32767) return 32767;
+    return (int)v;
+}
+
 /* Map a region pointwise from srcRect to dstRect. Destination pixels are inverse mapped so
  * shrinking and enlarging a region agrees with quickdraw's MapRgn/MapPoly (a mapped pixel is
- * covered when the source coordinate it samples lies inside the source region). */
+ * covered when the source coordinate it samples lies inside the source region). The output
+ * range is derived from the input bounding box mapped through the transform, so parts of the
+ * region outside srcRect are mapped proportionally instead of being clipped to dstRect. */
 void hr_map(HRgn *out, const HRgn *in, Rect src, Rect dst) {
     hr_free(out);
     int sw = src.right - src.left, sh = src.bottom - src.top;
@@ -175,24 +195,44 @@ void hr_map(HRgn *out, const HRgn *in, Rect src, Rect dst) {
         hr_reserve_rows(out, 0, 0);
         return;
     }
-    hr_reserve_rows(out, dst.top, dst.bottom);
-    for (int y = dst.top; y < dst.bottom; y++) {
-        out->start[y - dst.top] = out->nxs;
-        int sy = src.top + (int)(((long long)(y - dst.top) * sh) / dh);
-        const int16_t *xs;
-        int n = hr_row(in, sy, &xs);
-        if (!n) continue;
-        int si = 0, open = 0;
-        for (int x = dst.left; x < dst.right; x++) {
-            int sx = src.left + (int)(((long long)(x - dst.left) * sw) / dw);
-            while (si + 1 < n && sx >= xs[si + 1]) si += 2;
-            int inside = si + 1 < n && sx >= xs[si] && sx < xs[si + 1];
-            if (inside && !open) { hr_push_x(out, (int16_t)x); open = 1; }
-            else if (!inside && open) { hr_push_x(out, (int16_t)x); open = 0; }
-        }
-        if (open) hr_push_x(out, (int16_t)dst.right);
+    Rect bb = hr_bbox(in);
+    long long y0 = (long long)dst.top + hr_ceil_div((long long)(bb.top - src.top) * dh, sh);
+    long long y1 = (long long)dst.top + hr_ceil_div((long long)(bb.bottom - src.top) * dh, sh);
+    long long x0 = (long long)dst.left + hr_ceil_div((long long)(bb.left - src.left) * dw, sw);
+    long long x1 = (long long)dst.left + hr_ceil_div((long long)(bb.right - src.left) * dw, sw);
+    int top = hr_clamp_coord(y0), bottom = hr_clamp_coord(y1);
+    int left = hr_clamp_coord(x0), right = hr_clamp_coord(x1);
+    if (bottom <= top || right <= left) {
+        hr_reserve_rows(out, 0, 0);
+        return;
     }
-    out->start[dst.bottom - dst.top] = out->nxs;
+    hr_reserve_rows(out, top, bottom);
+    for (int y = top; y < bottom; y++) {
+        out->start[y - top] = out->nxs;
+        long long sy = (long long)src.top + hr_floor_div((long long)(y - dst.top) * sh, dh);
+        if (sy < in->top || sy >= in->bottom) continue;
+        const int16_t *xs;
+        int n = hr_row(in, (int)sy, &xs);
+        if (!n) continue;
+        int row_start = out->nxs;
+        for (int i = 0; i + 1 < n; i += 2) {
+            int a = hr_clamp_coord((long long)dst.left +
+                                   hr_ceil_div((long long)(xs[i] - src.left) * dw, sw));
+            int b = hr_clamp_coord((long long)dst.left +
+                                   hr_ceil_div((long long)(xs[i + 1] - src.left) * dw, sw));
+            if (a < left) a = left;
+            if (b > right) b = right;
+            if (b <= a) continue;
+            if (out->nxs > row_start && out->xs[out->nxs - 1] >= a) {
+                if (b > out->xs[out->nxs - 1]) out->xs[out->nxs - 1] = (int16_t)b;
+            } else {
+                hr_push_x(out, (int16_t)a);
+                hr_push_x(out, (int16_t)b);
+            }
+        }
+    }
+    out->start[bottom - top] = out->nxs;
+    hr_trim(out);
 }
 
 void hr_from_mac(HRgn *r, uint32_t rgnh) {

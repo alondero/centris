@@ -1278,10 +1278,8 @@ static void pict_poly_act(DrawCtx *c, const Point *pts, int n, int kind, const P
                           const Pat *bkp, const Pat *fillp, int pw, int ph, int penmode) {
     if (n < 2) return;
     if (kind == 0) {
-        for (int i = 0; i < n; i++) {
-            const Point *a = &pts[i], *b = &pts[(i + 1) % n];
-            ctx_line(c, a->h, a->v, b->h, b->v, pw, ph, penp, penmode);
-        }
+        for (int i = 0; i + 1 < n; i++)
+            ctx_line(c, pts[i].h, pts[i].v, pts[i + 1].h, pts[i + 1].v, pw, ph, penp, penmode);
         return;
     }
     HRgn s;
@@ -3156,7 +3154,6 @@ void t_FramePoly(uint32_t op) {
         Pat pat = port_pen_pat(port);
         int mode = RD16(port + PORT_PNMODE);
         for (int i = 0; i + 1 < n; i++) ctx_line(&c, pts[i].h, pts[i].v, pts[i + 1].h, pts[i + 1].v, pw, ph, &pat, mode);
-        ctx_line(&c, pts[n - 1].h, pts[n - 1].v, pts[0].h, pts[0].v, pw, ph, &pat, mode);
         pat_free(&pat);
         ctx_free(&c);
     }
@@ -3765,7 +3762,8 @@ void t_QDError(uint32_t op) { (void)op; ret_w(0); }
 void t_SetStdCProcs(uint32_t op) {
     (void)op;
     uint32_t p = pop_l();
-    if (p) memset(mem + p, 0, 52);
+    /* CQDProcs: the 13 QDProcs fields plus opcodeProc and newProc1..newProc6 (20 pointers). */
+    if (p) memset(mem + p, 0, 80);
 }
 
 /* ---- offscreen GWorlds (QDExtensions) --------------------------------------------------- */
