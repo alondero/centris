@@ -101,7 +101,7 @@ void tm_prime(uint32_t task, int32_t count) {
     if (!e->extended) {
         e->due_us = now + delay;
     } else {
-        uint64_t base = !resume && RD32(task + TM_WAKEUP) ? e->wakeup_us : now;
+        uint64_t base = !resume && e->wakeup_us && RD32(task + TM_WAKEUP) ? e->wakeup_us : now;
         uint64_t intended = base + delay;
         e->wakeup_us = intended;
         tm_write_wakeup(task, intended);
@@ -250,19 +250,17 @@ static void vbl_dispatch_due(void) {
         if (!found) return;
 
         uint32_t tick = oldest + 1;
-        VblEntry *e = vbl_head;
-        while (e) {
-            VblEntry *next = e->next;
-            if ((int32_t)(tick - e->last_tick) > 0) {
-                uint32_t task = e->task;
-                uint32_t proc = vbl_advance_one_tick(e);
-                if (proc) {
-                    call_guest_task(proc, task, 0);
-                    /* The task stays in the queue only if its callback reloaded vblCount. */
-                    if (vbl_find(task) == e && !(int16_t)RD16(task + VBL_COUNT)) vbl_remove(task);
-                }
+        for (;;) {
+            VblEntry *e = vbl_head;
+            while (e && (int32_t)(tick - e->last_tick) <= 0) e = e->next;
+            if (!e) break;
+            uint32_t task = e->task;
+            uint32_t proc = vbl_advance_one_tick(e);
+            if (proc) {
+                call_guest_task(proc, task, 0);
+                /* The task stays in the queue only if its callback reloaded vblCount. */
+                if (vbl_find(task) == e && !(int16_t)RD16(task + VBL_COUNT)) vbl_remove(task);
             }
-            e = next;
         }
     }
 }

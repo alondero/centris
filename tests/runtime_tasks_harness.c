@@ -63,6 +63,12 @@ void rt_lag(const char *fmt, ...) { (void)fmt; }
 #define VBL_REPEAT2_TASK 0x200160u
 #define VBL_REPEAT2_PROC 0x421241u
 #define VBL_PHASE_TASK 0x200140u
+#define VBL_RM_A_TASK 0x200180u
+#define VBL_RM_A_PROC 0x421242u
+#define VBL_RM_B_TASK 0x2001A0u
+#define VBL_RM_B_PROC 0x421243u
+#define VBL_RM_C_TASK 0x2001C0u
+#define VBL_RM_C_PROC 0x421244u
 #define IO_PB 0x200200u
 #define IO_PROC 0x421236u
 #define EV_REC 0x200300u
@@ -116,6 +122,8 @@ uint32_t guest_call(uint32_t proc, char ret, const char *args, ...) {
         io_seen_result = D(0);
 #endif
     }
+    if (proc == VBL_RM_A_PROC)
+        vbl_remove(VBL_RM_B_TASK);
     if (proc == VBL_PROC || proc == VBL_REPEAT_PROC || proc == VBL_REPEAT2_PROC) {
 #if RT_CPU_PPC
         vbl_seen_task = ppc.r[3];
@@ -560,6 +568,67 @@ static int test_extended_time_manager_resume(void) {
     return failures;
 }
 
+static int test_extended_time_manager_prime_after_reinstall_waits(void) {
+    int base_callbacks = ncallbacks;
+    now_us = 18000000;
+    WR32(TM_X_TASK, 0);
+    WR16(TM_X_TASK + 4, 0);
+    WR32(TM_X_TASK + 6, TM_X_PROC);
+    WR32(TM_X_TASK + 10, 0);
+    WR32(TM_X_TASK + 14, 0);
+    WR32(TM_X_TASK + 18, 0);
+
+    tm_xinstall_binding(TM_X_TASK);
+    tm_prime_binding(TM_X_TASK, -1000);
+    tm_remove_binding(TM_X_TASK);
+    CHECK(RD32(TM_X_TASK + 14) != 0, "extended Time Manager test setup did not leave tmWakeUp set");
+
+    tm_xinstall_binding(TM_X_TASK);
+    tm_prime_binding(TM_X_TASK, -5000);
+    tasks_pump();
+    CHECK(ncallbacks == base_callbacks,
+          "reinstalled extended Time Manager task fired immediately instead of waiting for its delay");
+    advance_us(4999);
+    tasks_pump();
+    CHECK(ncallbacks == base_callbacks,
+          "reinstalled extended Time Manager task fired before its delay elapsed");
+    advance_us(1);
+    tasks_pump();
+    CHECK(ncallbacks == base_callbacks + 1,
+          "reinstalled extended Time Manager task did not fire at its deadline");
+    tm_remove_binding(TM_X_TASK);
+    return failures;
+}
+
+static int test_vbl_callback_removing_next_task_is_safe(void) {
+    int base_callbacks = ncallbacks;
+    now_us = 400000; /* tick 24 */
+    uint32_t tasks[] = {VBL_RM_A_TASK, VBL_RM_B_TASK, VBL_RM_C_TASK};
+    uint32_t procs[] = {VBL_RM_A_PROC, VBL_RM_B_PROC, VBL_RM_C_PROC};
+    for (int i = 0; i < 3; i++) {
+        WR32(tasks[i], 0);
+        WR16(tasks[i] + 4, 1);
+        WR32(tasks[i] + 6, procs[i]);
+        WR16(tasks[i] + 10, 1);
+        WR16(tasks[i] + 12, 0);
+        CHECK(vbl_install_binding(tasks[i]) == 0, "VInstall did not accept a removal-test task");
+    }
+
+    advance_tick();
+    tasks_pump();
+    CHECK(ncallbacks == base_callbacks + 2,
+          "VBL dispatch did not run exactly the surviving tasks");
+    CHECK(callback_log[base_callbacks] == VBL_RM_A_PROC,
+          "VBL dispatch did not fire the first task in queue order");
+    CHECK(callback_log[base_callbacks + 1] == VBL_RM_C_PROC,
+          "VBL dispatch fired a task its predecessor removed mid-callback");
+    CHECK(vbl_remove_binding(VBL_RM_B_TASK) == -1,
+          "task removed by the callback was still installed");
+    vbl_remove_binding(VBL_RM_A_TASK);
+    vbl_remove_binding(VBL_RM_C_TASK);
+    return failures;
+}
+
 static int test_time_manager_catch_up_is_chronological(void) {
     int base_callbacks = ncallbacks;
     now_us = 17000000;
@@ -601,6 +670,8 @@ int main(void) {
     test_extended_time_manager_resume();
     test_ticks_update_and_event_wait_pump_due_tasks();
     test_time_manager_catch_up_is_chronological();
+    test_extended_time_manager_prime_after_reinstall_waits();
+    test_vbl_callback_removing_next_task_is_safe();
     free(mem);
     if (!failures) printf("ok\n");
     return failures ? 1 : 0;
