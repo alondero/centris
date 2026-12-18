@@ -705,7 +705,11 @@ void draw_bits_from_surface(DrawCtx *dst, const Surface *src, Rect sr, Rect dr, 
     hr_free(&area);
 }
 
-void draw_mask_bits(DrawCtx *dst, const Surface *src, const Surface *mask, Rect sr, Rect mr, Rect dr, int mode) {
+void draw_mask_bits(DrawCtx *dst, const Surface *src, const Surface *mask, Rect sr, Rect mr, Rect dr) {
+    draw_mask_bits_mode(dst, src, mask, sr, mr, dr, 0);
+}
+
+void draw_mask_bits_mode(DrawCtx *dst, const Surface *src, const Surface *mask, Rect sr, Rect mr, Rect dr, int mode) {
     int sw = sr.right - sr.left, sh = sr.bottom - sr.top, dw = dr.right - dr.left, dh = dr.bottom - dr.top;
     int mw = mr.right - mr.left, mh = mr.bottom - mr.top;
     if (sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0 || mw <= 0 || mh <= 0) return;
@@ -887,7 +891,7 @@ void qd_plot_cicn(uint32_t h, Rect dst) {
     }
     DrawCtx c;
     ctx_from_port(&c, port);
-    draw_mask_bits(&c, &pix, mask.rowBytes ? &mask : NULL, pix.bounds, mask.rowBytes ? mask.bounds : pix.bounds, dst, 0);
+    draw_mask_bits(&c, &pix, mask.rowBytes ? &mask : NULL, pix.bounds, mask.rowBytes ? mask.bounds : pix.bounds, dst);
     ctx_free(&c);
 }
 
@@ -2761,7 +2765,7 @@ void t_CopyMask(uint32_t op) {
         hr_from_rect(&c.clip, dst.bounds);
         c.s = dst;
     }
-    draw_mask_bits(&c, &src, &mask, sr, mr, dr, 0);
+    draw_mask_bits(&c, &src, &mask, sr, mr, dr);
     ctx_free(&c);
 }
 
@@ -3375,7 +3379,7 @@ void t_CopyDeepMask(uint32_t op) {
         hr_op(&c.clip, &c.clip, &rm, HR_SECT);
         hr_free(&rm);
     }
-    draw_mask_bits(&c, &src, &mask, sr, mr, dr, mode);
+    draw_mask_bits_mode(&c, &src, &mask, sr, mr, dr, mode);
     ctx_free(&c);
 }
 

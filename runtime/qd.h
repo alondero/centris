@@ -142,7 +142,8 @@ uint32_t classic_color(int32_t c);
 /* drawing helpers used by Window/Menu/Dialog managers */
 void draw_bits_from_surface(DrawCtx *dst, const Surface *src, Rect srcR, Rect dstR, int mode,
                             const HRgn *mask);
-void draw_mask_bits(DrawCtx *dst, const Surface *src, const Surface *mask, Rect srcR, Rect maskR, Rect dstR, int mode);
+void draw_mask_bits(DrawCtx *dst, const Surface *src, const Surface *mask, Rect srcR, Rect maskR, Rect dstR);
+void draw_mask_bits_mode(DrawCtx *dst, const Surface *src, const Surface *mask, Rect srcR, Rect maskR, Rect dstR, int mode);
 int qd_pict_recording(void);
 void qd_pict_text(int h, int v, const uint8_t *s, int n);
 void qd_pict_text_word(int op, int value);
