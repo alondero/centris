@@ -60,7 +60,7 @@ def main(argv=None):
     b.add_argument("game", help="folder containing game.toml")
     b.add_argument("--clean", action="store_true", help="re-extract and rebuild everything")
     b.add_argument("--source", help="your copy of the original game (overrides [source] archive)")
-    b.add_argument("--backend", choices=("win32", "sdl2"), help="window backend (overrides [runtime] backend)")
+    b.add_argument("--backend", choices=("auto", "win32", "sdl2"), help="window backend (overrides [runtime] backend)")
     b.set_defaults(fn=cmd_build)
 
     c = sub.add_parser("check-runtime", help="compile the runtime without a game")

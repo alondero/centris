@@ -272,7 +272,11 @@ void t_SecondsToDate(uint32_t op) {
     (void)op;
     time_t t = (time_t)((int64_t)D(0) - 2082844800LL);
     struct tm tmv;
+#ifdef _WIN32
     gmtime_s(&tmv, &t);
+#else
+    gmtime_r(&t, &tmv);
+#endif
     uint32_t a = A(0);
     WR16(a, (uint16_t)(tmv.tm_year + 1900));
     WR16(a + 2, (uint16_t)(tmv.tm_mon + 1));

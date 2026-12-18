@@ -1,6 +1,10 @@
 /* Process startup, logging, trap routing and the pieces shared by both processors. */
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#else
+#include <time.h>
+#endif
 #include <stdio.h>
 #include "runtime.h"
 
@@ -15,6 +19,7 @@ static TrapFn tb_traps[1024];
 static TrapFn os_traps[256];
 
 static double monotonic_ms(void) {
+#ifdef _WIN32
     static LARGE_INTEGER freq, t0;
     LARGE_INTEGER t;
     if (!freq.QuadPart) {
@@ -23,6 +28,17 @@ static double monotonic_ms(void) {
     }
     QueryPerformanceCounter(&t);
     return (double)(t.QuadPart - t0.QuadPart) * 1000.0 / (double)freq.QuadPart;
+#else
+    static struct timespec t0;
+    static int init;
+    struct timespec t;
+    if (!init) {
+        clock_gettime(CLOCK_MONOTONIC, &t0);
+        init = 1;
+    }
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (double)(t.tv_sec - t0.tv_sec) * 1000.0 + (double)(t.tv_nsec - t0.tv_nsec) / 1e6;
+#endif
 }
 
 /* Mac Roman text reaches the log from window titles and file names: keep the log ASCII. */

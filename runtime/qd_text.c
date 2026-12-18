@@ -1,7 +1,13 @@
 /* Font Manager and QuickDraw text: NFNT bitmap fonts from the application's
- * resources, Windows fonts rasterised (without antialiasing) for system faces. */
+ * resources, system fonts rasterised (without antialiasing) for system faces. */
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#else
+#include <unistd.h>
+#include <ft2build.h>
+#include FT_FREETYPE_H
+#endif
 #include "qd.h"
 
 static const uint16_t mac_roman_hi[128] = {
@@ -13,6 +19,18 @@ static const uint16_t mac_roman_hi[128] = {
     0x2013, 0x2014, 0x201C, 0x201D, 0x2018, 0x2019, 0x00F7, 0x25CA, 0x00FF, 0x0178, 0x2044, 0x20AC, 0x2039, 0x203A, 0xFB01, 0xFB02,
     0x2021, 0x00B7, 0x201A, 0x201E, 0x2030, 0x00C2, 0x00CA, 0x00C1, 0x00CB, 0x00C8, 0x00CD, 0x00CE, 0x00CF, 0x00CC, 0x00D3, 0x00D4,
     0xF8FF, 0x00D2, 0x00DA, 0x00DB, 0x00D9, 0x0131, 0x02C6, 0x02DC, 0x00AF, 0x02D8, 0x02D9, 0x02DA, 0x00B8, 0x02DD, 0x02DB, 0x02C7};
+
+uint32_t mac_roman_unicode(int byte) {
+    byte &= 0xFF;
+    return byte < 0x80 ? (uint32_t)byte : (uint32_t)mac_roman_hi[byte - 128];
+}
+
+int mac_roman_from_unicode(uint32_t cp) {
+    if (cp < 0x80) return (int)cp;
+    for (int i = 0; i < 128; i++)
+        if (mac_roman_hi[i] == cp) return 128 + i;
+    return '?';
+}
 
 typedef struct { int family, size, face; Strike *s; } StrikeCache;
 static StrikeCache cache[64];
@@ -89,8 +107,9 @@ static const uint8_t *app_font(int family, int size, int *out_size) {
     return NULL;
 }
 
+#ifdef _WIN32
 /* ---- Windows-rasterised fonts ------------------------------------------------------------ */
-static Strike *strike_from_gdi(int family, int size, int face) {
+static Strike *strike_from_system(int family, int size, int face) {
     const char *name = "Tahoma";
     int weight = FW_NORMAL;
     switch (family) {
@@ -158,6 +177,137 @@ static Strike *strike_from_gdi(int family, int size, int face) {
     return s;
 }
 
+#else
+/* ---- FreeType-rasterised fonts ----------------------------------------------------------- */
+#define FT_FONT_SLOTS 12
+static char ft_font_file[FT_FONT_SLOTS][RT_PATH_MAX];
+static int ft_font_state[FT_FONT_SLOTS];
+static FT_Library ft_lib;
+static int ft_lib_state;
+
+static int ft_style_slot(int family, int face) {
+    int cls = (family == 2 || family == 20) ? 1 : (family == 4 || family == 22) ? 2 : 0;
+    int style = ((face & 1) ? 1 : 0) | ((face & 2) ? 2 : 0);
+    return cls * 4 + style;
+}
+
+/* Let fontconfig resolve the generic family and style; fall back to common font paths. */
+static int ft_locate_font(int slot) {
+    static const char *const generic[3] = {"sans-serif", "serif", "monospace"};
+    static const char *const fallback[3][3] = {
+        {"/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+         "/usr/share/fonts/TTF/DejaVuSans.ttf",
+         "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"},
+        {"/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
+         "/usr/share/fonts/TTF/DejaVuSerif.ttf",
+         "/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf"},
+        {"/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+         "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
+         "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf"},
+    };
+    int cls = slot / 4, style = slot % 4;
+    const char *attrs = style == 0 ? "" : style == 1 ? ":weight=bold" : style == 2 ? ":slant=italic" : ":weight=bold:slant=italic";
+    char cmd[256];
+    snprintf(cmd, sizeof cmd, "fc-match -f '%%{file}\\n' '%s%s' 2>/dev/null", generic[cls], attrs);
+    FILE *p = popen(cmd, "r");
+    if (p) {
+        if (fgets(ft_font_file[slot], sizeof ft_font_file[slot], p)) {
+            size_t n = strcspn(ft_font_file[slot], "\r\n");
+            ft_font_file[slot][n] = 0;
+        } else {
+            ft_font_file[slot][0] = 0;
+        }
+        pclose(p);
+        if (ft_font_file[slot][0] && access(ft_font_file[slot], R_OK) == 0) return 1;
+    }
+    ft_font_file[slot][0] = 0;
+    for (int i = 0; i < 3; i++)
+        if (access(fallback[cls][i], R_OK) == 0) {
+            snprintf(ft_font_file[slot], sizeof ft_font_file[slot], "%s", fallback[cls][i]);
+            return 1;
+        }
+    return 0;
+}
+
+static Strike *strike_empty(int size) {
+    Strike *s = (Strike *)calloc(1, sizeof *s);
+    if (size < 1) size = 12;
+    s->ascent = size * 3 / 4;
+    if (s->ascent < 1) s->ascent = 1;
+    s->descent = size - s->ascent;
+    if (s->descent < 0) s->descent = 0;
+    s->height = s->ascent + s->descent;
+    int adv = size / 2 > 0 ? size / 2 : 1;
+    for (int c = 32; c < 256; c++) s->width[c] = (int16_t)adv;
+    s->widMax = (int16_t)adv;
+    return s;
+}
+
+static Strike *strike_from_system(int family, int size, int face) {
+    int slot = ft_style_slot(family, face);
+    if (ft_font_state[slot] == 0) ft_font_state[slot] = ft_locate_font(slot) ? 1 : -1;
+    if (ft_font_state[slot] < 0) return strike_empty(size);
+    if (!ft_lib_state) ft_lib_state = FT_Init_FreeType(&ft_lib) == 0 ? 1 : -1;
+    if (ft_lib_state < 0) return strike_empty(size);
+    FT_Face ft;
+    if (FT_New_Face(ft_lib, ft_font_file[slot], 0, &ft) != 0) return strike_empty(size);
+    if (FT_Set_Pixel_Sizes(ft, 0, (FT_UInt)(size > 0 ? size : 12)) != 0) {
+        FT_Done_Face(ft);
+        return strike_empty(size);
+    }
+    int asc = (int)((ft->size->metrics.ascender + 63) >> 6);
+    int desc = (int)((-ft->size->metrics.descender + 63) >> 6);
+    if (asc < 1) asc = size * 3 / 4;
+    if (asc < 1) asc = 1;
+    if (desc < 0) desc = 0;
+    Strike *s = (Strike *)calloc(1, sizeof *s);
+    s->ascent = asc;
+    s->descent = desc;
+    s->height = asc + desc > 0 ? asc + desc : 1;
+    s->leading = 0;
+    int widmax = 0;
+    for (int c = 32; c < 256; c++) {
+        if (c == 127) continue;
+        FT_UInt gi = FT_Get_Char_Index(ft, mac_roman_unicode(c));
+        if (!gi) {
+            s->width[c] = (int16_t)(size / 2 + 1);
+            continue;
+        }
+        if (FT_Load_Glyph(ft, gi, FT_LOAD_DEFAULT | FT_LOAD_TARGET_MONO) != 0) continue;
+        int adv = (int)((ft->glyph->metrics.horiAdvance + 32) >> 6);
+        if (adv < 0) adv = 0;
+        s->width[c] = (int16_t)adv;
+        if (adv > widmax) widmax = adv;
+        if (ft->glyph->format != FT_GLYPH_FORMAT_BITMAP &&
+            FT_Render_Glyph(ft->glyph, FT_RENDER_MODE_MONO) != 0)
+            continue;
+        FT_Bitmap *bm = &ft->glyph->bitmap;
+        int gw = (int)bm->width, gh = (int)bm->rows;
+        s->xoff[c] = (int16_t)ft->glyph->bitmap_left;
+        s->gw[c] = (int16_t)gw;
+        if (gw <= 0 || gh <= 0) continue;
+        s->bits[c] = (uint8_t *)calloc((size_t)gw * (size_t)s->height, 1);
+        if (!s->bits[c]) continue;
+        int oy = s->ascent - ft->glyph->bitmap_top;
+        for (int y = 0; y < gh; y++) {
+            int dy = oy + y;
+            if (dy < 0 || dy >= s->height) continue;
+            for (int x = 0; x < gw; x++) {
+                int on = 0;
+                if (bm->pixel_mode == FT_PIXEL_MODE_MONO)
+                    on = (bm->buffer[y * bm->pitch + (x >> 3)] >> (7 - (x & 7))) & 1;
+                else if (bm->pixel_mode == FT_PIXEL_MODE_GRAY)
+                    on = bm->buffer[y * bm->pitch + x] >= 128;
+                if (on) s->bits[c][dy * gw + x] = 1;
+            }
+        }
+    }
+    s->widMax = (int16_t)widmax;
+    FT_Done_Face(ft);
+    return s;
+}
+#endif
+
 const Strike *font_strike(int family, int size, int face) {
     if (family == 1) family = 3;
     if (size <= 0) size = 12;
@@ -169,7 +319,7 @@ const Strike *font_strike(int family, int size, int face) {
     int fsize;
     const uint8_t *f = app_font(family, size, &fsize);
     if (f) s = strike_from_nfnt(f);
-    else s = strike_from_gdi(family, size, face);
+    else s = strike_from_system(family, size, face);
     if (ncache < 64) {
         cache[ncache].family = family;
         cache[ncache].size = size;
@@ -248,7 +398,7 @@ int font_family_from_name(const char *name) {
         {"Athens", 7}, {"San Francisco", 8}, {"Toronto", 9}, {"Cairo", 11}, {"Los Angeles", 12},
         {"Times", 20}, {"Helvetica", 21}, {"Courier", 22}, {"Symbol", 23}};
     for (size_t i = 0; i < sizeof fams / sizeof fams[0]; i++)
-        if (!_stricmp(fams[i].n, name)) return fams[i].id;
+        if (!rt_stricmp(fams[i].n, name)) return fams[i].id;
     return -1;
 }
 

@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "os_compat.h"
 #include "cpu.h"
 #if RT_CPU_PPC
 #include "ppc.h"
@@ -37,7 +38,7 @@ typedef struct RtGame {
     const char *data_dir;      /* folder next to the executable for saves and preferences */
     const char *default_save;  /* file name offered when the game suggests none */
     int default_scale;         /* screen pixels per Mac pixel; 0 picks one that fits the desktop */
-    int modern_controls;       /* 1: Windows-style buttons and fields, 0: classic Mac look */
+    int modern_controls;       /* 1: flat desktop-style buttons and fields, 0: classic Mac look */
     int enhancements_menu;     /* 1: add the runtime's own Enhancements menu (UI scale) */
     int screen_depth;          /* depth of the screen the game is told about: 8 (indexed) or 32 */
     void (*init)(void);        /* optional hook, run after the library registered its traps */
@@ -252,7 +253,7 @@ void rsrc_add_system(uint32_t type, int16_t id, const uint8_t *data, uint32_t le
 #define FOURCC(a, b, c, d) (((uint32_t)(a) << 24) | ((uint32_t)(b) << 16) | ((uint32_t)(c) << 8) | (uint32_t)(d))
 
 /* ---- platform ------------------------------------------------------------------- */
-/* The Mac screen covers the Windows desktop's work area (640x480 headless, or --screen WxH). */
+/* The Mac screen covers the host desktop's work area (640x480 headless, or --screen WxH). */
 extern int screen_w, screen_h;
 extern bool screen_fixed;
 #define SCREEN_W screen_w
@@ -289,6 +290,8 @@ void plat_present(void);
 void plat_maybe_present(void);
 void plat_pump(int wait_ms);
 uint32_t plat_ticks(void);
+/* Monotonic milliseconds since boot, independent of the game's simulated tick count. */
+uint32_t plat_uptime_ms(void);
 int plat_next_event(HostEvent *ev, int remove);
 int plat_auto_key(HostEvent *ev, int remove);
 void plat_post_mouse_down(Point where, uint32_t win, int part, uint32_t result);

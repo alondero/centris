@@ -1,0 +1,1871 @@
+/* POSIX SDL2 host platform: SDL windows and rendering, in-window menu bar, input,
+ * file dialogs, timing and the shared headless script driver.
+ *
+ * Every Mac window is an SDL window showing that window's own pixels, scaled. The main window
+ * reserves MBAR_H Mac pixels at the top for the game's menu bar; drop-down and pop-up menus
+ * are drawn over the owning window so they work on X11 and Wayland alike. Mac global mouse
+ * coordinates map onto each window's content directly, so native window placement is only
+ * cosmetic. Headless runs use virtual time and match the Windows host's script behaviour. */
+#define SDL_MAIN_HANDLED 1
+#include <SDL.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <signal.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+#include "wm.h"
+
+bool plat_headless;
+static int scale = 2;
+static int desk_x, desk_y, desk_w, desk_h;
+static double virtual_ms, boot_ms;
+static double host_t0_ms;
+static uint32_t last_present_ms;
+static Point mouse;
+static int button;
+static uint8_t keymap[16];
+static char data_dir[RT_PATH_MAX];
+
+#define QSIZE 256
+static HostEvent queue[QSIZE];
+static int qhead, qtail;
+static HostEvent pending_autokey;
+static int autokey_pending;
+
+static int floor_div(int a, int b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
+
+/* ---- time ---------------------------------------------------------------------------------- */
+static double host_uptime_ms(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (double)t.tv_sec * 1000.0 + (double)t.tv_nsec / 1e6;
+}
+
+/* Headless runs use virtual time only: it advances when the game waits or polls, never with the
+ * wall clock, so scripted runs behave the same on a fast and a slow machine. */
+static double now_ms(void) {
+    if (plat_headless) return virtual_ms;
+    return boot_ms + (host_uptime_ms() - host_t0_ms) + virtual_ms;
+}
+
+uint32_t plat_ticks(void) { return (uint32_t)(uint64_t)(now_ms() * 60.0 / 1000.0); }
+
+uint32_t plat_uptime_ms(void) {
+    return plat_headless ? (uint32_t)(uint64_t)virtual_ms : (uint32_t)(uint64_t)host_uptime_ms();
+}
+
+void plat_sleep_ms(int ms) {
+    if (ms <= 0) return;
+    if (plat_headless) virtual_ms += ms;
+    else SDL_Delay((Uint32)ms);
+}
+
+/* ---- input queue --------------------------------------------------------------------------- */
+static void push_full(int what, uint32_t msg, uint16_t mods, Point where, uint32_t win, int part, uint32_t result) {
+    if (what == evKeyDown) rt_lag("host-key msg=%08X", msg);
+    int n = (qtail + 1) % QSIZE;
+    if (n == qhead) return;
+    HostEvent *e = &queue[qtail];
+    memset(e, 0, sizeof *e);
+    e->what = what;
+    e->message = msg;
+    e->where = where;
+    e->modifiers = mods;
+    e->win = win;
+    e->part = part;
+    e->result = result;
+    qtail = n;
+}
+
+static void push_event(int what, uint32_t msg, uint16_t mods) { push_full(what, msg, mods, mouse, 0, 0, 0); }
+
+static void post_key(int repeat, uint32_t msg, uint16_t mods) {
+    if (!repeat) {
+        autokey_pending = 0;
+        push_event(evKeyDown, msg, mods);
+        return;
+    }
+    memset(&pending_autokey, 0, sizeof pending_autokey);
+    pending_autokey.what = evAutoKey;
+    pending_autokey.message = msg;
+    pending_autokey.where = mouse;
+    pending_autokey.modifiers = mods;
+    autokey_pending = 1;
+}
+
+static void post_key_up(uint32_t msg, uint16_t mods) {
+    if (autokey_pending && ((pending_autokey.message ^ msg) & 0xFF00) == 0) autokey_pending = 0;
+    push_event(evKeyUp, msg, mods);
+}
+
+void plat_post_mouse_down(Point where, uint32_t win, int part, uint32_t result) {
+    push_full(evMouseDown, 0, plat_modifiers() & ~modBtnState, where, win, part, result);
+}
+
+int plat_next_event(HostEvent *ev, int remove) {
+    if (qhead == qtail) return 0;
+    *ev = queue[qhead];
+    if (remove) qhead = (qhead + 1) % QSIZE;
+    return 1;
+}
+
+int plat_auto_key(HostEvent *ev, int remove) {
+    if (!autokey_pending) return 0;
+    *ev = pending_autokey;
+    if (remove) autokey_pending = 0;
+    return 1;
+}
+
+void plat_flush_events(void) {
+    qhead = qtail;
+    autokey_pending = 0;
+}
+Point plat_mouse(void) { return mouse; }
+int plat_button(void) { return button; }
+void plat_keymap(uint8_t out[16]) { memcpy(out, keymap, 16); }
+const char *plat_data_dir(void) { return data_dir; }
+
+void plat_set_data_dir(const char *dir) {
+    char tmp[RT_PATH_MAX];
+    if (dir[0] == '/') {
+        snprintf(tmp, sizeof tmp, "%s", dir);
+    } else {
+        char cwd[RT_PATH_MAX];
+        if (!getcwd(cwd, sizeof cwd)) snprintf(cwd, sizeof cwd, ".");
+        snprintf(tmp, sizeof tmp, "%s/%s", cwd, dir);
+    }
+    size_t n = strlen(tmp);
+    while (n > 1 && tmp[n - 1] == '/') tmp[--n] = 0;
+    snprintf(data_dir, sizeof data_dir, "%s", tmp);
+}
+
+/* ---- text and UTF-8 helpers ---------------------------------------------------------------- */
+static int utf8_put(char *out, int cap, int o, uint32_t cp) {
+    if (cp < 0x80) {
+        if (o + 1 >= cap) return o;
+        out[o++] = (char)cp;
+    } else if (cp < 0x800) {
+        if (o + 2 >= cap) return o;
+        out[o++] = (char)(0xC0 | (cp >> 6));
+        out[o++] = (char)(0x80 | (cp & 0x3F));
+    } else {
+        if (o + 3 >= cap) return o;
+        out[o++] = (char)(0xE0 | (cp >> 12));
+        out[o++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        out[o++] = (char)(0x80 | (cp & 0x3F));
+    }
+    out[o] = 0;
+    return o;
+}
+
+static uint32_t utf8_next(const char **pp) {
+    const unsigned char *p = (const unsigned char *)*pp;
+    uint32_t cp = *p++;
+    if (cp < 0x80) {
+        /* one byte */
+    } else if ((cp & 0xE0) == 0xC0 && (p[0] & 0xC0) == 0x80) {
+        cp = ((cp & 0x1F) << 6) | (p[0] & 0x3F);
+        p++;
+    } else if ((cp & 0xF0) == 0xE0 && p[0] && (p[0] & 0xC0) == 0x80 && p[1] && (p[1] & 0xC0) == 0x80) {
+        cp = ((cp & 0x0F) << 12) | ((uint32_t)(p[0] & 0x3F) << 6) | (p[1] & 0x3F);
+        p += 2;
+    } else if ((cp & 0xF8) == 0xF0 && p[0] && (p[0] & 0xC0) == 0x80 && p[1] && (p[1] & 0xC0) == 0x80 &&
+               p[2] && (p[2] & 0xC0) == 0x80) {
+        cp = ((cp & 0x07) << 18) | ((uint32_t)(p[0] & 0x3F) << 12) | ((uint32_t)(p[1] & 0x3F) << 6) | (p[2] & 0x3F);
+        p += 3;
+    } else {
+        cp = '?';
+    }
+    *pp = (const char *)p;
+    return cp;
+}
+
+static void mac_to_utf8(const char *s, char *out, int cap) {
+    if (cap <= 0) return;
+    int o = 0;
+    out[0] = 0;
+    for (const unsigned char *p = (const unsigned char *)s; *p && o < cap - 1; p++)
+        o = utf8_put(out, cap, o, mac_roman_unicode(*p));
+}
+
+/* ---- keyboard maps ------------------------------------------------------------------------- */
+static int mac_keycode_sc(SDL_Scancode sc) {
+    static const struct { SDL_Scancode sc; int mac; } map[] = {
+        {SDL_SCANCODE_A, 0x00}, {SDL_SCANCODE_S, 0x01}, {SDL_SCANCODE_D, 0x02}, {SDL_SCANCODE_F, 0x03},
+        {SDL_SCANCODE_H, 0x04}, {SDL_SCANCODE_G, 0x05}, {SDL_SCANCODE_Z, 0x06}, {SDL_SCANCODE_X, 0x07},
+        {SDL_SCANCODE_C, 0x08}, {SDL_SCANCODE_V, 0x09}, {SDL_SCANCODE_B, 0x0B}, {SDL_SCANCODE_Q, 0x0C},
+        {SDL_SCANCODE_W, 0x0D}, {SDL_SCANCODE_E, 0x0E}, {SDL_SCANCODE_R, 0x0F}, {SDL_SCANCODE_Y, 0x10},
+        {SDL_SCANCODE_T, 0x11}, {SDL_SCANCODE_1, 0x12}, {SDL_SCANCODE_2, 0x13}, {SDL_SCANCODE_3, 0x14},
+        {SDL_SCANCODE_4, 0x15}, {SDL_SCANCODE_6, 0x16}, {SDL_SCANCODE_5, 0x17}, {SDL_SCANCODE_EQUALS, 0x18},
+        {SDL_SCANCODE_9, 0x19}, {SDL_SCANCODE_7, 0x1A}, {SDL_SCANCODE_MINUS, 0x1B}, {SDL_SCANCODE_8, 0x1C},
+        {SDL_SCANCODE_0, 0x1D}, {SDL_SCANCODE_RIGHTBRACKET, 0x1E}, {SDL_SCANCODE_O, 0x1F}, {SDL_SCANCODE_U, 0x20},
+        {SDL_SCANCODE_LEFTBRACKET, 0x21}, {SDL_SCANCODE_I, 0x22}, {SDL_SCANCODE_P, 0x23}, {SDL_SCANCODE_RETURN, 0x24},
+        {SDL_SCANCODE_L, 0x25}, {SDL_SCANCODE_J, 0x26}, {SDL_SCANCODE_APOSTROPHE, 0x27}, {SDL_SCANCODE_K, 0x28},
+        {SDL_SCANCODE_SEMICOLON, 0x29}, {SDL_SCANCODE_BACKSLASH, 0x2A}, {SDL_SCANCODE_COMMA, 0x2B},
+        {SDL_SCANCODE_SLASH, 0x2C}, {SDL_SCANCODE_N, 0x2D}, {SDL_SCANCODE_M, 0x2E}, {SDL_SCANCODE_PERIOD, 0x2F},
+        {SDL_SCANCODE_TAB, 0x30}, {SDL_SCANCODE_SPACE, 0x31}, {SDL_SCANCODE_GRAVE, 0x32},
+        {SDL_SCANCODE_BACKSPACE, 0x33}, {SDL_SCANCODE_ESCAPE, 0x35}, {SDL_SCANCODE_LCTRL, 0x37},
+        {SDL_SCANCODE_RCTRL, 0x37}, {SDL_SCANCODE_LSHIFT, 0x38}, {SDL_SCANCODE_RSHIFT, 0x38},
+        {SDL_SCANCODE_CAPSLOCK, 0x39}, {SDL_SCANCODE_LALT, 0x3A}, {SDL_SCANCODE_RALT, 0x3A},
+        {SDL_SCANCODE_LGUI, 0x37}, {SDL_SCANCODE_RGUI, 0x37},
+        {SDL_SCANCODE_KP_DECIMAL, 0x41}, {SDL_SCANCODE_KP_MULTIPLY, 0x43}, {SDL_SCANCODE_KP_PLUS, 0x45},
+        {SDL_SCANCODE_KP_CLEAR, 0x47}, {SDL_SCANCODE_KP_DIVIDE, 0x4B}, {SDL_SCANCODE_KP_ENTER, 0x4C},
+        {SDL_SCANCODE_KP_MINUS, 0x4E}, {SDL_SCANCODE_KP_0, 0x52}, {SDL_SCANCODE_KP_1, 0x53},
+        {SDL_SCANCODE_KP_2, 0x54}, {SDL_SCANCODE_KP_3, 0x55}, {SDL_SCANCODE_KP_4, 0x56},
+        {SDL_SCANCODE_KP_5, 0x57}, {SDL_SCANCODE_KP_6, 0x58}, {SDL_SCANCODE_KP_7, 0x59},
+        {SDL_SCANCODE_KP_8, 0x5B}, {SDL_SCANCODE_KP_9, 0x5C},
+        {SDL_SCANCODE_F1, 0x7A}, {SDL_SCANCODE_F2, 0x78}, {SDL_SCANCODE_F3, 0x63}, {SDL_SCANCODE_F4, 0x76},
+        {SDL_SCANCODE_F5, 0x60}, {SDL_SCANCODE_F6, 0x61}, {SDL_SCANCODE_F7, 0x62}, {SDL_SCANCODE_F8, 0x64},
+        {SDL_SCANCODE_F9, 0x65}, {SDL_SCANCODE_F10, 0x6D}, {SDL_SCANCODE_F11, 0x67}, {SDL_SCANCODE_F12, 0x6F},
+        {SDL_SCANCODE_HOME, 0x73}, {SDL_SCANCODE_PAGEUP, 0x74}, {SDL_SCANCODE_DELETE, 0x75},
+        {SDL_SCANCODE_END, 0x77}, {SDL_SCANCODE_PAGEDOWN, 0x79}, {SDL_SCANCODE_LEFT, 0x7B},
+        {SDL_SCANCODE_RIGHT, 0x7C}, {SDL_SCANCODE_DOWN, 0x7D}, {SDL_SCANCODE_UP, 0x7E},
+    };
+    for (size_t i = 0; i < sizeof map / sizeof map[0]; i++)
+        if (map[i].sc == sc) return map[i].mac;
+    return -1;
+}
+
+static int special_char_sc(SDL_Scancode sc) {
+    switch (sc) {
+    case SDL_SCANCODE_LEFT: return 0x1C;
+    case SDL_SCANCODE_RIGHT: return 0x1D;
+    case SDL_SCANCODE_UP: return 0x1E;
+    case SDL_SCANCODE_DOWN: return 0x1F;
+    case SDL_SCANCODE_HOME: return 0x01;
+    case SDL_SCANCODE_END: return 0x04;
+    case SDL_SCANCODE_PAGEUP: return 0x0B;
+    case SDL_SCANCODE_PAGEDOWN: return 0x0C;
+    case SDL_SCANCODE_DELETE: return 0x7F;
+    case SDL_SCANCODE_ESCAPE: return 0x1B;
+    case SDL_SCANCODE_KP_CLEAR: return 0x1B;
+    default: return -1;
+    }
+}
+
+/* Character produced by a key with no Command modifier, as used for Command key equivalents. */
+static int command_char_sc(SDL_Scancode sc) {
+    if (sc >= SDL_SCANCODE_A && sc <= SDL_SCANCODE_Z) return 'a' + (sc - SDL_SCANCODE_A);
+    if (sc >= SDL_SCANCODE_1 && sc <= SDL_SCANCODE_9) return '1' + (sc - SDL_SCANCODE_1);
+    if (sc == SDL_SCANCODE_0) return '0';
+    if (sc == SDL_SCANCODE_PERIOD) return '.';
+    return 0;
+}
+
+/* Control characters delivered as text on the Mac but not through SDL_TEXTINPUT. */
+static int control_char_sc(SDL_Scancode sc) {
+    switch (sc) {
+    case SDL_SCANCODE_RETURN: return 0x0D;
+    case SDL_SCANCODE_KP_ENTER: return 0x03;
+    case SDL_SCANCODE_TAB: return 0x09;
+    case SDL_SCANCODE_BACKSPACE: return 0x08;
+    case SDL_SCANCODE_ESCAPE: return 0x1B;
+    case SDL_SCANCODE_DELETE: return 0x7F;
+    default: return -1;
+    }
+}
+
+uint16_t plat_modifiers(void) {
+    uint16_t m = 0;
+    if (!button) m |= modBtnState;
+    if (!plat_headless) {
+        SDL_Keymod km = SDL_GetModState();
+        if (km & (KMOD_CTRL | KMOD_GUI)) m |= modCmdKey;
+        if (km & KMOD_SHIFT) m |= modShiftKey;
+        if (km & KMOD_ALT) m |= modOptionKey;
+        if (km & KMOD_CAPS) m |= modAlphaLock;
+    }
+    return m;
+}
+
+static void set_key(int mac, int down) {
+    if (mac < 0 || mac > 127) return;
+    if (down) keymap[mac >> 3] |= (uint8_t)(1 << (mac & 7));
+    else keymap[mac >> 3] &= (uint8_t)~(1 << (mac & 7));
+}
+
+/* ---- windows and menu geometry ------------------------------------------------------------- */
+#define MAXHOST 64
+typedef struct {
+    SDL_Window *window;
+    SDL_Renderer *renderer;
+    SDL_Texture *texture;
+    uint32_t macw;
+    int proc, go_away, grow;
+    char title[256];
+    Rect content;      /* Mac global coordinates */
+    uint32_t pixels;   /* Mac address of pw x ph 32-bit pixels */
+    int pw, ph;
+    int texw, texh;
+    uint32_t *conv;
+    int conv_cap;
+    int dirty;
+    int enabled, visible;
+    int pending_grow, pending_grow_w, pending_grow_h;
+    Uint32 pending_grow_ms;
+} HostWin;
+
+static HostWin hosts[MAXHOST];   /* id = index + 1 */
+static int main_id;
+static int active_id;
+static int syncing;
+
+static HostWin *host(int id) { return id > 0 && id <= MAXHOST && hosts[id - 1].window ? &hosts[id - 1] : NULL; }
+static int host_id(const HostWin *hw) { return (int)(hw - hosts) + 1; }
+static int main_bar(const HostWin *hw) { return host_id(hw) == main_id ? MBAR_H : 0; }
+
+static HostWin *host_by_window(SDL_Window *w) {
+    for (int i = 0; i < MAXHOST; i++)
+        if (hosts[i].window == w) return &hosts[i];
+    return NULL;
+}
+
+static HostWin *host_by_id(Uint32 wid) {
+    return host_by_window(SDL_GetWindowFromID(wid));
+}
+
+/* ---- menu data and drawing ----------------------------------------------------------------- */
+#define LIST_MAX 64
+typedef struct {
+    int n;
+    char text[LIST_MAX][256];
+    int enabled[LIST_MAX], separator[LIST_MAX], checked[LIST_MAX], key[LIST_MAX];
+} MenuList;
+
+#define BAR_MAX 24
+typedef struct {
+    uint32_t mac;
+    int special;       /* runtime-owned Enhancements menu */
+    int apple;
+    int enabled;
+    char label[256];
+    int len;
+    int x, w;
+} BarEntry;
+
+static BarEntry bar_entries[BAR_MAX];
+static int nbar_entries;
+static int menu_dirty = 1;
+
+void plat_menu_changed(void) { menu_dirty = 1; }
+
+static void build_menu_list(uint32_t m, int enhancements, int cur, MenuList *out) {
+    memset(out, 0, sizeof *out);
+    if (enhancements) {
+        out->n = 2;
+        snprintf(out->text[0], sizeof out->text[0], "2x");
+        snprintf(out->text[1], sizeof out->text[1], "3x");
+        out->enabled[0] = out->enabled[1] = 1;
+        out->checked[0] = scale == 2;
+        out->checked[1] = scale == 3;
+        return;
+    }
+    int n = menu_count_items(m);
+    if (n > LIST_MAX) n = LIST_MAX;
+    for (int i = 1; i <= n; i++) {
+        MenuItemState st;
+        menu_item_state(m, i, &st);
+        menu_item_text(m, i, out->text[i - 1], sizeof out->text[i - 1]);
+        out->enabled[i - 1] = st.enabled && !st.separator;
+        out->separator[i - 1] = st.separator;
+        out->checked[i - 1] = st.checked || (cur > 0 && i == cur);
+        out->key[i - 1] = st.key;
+    }
+    out->n = n;
+}
+
+static int menu_list_width(const MenuList *ml) {
+    int w = 60;
+    for (int i = 0; i < ml->n; i++) {
+        if (ml->separator[i]) continue;
+        int len = (int)strlen(ml->text[i]);
+        int tw = text_width(0, 12, 0, (const uint8_t *)ml->text[i], len) + 18 + 10;
+        if (ml->key[i] >= 32) tw += 20;
+        if (tw > w) w = tw;
+    }
+    return w;
+}
+
+static void rebuild_menubar(void) {
+    menu_dirty = 0;
+    nbar_entries = 0;
+    int n = menu_bar_count();
+    for (int pass = 0; pass < 2; pass++) {
+        if (pass == 1 && rt_game.enhancements_menu && nbar_entries < BAR_MAX) {
+            BarEntry *e = &bar_entries[nbar_entries++];
+            memset(e, 0, sizeof *e);
+            e->special = 1;
+            snprintf(e->label, sizeof e->label, "Enhancements");
+            e->len = (int)strlen(e->label);
+            e->enabled = 1;
+        }
+        for (int i = 0; i < n && nbar_entries < BAR_MAX; i++) {
+            uint32_t m = menu_bar_get(i);
+            char t[256];
+            menu_get_title(m, t, sizeof t);
+            int apple = t[0] == 0x14;
+            if (apple != pass) continue;
+            if (!apple && !t[0] && menu_count_items(m) == 0) continue;
+            BarEntry *e = &bar_entries[nbar_entries++];
+            memset(e, 0, sizeof *e);
+            e->mac = m;
+            e->apple = apple;
+            if (apple) {
+                snprintf(e->label, sizeof e->label, "Help");
+            } else {
+                snprintf(e->label, sizeof e->label, "%s", t);
+            }
+            e->len = (int)strlen(e->label);
+            MenuItemState st;
+            menu_item_state(m, 0, &st);
+            e->enabled = st.enabled;
+        }
+    }
+    int x = 8;
+    for (int i = 0; i < nbar_entries; i++) {
+        BarEntry *e = &bar_entries[i];
+        e->w = text_width(0, 12, 0, (const uint8_t *)e->label, e->len) + 16;
+        e->x = x;
+        x += e->w;
+    }
+}
+
+static uint32_t game_menu_choice(const char *item);
+
+static int menu_bar_entry_at_x(int mx) {
+    for (int i = 0; i < nbar_entries; i++)
+        if (mx >= bar_entries[i].x && mx < bar_entries[i].x + bar_entries[i].w) return i;
+    return -1;
+}
+
+static void buf_fill(uint32_t *buf, int w, int h, int x0, int y0, int x1, int y1, uint32_t argb) {
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > w) x1 = w;
+    if (y1 > h) y1 = h;
+    for (int y = y0; y < y1; y++)
+        for (int x = x0; x < x1; x++) buf[y * w + x] = argb;
+}
+
+static void buf_draw_text(uint32_t *buf, int w, int h, int x, int baseline, const uint8_t *s, int n,
+                          int family, int size, int face, uint32_t argb) {
+    const Strike *st = font_strike(family, size, face);
+    if (!st) return;
+    int cx = x;
+    for (int i = 0; i < n; i++) {
+        int ch = s[i];
+        const uint8_t *bits = st->bits[ch];
+        int gw = st->gw[ch], adv = st->width[ch];
+        if (bits && gw > 0) {
+            int top = baseline - st->ascent;
+            for (int y = 0; y < st->height; y++) {
+                int dy = top + y;
+                if (dy < 0 || dy >= h) continue;
+                for (int xx = 0; xx < gw; xx++) {
+                    if (!bits[y * gw + xx]) continue;
+                    int px = cx + st->xoff[ch] + xx;
+                    if (px >= 0 && px < w) buf[dy * w + px] = argb;
+                }
+            }
+        }
+        cx += adv;
+    }
+}
+
+static int highlight_bar = -1;
+
+static void draw_bar_pixels(uint32_t *dst, int w) {
+    for (int i = 0; i < w * MBAR_H; i++) dst[i] = 0xFFFFFFFFu;
+    buf_fill(dst, w, MBAR_H, 0, MBAR_H - 1, w, MBAR_H, 0xFF808080u);
+    for (int i = 0; i < nbar_entries; i++) {
+        BarEntry *e = &bar_entries[i];
+        if (e->x >= w) break;
+        int hi = i == highlight_bar;
+        uint32_t fg = hi ? 0xFFFFFFFFu : 0xFF000000u;
+        if (hi) buf_fill(dst, w, MBAR_H, e->x, 0, e->x + e->w, MBAR_H - 1, 0xFF000000u);
+        buf_draw_text(dst, w, MBAR_H, e->x + 8, 14, (const uint8_t *)e->label, e->len, 0, 12, 0, fg);
+    }
+}
+
+static void draw_menu_list_pixels(const MenuList *ml, int hover, uint32_t *buf, int w, int h) {
+    for (int i = 0; i < w * h; i++) buf[i] = 0xFFFFFFFFu;
+    for (int x = 0; x < w; x++) {
+        buf[x] = 0xFF000000u;
+        buf[(h - 1) * w + x] = 0xFF000000u;
+    }
+    for (int y = 0; y < h; y++) {
+        buf[y * w] = 0xFF000000u;
+        buf[y * w + w - 1] = 0xFF000000u;
+    }
+    for (int i = 0; i < ml->n; i++) {
+        int y0 = 1 + i * 16;
+        if (ml->separator[i]) {
+            for (int x = 6; x < w - 6; x++) buf[(y0 + 8) * w + x] = 0xFF808080u;
+            continue;
+        }
+        int id = i + 1;
+        uint32_t fg = 0xFF000000u;
+        if (id == hover && ml->enabled[i]) {
+            buf_fill(buf, w, h, 1, y0, w - 1, y0 + 16, 0xFF000000u);
+            fg = 0xFFFFFFFFu;
+        } else if (!ml->enabled[i]) {
+            fg = 0xFF808080u;
+        }
+        if (ml->checked[i]) {
+            for (int yy = 5; yy < 10; yy++)
+                for (int xx = 8; xx < 13; xx++) buf[(y0 + yy) * w + xx] = fg;
+        }
+        int len = (int)strlen(ml->text[i]);
+        buf_draw_text(buf, w, h, 18, y0 + 13, (const uint8_t *)ml->text[i], len, 0, 12, 0, fg);
+        if (ml->key[i] >= 32) {
+            char kbuf[4];
+            int ch = (unsigned char)ml->key[i];
+            if (ch >= 'a' && ch <= 'z') ch -= 32;
+            kbuf[0] = (char)ch;
+            kbuf[1] = 0;
+            int kw = text_width(0, 12, 0, (const uint8_t *)kbuf, 1);
+            buf_draw_text(buf, w, h, w - 8 - kw, y0 + 13, (const uint8_t *)kbuf, 1, 0, 12, 0, fg);
+        }
+    }
+}
+
+/* ---- window presentation ------------------------------------------------------------------- */
+static int ensure_texture(HostWin *hw, int tw, int th) {
+    if (!hw->renderer || tw <= 0 || th <= 0) return 0;
+    if (hw->texture && hw->texw == tw && hw->texh == th) return 1;
+    if (hw->texture) SDL_DestroyTexture(hw->texture);
+    hw->texture = SDL_CreateTexture(hw->renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, tw, th);
+    if (!hw->texture) {
+        hw->texw = hw->texh = 0;
+        return 0;
+    }
+    SDL_SetTextureBlendMode(hw->texture, SDL_BLENDMODE_NONE);
+    hw->texw = tw;
+    hw->texh = th;
+    return 1;
+}
+
+static void draw_window_base(HostWin *hw) {
+    if (!hw->renderer || !hw->pixels || hw->pw <= 0 || hw->ph <= 0) return;
+    if (menu_dirty) rebuild_menubar();
+    int bar = main_bar(hw);
+    int tw = hw->pw, th = hw->ph + bar;
+    if (!ensure_texture(hw, tw, th)) return;
+    int n = tw * th;
+    if (n > hw->conv_cap) {
+        free(hw->conv);
+        hw->conv = (uint32_t *)malloc(sizeof(uint32_t) * (size_t)n);
+        if (!hw->conv) {
+            hw->conv_cap = 0;
+            return;
+        }
+        hw->conv_cap = n;
+    }
+    if (bar) draw_bar_pixels(hw->conv, hw->pw);
+    const uint8_t *src = mem + hw->pixels;
+    uint32_t *dst = hw->conv + (size_t)bar * (size_t)hw->pw;
+    int count = hw->pw * hw->ph;
+    for (int i = 0; i < count; i++, src += 4)
+        dst[i] = 0xFF000000u | ((uint32_t)src[1] << 16) | ((uint32_t)src[2] << 8) | src[3];
+    SDL_UpdateTexture(hw->texture, NULL, hw->conv, tw * 4);
+    SDL_SetRenderDrawColor(hw->renderer, 240, 240, 240, 255);
+    SDL_RenderClear(hw->renderer);
+    SDL_RenderSetScale(hw->renderer, 1.0f, 1.0f);
+    SDL_RenderSetViewport(hw->renderer, NULL);
+    SDL_RenderSetClipRect(hw->renderer, NULL);
+    SDL_Rect dst_rect = {0, 0, tw * scale, th * scale};
+    SDL_RenderCopy(hw->renderer, hw->texture, NULL, &dst_rect);
+    int cw = 0, ch = 0;
+    SDL_GetWindowSize(hw->window, &cw, &ch);
+    int drawn_w = tw * scale, drawn_h = th * scale;
+    if (cw > drawn_w) {
+        SDL_Rect r = {drawn_w, 0, cw - drawn_w, ch};
+        SDL_RenderFillRect(hw->renderer, &r);
+    }
+    if (ch > drawn_h) {
+        SDL_Rect r = {0, drawn_h, drawn_w < cw ? drawn_w : cw, ch - drawn_h};
+        SDL_RenderFillRect(hw->renderer, &r);
+    }
+}
+
+static void present_window(HostWin *hw) {
+    if (!hw->renderer || !hw->pixels) return;
+    draw_window_base(hw);
+    SDL_RenderPresent(hw->renderer);
+    hw->dirty = 0;
+}
+
+static void place(HostWin *hw) {
+    if (!hw->window || hw->pw <= 0 || hw->ph <= 0) return;
+    int bar = main_bar(hw);
+    int ww = hw->pw * scale, wh = (hw->ph + bar) * scale;
+    int cw = 0, chh = 0;
+    SDL_GetWindowSize(hw->window, &cw, &chh);
+    syncing++;
+    if (cw != ww || chh != wh) SDL_SetWindowSize(hw->window, ww, wh);
+    int x = desk_x + hw->content.left * scale;
+    int y = desk_y + (hw->content.top - bar) * scale;
+    if (x < desk_x) x = desk_x;
+    if (y < desk_y) y = desk_y;
+    int wx = 0, wy = 0;
+    SDL_GetWindowPosition(hw->window, &wx, &wy);
+    if (wx != x || wy != y) SDL_SetWindowPosition(hw->window, x, y);
+    syncing--;
+}
+
+static void apply_title(HostWin *hw) {
+    int titled = !(hw->proc == 1 || hw->proc == 2 || hw->proc == 3);
+    const char *t = titled && hw->title[0] ? hw->title : rt_game.name;
+    char utf8[1024];
+    mac_to_utf8(t, utf8, sizeof utf8);
+    SDL_SetWindowTitle(hw->window, utf8);
+}
+
+/* ---- menu list interaction ----------------------------------------------------------------- */
+typedef struct {
+    HostWin *hw;
+    const MenuList *ml;
+    int bar_idx;      /* menu bar entry index, or -1 for a control pop-up */
+    int list_x, list_y;
+    int list_w, list_h;
+    int bar;          /* MBAR_H for the main window, 0 otherwise */
+} MenuTrack;
+
+static int item_at_window_pixels(const MenuTrack *mt, int mpx, int mpy) {
+    int py = mpy - mt->bar * scale;
+    int cx = floor_div(mpx, scale), cy = floor_div(py, scale);
+    if (cx < mt->list_x || cx >= mt->list_x + mt->list_w) return 0;
+    if (cy < mt->list_y || cy >= mt->list_y + mt->list_h) return 0;
+    int row = floor_div(cy - (mt->list_y + 1), 16);
+    if (cy < mt->list_y + 1 || row < 0 || row >= mt->ml->n) return 0;
+    if (mt->ml->separator[row]) return 0;
+    return row + 1;
+}
+
+static int bar_hit_window_pixels(int mpx, int mpy, int bar) {
+    if (bar <= 0 || mpy < 0 || mpy >= MBAR_H * scale) return -1;
+    int mx = floor_div(mpx, scale);
+    return menu_bar_entry_at_x(mx);
+}
+
+static void draw_menu_overlay(const MenuTrack *mt, int hover) {
+    int w = mt->list_w, h = mt->list_h;
+    uint32_t *buf = (uint32_t *)malloc(sizeof(uint32_t) * (size_t)w * (size_t)h);
+    if (!buf) return;
+    draw_menu_list_pixels(mt->ml, hover, buf, w, h);
+    SDL_Texture *tex = SDL_CreateTexture(mt->hw->renderer, SDL_PIXELFORMAT_ARGB8888,
+                                         SDL_TEXTUREACCESS_STATIC, w, h);
+    if (tex) {
+        SDL_UpdateTexture(tex, NULL, buf, w * 4);
+        SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_NONE);
+        SDL_Rect dst = {mt->list_x * scale, (mt->bar + mt->list_y) * scale, w * scale, h * scale};
+        SDL_RenderCopy(mt->hw->renderer, tex, NULL, &dst);
+        SDL_DestroyTexture(tex);
+    }
+    free(buf);
+}
+
+static void request_close(HostWin *hw) {
+    if (!hw) return;
+    if (hw->go_away) {
+        plat_post_mouse_down((Point){hw->content.top, hw->content.left}, hw->macw, inGoAway, 0);
+        return;
+    }
+    if (host_id(hw) == main_id) {
+        uint32_t choice = game_menu_choice("Close");
+        if (!choice) choice = game_menu_choice("Quit");
+        if (choice) plat_post_mouse_down((Point){0, 0}, 0, inMenuBar, choice);
+    }
+}
+
+/* Returns the chosen item (1-based), 0 for cancel, -2 to switch to another bar menu (in
+ * *switch_to), or -3 when the window was asked to close. */
+static int show_menu_list(MenuTrack *mt, int *mouse_px, int *mouse_py, int *switch_to) {
+    HostWin *hw = mt->hw;
+    Uint32 wid = SDL_GetWindowID(hw->window);
+    int hover = -1, last_hover = -2, last_hover_bar = -2, dirty = 1, first_release = 1;
+    for (;;) {
+        int hover_bar = mt->bar_idx >= 0 ? bar_hit_window_pixels(*mouse_px, *mouse_py, mt->bar) : -1;
+        hover = item_at_window_pixels(mt, *mouse_px, *mouse_py);
+        if (hover != last_hover || hover_bar != last_hover_bar) {
+            if (hover_bar >= 0 && hover_bar != mt->bar_idx) highlight_bar = hover_bar;
+            else highlight_bar = mt->bar_idx;
+            last_hover = hover;
+            last_hover_bar = hover_bar;
+            dirty = 1;
+        }
+        if (dirty) {
+            draw_window_base(hw);
+            draw_menu_overlay(mt, hover);
+            SDL_RenderPresent(hw->renderer);
+            dirty = 0;
+        }
+        SDL_Event ev;
+        if (!SDL_WaitEventTimeout(&ev, 20)) continue;
+        do {
+            switch (ev.type) {
+            case SDL_MOUSEMOTION:
+                if (ev.motion.windowID == wid) {
+                    *mouse_px = ev.motion.x;
+                    *mouse_py = ev.motion.y;
+                }
+                break;
+            case SDL_MOUSEBUTTONDOWN:
+                if (ev.button.button != SDL_BUTTON_LEFT) break;
+                if (ev.button.windowID != wid) return 0;
+                *mouse_px = ev.button.x;
+                *mouse_py = ev.button.y;
+                if (mt->bar_idx >= 0) {
+                    int hb = bar_hit_window_pixels(*mouse_px, *mouse_py, mt->bar);
+                    if (hb >= 0) {
+                        if (hb == mt->bar_idx) return 0;
+                        *switch_to = hb;
+                        return -2;
+                    }
+                }
+                {
+                    int it = item_at_window_pixels(mt, *mouse_px, *mouse_py);
+                    if (it > 0) {
+                        if (mt->ml->enabled[it - 1]) return it;
+                        break;
+                    }
+                }
+                return 0;
+            case SDL_MOUSEBUTTONUP:
+                if (ev.button.button != SDL_BUTTON_LEFT) break;
+                if (ev.button.windowID != wid) break;
+                *mouse_px = ev.button.x;
+                *mouse_py = ev.button.y;
+                {
+                    int it = item_at_window_pixels(mt, *mouse_px, *mouse_py);
+                    if (it > 0 && mt->ml->enabled[it - 1]) return it;
+                    if (first_release) {
+                        first_release = 0;
+                        if (mt->bar_idx >= 0) {
+                            int hb = bar_hit_window_pixels(*mouse_px, *mouse_py, mt->bar);
+                            if (hb >= 0 && hb != mt->bar_idx) {
+                                *switch_to = hb;
+                                return -2;
+                            }
+                            if (hb != mt->bar_idx) return 0;
+                        }
+                    }
+                }
+                break;
+            case SDL_KEYDOWN:
+                if (ev.key.keysym.scancode == SDL_SCANCODE_ESCAPE) return 0;
+                if ((ev.key.keysym.scancode == SDL_SCANCODE_RETURN ||
+                     ev.key.keysym.scancode == SDL_SCANCODE_KP_ENTER) && hover > 0)
+                    return hover;
+                break;
+            case SDL_WINDOWEVENT:
+                if (ev.window.windowID == wid) {
+                    if (ev.window.event == SDL_WINDOWEVENT_CLOSE) return -3;
+                    if (ev.window.event == SDL_WINDOWEVENT_EXPOSED ||
+                        ev.window.event == SDL_WINDOWEVENT_SHOWN ||
+                        ev.window.event == SDL_WINDOWEVENT_SIZE_CHANGED)
+                        dirty = 1;
+                }
+                break;
+            case SDL_QUIT:
+                return -3;
+            default:
+                break;
+            }
+        } while (SDL_PollEvent(&ev));
+    }
+}
+
+static void menu_bar_track(HostWin *hw, int entry_idx, int start_px, int start_py) {
+    if (entry_idx < 0 || entry_idx >= nbar_entries) return;
+    if (menu_dirty) rebuild_menubar();
+    int idx = entry_idx;
+    int mpx = start_px, mpy = start_py;
+    for (;;) {
+        if (idx < 0 || idx >= nbar_entries) break;
+        BarEntry *e = &bar_entries[idx];
+        if (!e->enabled) break;
+        MenuList ml;
+        build_menu_list(e->mac, e->special, 0, &ml);
+        if (ml.n <= 0) break;
+        int lw = menu_list_width(&ml), lh = ml.n * 16 + 2;
+        int lx = e->x, ly = 0;
+        if (lx + lw > hw->pw) lx = hw->pw - lw;
+        if (lx < 0) lx = 0;
+        if (ly + lh > hw->ph) ly = hw->ph - lh;
+        if (ly < 0) ly = 0;
+        MenuTrack mt = {hw, &ml, idx, lx, ly, lw, lh, main_bar(hw)};
+        highlight_bar = idx;
+        int switch_to = -1;
+        int result = show_menu_list(&mt, &mpx, &mpy, &switch_to);
+        highlight_bar = -1;
+        hw->dirty = 1;
+        if (result == -2 && switch_to >= 0 && switch_to < nbar_entries) {
+            idx = switch_to;
+            continue;
+        }
+        if (result == -3) {
+            request_close(hw);
+        } else if (result > 0) {
+            if (e->special) {
+                if (result == 1) plat_set_ui_scale(2);
+                else if (result == 2) plat_set_ui_scale(3);
+            } else {
+                uint32_t choice = ((uint32_t)(uint16_t)menu_get_id(e->mac) << 16) | (uint32_t)result;
+                plat_post_mouse_down((Point){0, 0}, 0, inMenuBar, choice);
+            }
+        }
+        break;
+    }
+    if (host(main_id)) host(main_id)->dirty = 1;
+}
+
+/* An enabled item of the named menu (by its Mac text), as a menu choice result, or 0. */
+static uint32_t named_menu_choice(const char *menu_title, const char *item) {
+    for (int i = 0; i < menu_bar_count(); i++) {
+        uint32_t m = menu_bar_get(i);
+        char t[256];
+        menu_get_title(m, t, sizeof t);
+        if (rt_stricmp(t, menu_title)) continue;
+        for (int k = 1; k <= menu_count_items(m); k++) {
+            char it[256];
+            MenuItemState st;
+            menu_item_text(m, k, it, sizeof it);
+            menu_item_state(m, k, &st);
+            if (!st.separator && st.enabled && !rt_stricmp(it, item))
+                return ((uint32_t)(uint16_t)menu_get_id(m) << 16) | (uint32_t)k;
+        }
+        return 0;
+    }
+    return 0;
+}
+
+static uint32_t game_menu_choice(const char *item) {
+    uint32_t choice = named_menu_choice("Game", item);
+    if (!choice) choice = named_menu_choice("File", item);
+    return choice;
+}
+
+/* ---- window management --------------------------------------------------------------------- */
+int plat_win_create(uint32_t macw, int proc, int go_away, const char *title) {
+    if (plat_headless) return 0;
+    int id = 0;
+    for (int i = 0; i < MAXHOST && !id; i++)
+        if (!hosts[i].window) id = i + 1;
+    if (!id) rt_fatal("too many native windows");
+    HostWin *hw = &hosts[id - 1];
+    memset(hw, 0, sizeof *hw);
+    hw->macw = macw;
+    hw->proc = proc;
+    hw->go_away = go_away;
+    hw->grow = proc == 0 || proc == 8;
+    hw->enabled = 1;
+    snprintf(hw->title, sizeof hw->title, "%s", title);
+    Uint32 flags = SDL_WINDOW_HIDDEN;
+    if (hw->grow) flags |= SDL_WINDOW_RESIZABLE;
+    syncing++;
+    hw->window = SDL_CreateWindow("", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, 100, 100, flags);
+    syncing--;
+    if (!hw->window) rt_fatal("cannot create an SDL window: %s", SDL_GetError());
+    hw->renderer = SDL_CreateRenderer(hw->window, -1, SDL_RENDERER_ACCELERATED);
+    if (!hw->renderer) hw->renderer = SDL_CreateRenderer(hw->window, -1, 0);
+    if (!hw->renderer) rt_fatal("cannot create an SDL renderer: %s", SDL_GetError());
+    apply_title(hw);
+    place(hw);
+    return id;
+}
+
+void plat_win_destroy(int id) {
+    HostWin *hw = host(id);
+    if (!hw) return;
+    if (id == main_id) plat_win_set_main(0);
+    syncing++;
+    if (hw->texture) SDL_DestroyTexture(hw->texture);
+    if (hw->renderer) SDL_DestroyRenderer(hw->renderer);
+    if (hw->window) SDL_DestroyWindow(hw->window);
+    syncing--;
+    free(hw->conv);
+    memset(hw, 0, sizeof *hw);
+}
+
+void plat_win_set_title(int id, const char *title) {
+    HostWin *hw = host(id);
+    if (!hw) return;
+    snprintf(hw->title, sizeof hw->title, "%s", title);
+    apply_title(hw);
+}
+
+void plat_win_set_frame(int id, Rect content, uint32_t pixels, int width, int height) {
+    HostWin *hw = host(id);
+    if (!hw) return;
+    hw->content = content;
+    hw->pixels = pixels;
+    hw->pw = width;
+    hw->ph = height;
+    if (hw->pending_grow && hw->pending_grow_w == width && hw->pending_grow_h == height)
+        hw->pending_grow = 0;
+    hw->dirty = 1;
+    place(hw);
+}
+
+void plat_win_show(int id, int show, int activate) {
+    HostWin *hw = host(id);
+    if (!hw) return;
+    syncing++;
+    if (show) {
+        if (!hw->visible) SDL_ShowWindow(hw->window);
+        hw->visible = 1;
+        if (activate) {
+            SDL_RaiseWindow(hw->window);
+            active_id = id;
+#if SDL_VERSION_ATLEAST(2, 0, 5)
+            if (hw->enabled) SDL_SetWindowInputFocus(hw->window);
+#endif
+        }
+    } else {
+        if (hw->visible) SDL_HideWindow(hw->window);
+        hw->visible = 0;
+    }
+    syncing--;
+    hw->dirty = 1;
+}
+
+void plat_win_activate(int id) {
+    HostWin *hw = host(id);
+    if (!hw || !hw->visible) return;
+    syncing++;
+    SDL_RaiseWindow(hw->window);
+#if SDL_VERSION_ATLEAST(2, 0, 5)
+    if (hw->enabled) SDL_SetWindowInputFocus(hw->window);
+#endif
+    active_id = id;
+    syncing--;
+}
+
+void plat_win_enable(int id, int enable) {
+    HostWin *hw = host(id);
+    if (hw) hw->enabled = enable ? 1 : 0;
+}
+
+void plat_win_dirty(int id) {
+    HostWin *hw = host(id);
+    if (hw) hw->dirty = 1;
+}
+
+void plat_win_set_main(int id) {
+    if (id == main_id || plat_headless) return;
+    main_id = id;
+    menu_dirty = 1;
+    if (menu_dirty) rebuild_menubar();
+    for (int i = 0; i < MAXHOST; i++) {
+        HostWin *hw = &hosts[i];
+        if (!hw->window) continue;
+        place(hw);
+        hw->dirty = 1;
+    }
+}
+
+int plat_win_read_pixel(int id, int x, int y, uint32_t *rgb) {
+    HostWin *hw = host(id);
+    if (!hw || !hw->renderer || !rgb || x < 0 || y < 0) return 0;
+    uint32_t px = 0;
+    SDL_Rect r = {x, y, 1, 1};
+    if (SDL_RenderReadPixels(hw->renderer, &r, SDL_PIXELFORMAT_ARGB8888, &px, 4) != 0) return 0;
+    *rgb = px & 0xFFFFFFu;
+    return 1;
+}
+
+/* ---- pop-up menus and native resizing ------------------------------------------------------ */
+int plat_popup_menu(uint32_t m, Rect control, int cur) {
+    if (plat_headless) return -1;
+    MenuList ml;
+    build_menu_list(m, 0, cur, &ml);
+    if (ml.n <= 0) return 0;
+    HostWin *hw = host(active_id);
+    if (!hw || !hw->visible || !hw->enabled) {
+        for (int i = 0; i < MAXHOST && !hw; i++) {
+            HostWin *h = &hosts[i];
+            if (!h->window || !h->visible || !h->enabled) continue;
+            Point mid = {(int16_t)((control.top + control.bottom) / 2), (int16_t)((control.left + control.right) / 2)};
+            if (pt_in_rect(mid, h->content)) hw = h;
+        }
+    }
+    if (!hw) hw = host(main_id);
+    if (!hw) {
+        for (int i = 0; i < MAXHOST; i++)
+            if (hosts[i].window && hosts[i].visible) { hw = &hosts[i]; break; }
+    }
+    if (!hw) return 0;
+    int lw = menu_list_width(&ml), lh = ml.n * 16 + 2;
+    int lx = control.left - hw->content.left;
+    int ly = control.bottom + 1 - hw->content.top;
+    if (ly + lh > hw->ph) ly = control.top - 1 - lh - hw->content.top;
+    if (lx + lw > hw->pw) lx = hw->pw - lw;
+    if (lx < 0) lx = 0;
+    if (ly + lh > hw->ph) ly = hw->ph - lh;
+    if (ly < 0) ly = 0;
+    int bar = main_bar(hw);
+    int mpx = (mouse.h - hw->content.left) * scale;
+    int mpy = (mouse.v - hw->content.top + bar) * scale;
+    MenuTrack mt = {hw, &ml, -1, lx, ly, lw, lh, bar};
+    int switch_to = -1;
+    int result = show_menu_list(&mt, &mpx, &mpy, &switch_to);
+    if (result == -3) {
+        request_close(hw);
+        result = 0;
+    }
+    hw->dirty = 1;
+    button = (SDL_GetMouseState(NULL, NULL) & SDL_BUTTON(SDL_BUTTON_LEFT)) ? 1 : 0;
+    return result > 0 ? result : 0;
+}
+
+int plat_win_track_grow(int id, int *width, int *height) {
+    HostWin *hw = host(id);
+    if (!hw) return 0;
+    int w0 = hw->pw, h0 = hw->ph;
+    int dx = 0, dy = 0, done = 0, cancelled = 0;
+    Uint32 wid = SDL_GetWindowID(hw->window);
+    SDL_Event ev;
+    while (!done && !cancelled) {
+        while (SDL_PollEvent(&ev)) {
+            if (ev.type == SDL_MOUSEMOTION) {
+                dx += ev.motion.xrel;
+                dy += ev.motion.yrel;
+                if (ev.motion.windowID == wid) {
+                    int bar = main_bar(hw);
+                    mouse.h = (int16_t)(hw->content.left + floor_div(ev.motion.x, scale));
+                    mouse.v = (int16_t)(hw->content.top + floor_div(ev.motion.y - bar * scale, scale));
+                }
+            } else if (ev.type == SDL_MOUSEBUTTONUP && ev.button.button == SDL_BUTTON_LEFT) {
+                done = 1;
+            } else if (ev.type == SDL_KEYDOWN && ev.key.keysym.scancode == SDL_SCANCODE_ESCAPE) {
+                cancelled = 1;
+            } else if (ev.type == SDL_WINDOWEVENT && ev.window.windowID == wid &&
+                       ev.window.event == SDL_WINDOWEVENT_CLOSE) {
+                cancelled = 1;
+            } else if (ev.type == SDL_QUIT) {
+                cancelled = 1;
+            }
+        }
+        if (!done && !cancelled) {
+            Uint32 mb = SDL_GetMouseState(NULL, NULL);
+            if (!(mb & SDL_BUTTON(SDL_BUTTON_LEFT))) done = 1;
+            else SDL_Delay(10);
+        }
+    }
+    button = 0;
+    int nw = w0 + floor_div(dx, scale);
+    int nh = h0 + floor_div(dy, scale);
+    if (nw < 1) nw = 1;
+    if (nh < 1) nh = 1;
+    if (cancelled || (nw == w0 && nh == h0)) return 0;
+    *width = nw;
+    *height = nh;
+    return 1;
+}
+
+/* ---- SDL input events ---------------------------------------------------------------------- */
+static int key_host_enabled(void) {
+    HostWin *hw = host_by_window(SDL_GetKeyboardFocus());
+    if (!hw) hw = host(active_id);
+    if (!hw) hw = host(main_id);
+    return hw && hw->enabled;
+}
+
+static void update_mouse_for(HostWin *hw, int px, int py) {
+    int bar = main_bar(hw);
+    mouse.h = (int16_t)(hw->content.left + floor_div(px, scale));
+    mouse.v = (int16_t)(hw->content.top + floor_div(py - bar * scale, scale));
+}
+
+static int pending_key_code = -1;
+static int text_expected;
+static int text_repeat;
+
+static void handle_sdl_event(const SDL_Event *ev) {
+    switch (ev->type) {
+    case SDL_QUIT: {
+        HostWin *hw = host(main_id);
+        if (hw) request_close(hw);
+        else exit(0);
+        break;
+    }
+    case SDL_WINDOWEVENT: {
+        HostWin *hw = host_by_id(ev->window.windowID);
+        if (!hw) break;
+        switch (ev->window.event) {
+        case SDL_WINDOWEVENT_FOCUS_GAINED:
+            active_id = host_id(hw);
+            if (!syncing && hw->visible && hw->enabled) wm_host_activated(hw->macw);
+            break;
+        case SDL_WINDOWEVENT_CLOSE:
+            request_close(hw);
+            break;
+        case SDL_WINDOWEVENT_EXPOSED:
+        case SDL_WINDOWEVENT_SHOWN:
+        case SDL_WINDOWEVENT_RESTORED:
+            hw->dirty = 1;
+            break;
+        case SDL_WINDOWEVENT_SIZE_CHANGED: {
+            hw->dirty = 1;
+            int bar = main_bar(hw);
+            int ew = hw->pw * scale, eh = (hw->ph + bar) * scale;
+            if (plat_headless || !hw->visible || (ev->window.data1 == ew && ev->window.data2 == eh)) break;
+            int nw = ev->window.data1 / scale;
+            int nh = ev->window.data2 / scale - bar;
+            if (nw >= 1 && nh >= 1 && (nw != hw->pw || nh != hw->ph)) {
+                hw->pending_grow = 1;
+                hw->pending_grow_w = nw;
+                hw->pending_grow_h = nh;
+                hw->pending_grow_ms = SDL_GetTicks();
+            }
+            break;
+        }
+        default:
+            break;
+        }
+        break;
+    }
+    case SDL_MOUSEMOTION: {
+        HostWin *hw = host_by_id(ev->motion.windowID);
+        if (hw && hw->enabled) update_mouse_for(hw, ev->motion.x, ev->motion.y);
+        break;
+    }
+    case SDL_MOUSEBUTTONDOWN: {
+        if (ev->button.button != SDL_BUTTON_LEFT) break;
+        HostWin *hw = host_by_id(ev->button.windowID);
+        if (!hw || !hw->enabled) break;
+        active_id = host_id(hw);
+        if (!syncing && hw->visible) wm_host_activated(hw->macw);
+        int bar = main_bar(hw);
+        if (bar && ev->button.y < bar * scale) {
+            if (menu_dirty) rebuild_menubar();
+            int idx = menu_bar_entry_at_x(floor_div(ev->button.x, scale));
+            if (idx >= 0) menu_bar_track(hw, idx, ev->button.x, ev->button.y);
+            break;
+        }
+        update_mouse_for(hw, ev->button.x, ev->button.y);
+        button = 1;
+        push_full(evMouseDown, 0, plat_modifiers() & ~modBtnState, mouse, hw->macw, 0, 0);
+        break;
+    }
+    case SDL_MOUSEBUTTONUP: {
+        if (ev->button.button != SDL_BUTTON_LEFT) break;
+        HostWin *hw = host_by_id(ev->button.windowID);
+        if (hw) update_mouse_for(hw, ev->button.x, ev->button.y);
+        button = 0;
+        push_event(evMouseUp, 0, plat_modifiers());
+        break;
+    }
+    case SDL_KEYDOWN: {
+        if (!key_host_enabled()) {
+            int mk = mac_keycode_sc(ev->key.keysym.scancode);
+            set_key(mk, 1);
+            break;
+        }
+        SDL_Scancode sc = ev->key.keysym.scancode;
+        int mk = mac_keycode_sc(sc);
+        set_key(mk, 1);
+        int repeat = ev->key.repeat ? 1 : 0;
+        uint16_t mods = plat_modifiers();
+        int special = special_char_sc(sc);
+        if (special >= 0) {
+            text_expected = 0;
+            post_key(repeat, (uint32_t)((mk & 0xFF) << 8) | (uint32_t)special, mods);
+        } else if ((mods & modCmdKey) && command_char_sc(sc)) {
+            text_expected = 0;
+            post_key(repeat, (uint32_t)((mk & 0xFF) << 8) | (uint32_t)command_char_sc(sc), mods);
+        } else if (control_char_sc(sc) >= 0) {
+            text_expected = 0;
+            post_key(repeat, (uint32_t)(((mk < 0 ? 0 : mk) & 0xFF) << 8) | (uint32_t)control_char_sc(sc), mods);
+        } else {
+            pending_key_code = mk;
+            text_expected = 1;
+            text_repeat = repeat;
+        }
+        break;
+    }
+    case SDL_KEYUP: {
+        int mk = mac_keycode_sc(ev->key.keysym.scancode);
+        set_key(mk, 0);
+        post_key_up((uint32_t)(((mk < 0 ? 0 : mk) & 0xFF) << 8), plat_modifiers());
+        break;
+    }
+    case SDL_TEXTINPUT: {
+        if (!text_expected || !key_host_enabled()) break;
+        text_expected = 0;
+        const char *p = ev->text.text;
+        uint16_t mods = plat_modifiers();
+        while (*p) {
+            uint32_t cp = utf8_next(&p);
+            int ch = mac_roman_from_unicode(cp);
+            if ((mods & modCmdKey) && ch < 0x20 && ch != 0x0D && ch != 0x08 && ch != 0x09 && ch != 0x1B) continue;
+            if (ch == 0x0D && pending_key_code < 0) pending_key_code = 0x24;
+            post_key(text_repeat, (uint32_t)(((pending_key_code < 0 ? 0 : pending_key_code) & 0xFF) << 8) |
+                                     (uint32_t)ch, mods);
+        }
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+/* ---- screen, startup and shutdown ---------------------------------------------------------- */
+static void choose_screen_size(void) {
+    if (!plat_headless) {
+        SDL_Rect wa;
+        if (SDL_GetDisplayUsableBounds(0, &wa) == 0) {
+            desk_x = wa.x;
+            desk_y = wa.y;
+            desk_w = wa.w > 0 ? wa.w : 1280;
+            desk_h = wa.h > 0 ? wa.h : 720;
+        } else {
+            SDL_DisplayMode mode;
+            if (SDL_GetDesktopDisplayMode(0, &mode) == 0) {
+                desk_x = desk_y = 0;
+                desk_w = mode.w > 0 ? mode.w : 1280;
+                desk_h = mode.h > 0 ? mode.h : 720;
+            } else {
+                desk_x = desk_y = 0;
+                desk_w = 1280;
+                desk_h = 720;
+            }
+        }
+        if (!screen_fixed) {
+            screen_w = desk_w / scale;
+            screen_h = desk_h / scale;
+        }
+    } else {
+        desk_x = desk_y = 0;
+        desk_w = screen_w * scale;
+        desk_h = screen_h * scale;
+    }
+    if (screen_w < 640) screen_w = 640;
+    if (screen_h < 480) screen_h = 480;
+    if (screen_w > 4095) screen_w = 4095;
+    if (screen_h > 4095) screen_h = 4095;
+}
+
+void plat_attach_console(void) {}
+
+static void host_settings_path(char *out, int n) {
+    snprintf(out, n, "%s%csettings.ini", data_dir, RT_PATH_SEP);
+}
+
+static int load_saved_ui_scale(void) {
+    char path[RT_PATH_MAX];
+    host_settings_path(path, sizeof path);
+    FILE *f = fopen(path, "r");
+    if (!f) return 0;
+    char line[128];
+    int saved = 0;
+    while (fgets(line, sizeof line, f)) {
+        int v = 0;
+        if (sscanf(line, "ui_scale=%d", &v) == 1 && (v == 2 || v == 3)) saved = v;
+    }
+    fclose(f);
+    return saved;
+}
+
+static void save_ui_scale(int s) {
+    char path[RT_PATH_MAX];
+    host_settings_path(path, sizeof path);
+    FILE *f = fopen(path, "w");
+    if (!f) return;
+    fprintf(f, "ui_scale=%d\n", s);
+    fclose(f);
+}
+
+void plat_set_ui_scale(int s) {
+    if (s != 2 && s != 3) return;
+    int changed = s != scale;
+    scale = s;
+    save_ui_scale(s);
+    menu_dirty = 1;
+    HostWin *mw = host(main_id);
+    if (mw) mw->dirty = 1;
+    if (plat_headless || !changed) return;
+    for (int i = 0; i < MAXHOST; i++) {
+        HostWin *hw = &hosts[i];
+        if (!hw->window) continue;
+        place(hw);
+        hw->dirty = 1;
+    }
+}
+
+void plat_init(bool headless, int sc) {
+    plat_headless = headless;
+    scale = sc >= 1 ? sc : 2;
+    host_t0_ms = host_uptime_ms();
+    /* TickCount counts 60 Hz ticks since boot on the Mac; the game seeds its RNG from it.
+     * Windowed runs start from system uptime so separate launches get different seeds;
+     * headless runs keep virtual time zero-based for repeatable scripted tests. */
+    boot_ms = headless ? 0.0 : host_t0_ms;
+    if (!data_dir[0]) {
+        char exe[RT_PATH_MAX];
+        ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);
+        if (n > 0) {
+            exe[n] = 0;
+            char *slash = strrchr(exe, '/');
+            if (slash) *slash = 0;
+            char tmp[RT_PATH_MAX];
+            snprintf(tmp, sizeof tmp, "%s/%s", exe, rt_game.data_dir);
+            plat_set_data_dir(tmp);
+        } else {
+            plat_set_data_dir(rt_game.data_dir);
+        }
+    }
+    mkdir(data_dir, 0777);
+    if (sc < 1) {
+        int saved = load_saved_ui_scale();
+        if (saved) scale = saved;
+    }
+    if (!headless) {
+        SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "0");
+        if (!SDL_WasInit(SDL_INIT_VIDEO) && SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS) != 0)
+            rt_fatal("SDL_Init failed: %s", SDL_GetError());
+    }
+    choose_screen_size();
+    mouse.h = (int16_t)(SCREEN_W / 2);
+    mouse.v = (int16_t)(SCREEN_H / 2);
+    if (headless) return;
+    SDL_StartTextInput();
+}
+
+void plat_shutdown(void) {
+    for (int i = 0; i < MAXHOST; i++)
+        if (hosts[i].window) plat_win_destroy(i + 1);
+    main_id = 0;
+    if (SDL_WasInit(SDL_INIT_VIDEO)) SDL_Quit();
+}
+
+void plat_present(void) {
+    if (plat_headless) return;
+    int presented = 0;
+    for (int i = 0; i < MAXHOST; i++) {
+        HostWin *hw = &hosts[i];
+        if (!hw->window || !hw->dirty || !hw->visible) continue;
+        present_window(hw);
+        presented = 1;
+    }
+    if (presented) last_present_ms = plat_uptime_ms();
+}
+
+void plat_maybe_present(void) {
+    if (!plat_headless && plat_uptime_ms() - last_present_ms >= 15) plat_present();
+}
+
+void plat_pump(int wait_ms) {
+    if (plat_headless) {
+        /* Polling loops still consume a little virtual time so delays and scripts progress. */
+        virtual_ms += wait_ms > 0 ? wait_ms : 1.0;
+        script_tick();
+        return;
+    }
+    if (menu_dirty) {
+        rebuild_menubar();
+        if (host(main_id)) host(main_id)->dirty = 1;
+    }
+    if (wait_ms > 0) plat_maybe_present();
+    if (wait_ms > 0 && qhead == qtail) {
+        SDL_Event ev;
+        if (SDL_WaitEventTimeout(&ev, wait_ms)) {
+            handle_sdl_event(&ev);
+            while (SDL_PollEvent(&ev)) handle_sdl_event(&ev);
+        }
+    } else {
+        SDL_Event ev;
+        while (SDL_PollEvent(&ev)) handle_sdl_event(&ev);
+    }
+    for (int i = 0; i < MAXHOST; i++) {
+        HostWin *hw = &hosts[i];
+        if (!hw->window || !hw->pending_grow || SDL_GetTicks() - hw->pending_grow_ms < 60) continue;
+        hw->pending_grow = 0;
+        if (hw->visible && hw->enabled && (hw->pending_grow_w != hw->pw || hw->pending_grow_h != hw->ph))
+            plat_post_mouse_down((Point){hw->content.top, hw->content.left}, hw->macw, inGrow,
+                                 ((uint32_t)hw->pending_grow_h << 16) | (uint32_t)hw->pending_grow_w);
+    }
+    script_tick();
+}
+
+/* ---- file dialogs -------------------------------------------------------------------------- */
+static int run_tool(char *const argv[], char *out, int outlen) {
+    int fds[2];
+    if (pipe(fds) != 0) return 127;
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(fds[0]);
+        close(fds[1]);
+        return 127;
+    }
+    if (pid == 0) {
+        dup2(fds[1], STDOUT_FILENO);
+        int dn = open("/dev/null", O_WRONLY);
+        if (dn >= 0) {
+            dup2(dn, STDERR_FILENO);
+            close(dn);
+        }
+        close(fds[0]);
+        close(fds[1]);
+        execvp(argv[0], argv);
+        _exit(127);
+    }
+    close(fds[1]);
+    char buf[RT_PATH_MAX];
+    int n = 0;
+    for (;;) {
+        ssize_t r = read(fds[0], buf + n, sizeof buf - 1 - (size_t)n);
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (r == 0) break;
+        n += (int)r;
+        if (n >= (int)sizeof buf - 1) {
+            char tmp[256];
+            while (read(fds[0], tmp, sizeof tmp) > 0) {}
+            break;
+        }
+    }
+    buf[n] = 0;
+    close(fds[0]);
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    if (!(WIFEXITED(status) && WEXITSTATUS(status) == 0)) {
+        if (WIFEXITED(status)) return WEXITSTATUS(status);
+        return 1;
+    }
+    size_t len = strlen(buf);
+    while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\r')) buf[--len] = 0;
+    if (len == 0) return 1;
+    snprintf(out, outlen, "%s", buf);
+    return 0;
+}
+
+static char **script_lines;
+
+int plat_file_dialog(int save, const char *prompt, const char *defname, char *out, int outlen) {
+    if (plat_headless || script_lines) {
+        snprintf(out, outlen, "%s%c%s", data_dir, RT_PATH_SEP, defname && *defname ? defname : rt_game.default_save);
+        return 1;
+    }
+    char utf_prompt[1024], def_utf[1024], initfile[RT_PATH_MAX + 32], title[1024], filearg[RT_PATH_MAX + 32];
+    mac_to_utf8(prompt ? prompt : "", utf_prompt, sizeof utf_prompt);
+    mac_to_utf8(defname ? defname : "", def_utf, sizeof def_utf);
+    const char *def = def_utf[0] ? def_utf : rt_game.default_save;
+    if (def[0] == '/') snprintf(initfile, sizeof initfile, "%s", def);
+    else snprintf(initfile, sizeof initfile, "%s/%s", data_dir, def);
+    snprintf(title, sizeof title, "%s", utf_prompt[0] ? utf_prompt : (save ? "Save" : "Open"));
+    snprintf(filearg, sizeof filearg, "--filename=%s", initfile);
+    char *za[10];
+    int zi = 0;
+    za[zi++] = "zenity";
+    za[zi++] = "--file-selection";
+    if (save) za[zi++] = "--save";
+    za[zi++] = filearg;
+    za[zi++] = "--title";
+    za[zi++] = title;
+    za[zi++] = "--file-filter=All files | *";
+    za[zi++] = NULL;
+    int r = run_tool(za, out, outlen);
+    if (r == 0) {
+        button = (SDL_GetMouseState(NULL, NULL) & SDL_BUTTON(SDL_BUTTON_LEFT)) ? 1 : 0;
+        return 1;
+    }
+    if (r != 127 && r != 126) {
+        button = (SDL_GetMouseState(NULL, NULL) & SDL_BUTTON(SDL_BUTTON_LEFT)) ? 1 : 0;
+        return 0;
+    }
+    {
+        char *ka[8];
+        int ki = 0;
+        ka[ki++] = "kdialog";
+        ka[ki++] = "--title";
+        ka[ki++] = title;
+        ka[ki++] = save ? "--getsavefilename" : "--getopenfilename";
+        ka[ki++] = initfile;
+        ka[ki++] = "All files (*)";
+        ka[ki++] = NULL;
+        int kr = run_tool(ka, out, outlen);
+        if (kr == 0) {
+            button = (SDL_GetMouseState(NULL, NULL) & SDL_BUTTON(SDL_BUTTON_LEFT)) ? 1 : 0;
+            return 1;
+        }
+        if (kr != 127 && kr != 126) {
+            button = (SDL_GetMouseState(NULL, NULL) & SDL_BUTTON(SDL_BUTTON_LEFT)) ? 1 : 0;
+            return 0;
+        }
+    }
+    /* No dialog tool available: behave like a scripted/headless save in the data folder. */
+    snprintf(out, outlen, "%s%c%s", data_dir, RT_PATH_SEP, defname && *defname ? defname : rt_game.default_save);
+    button = 0;
+    return 1;
+}
+
+/* ---- input scripts ------------------------------------------------------------------------- */
+static int script_n, script_pos;
+static double script_wait_until;
+static int script_wait_line = -1;
+static double script_wait_deadline;
+bool script_exit_when_done;
+
+static int script_wait_timed_out(int timeout) {
+    int line_index = script_pos - 1;
+    if (script_wait_line != line_index) {
+        script_wait_line = line_index;
+        script_wait_deadline = now_ms() + timeout * 1000.0 / 60.0;
+    }
+    if (now_ms() >= script_wait_deadline) return 1;
+    script_pos--;
+    script_wait_until = now_ms() + 1000.0 / 60.0;
+    return 0;
+}
+
+static void script_wait_done(void) { script_wait_line = -1; }
+
+void script_load(const char *path) {
+    FILE *f = fopen(path, "r");
+    if (!f) rt_fatal("cannot open script %s", path);
+    for (int i = 0; i < script_n; i++) free(script_lines[i]);
+    script_n = script_pos = 0;
+    script_wait_until = 0;
+    script_wait_line = -1;
+    char line[512];
+    while (fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        if (!line[0] || line[0] == '#') continue;
+        script_lines = (char **)realloc(script_lines, sizeof(char *) * (size_t)(script_n + 1));
+        script_lines[script_n++] = rt_strdup(line);
+    }
+    fclose(f);
+}
+
+static uint32_t script_window(const char *title) {
+    uint32_t w = wm_find_by_title(title);
+    if (!w) rt_fatal("script: no window titled '%s'", title);
+    return w;
+}
+
+/* One line per native window, for tests: fields separated by '|'. */
+static void dump_windows(const char *path) {
+    FILE *f = fopen(path, "w");
+    if (!f) return;
+    if (menu_dirty && !plat_headless) rebuild_menubar();
+    fprintf(f, "state|scale=%d|headless=%d\n", scale, plat_headless ? 1 : 0);
+    for (int i = 0; i < MAXHOST; i++) {
+        HostWin *hw = &hosts[i];
+        if (!hw->window) continue;
+        char title[512], owner[512] = "", menu[1024] = "", menuids[1024] = "";
+        mac_to_utf8(hw->title, title, sizeof title);
+        HostWin *mw = host(main_id);
+        if (mw && mw != hw) mac_to_utf8(mw->title, owner, sizeof owner);
+        if (host_id(hw) == main_id) {
+            for (int k = 0; k < nbar_entries; k++) {
+                BarEntry *e = &bar_entries[k];
+                char item[512];
+                mac_to_utf8(e->label, item, sizeof item);
+                if (k) strncat(menu, ",", sizeof menu - strlen(menu) - 1);
+                strncat(menu, item, sizeof menu - strlen(menu) - 1);
+                if (k) strncat(menuids, ";", sizeof menuids - strlen(menuids) - 1);
+                if (e->special) {
+                    strncat(menuids, "61697,61698", sizeof menuids - strlen(menuids) - 1);
+                } else {
+                    int n = menu_count_items(e->mac), id = menu_get_id(e->mac) & 0xFF;
+                    for (int j = 1; j <= n; j++) {
+                        char idbuf[24];
+                        snprintf(idbuf, sizeof idbuf, "%s%u", j > 1 ? "," : "", (unsigned)((id << 8) | j));
+                        strncat(menuids, idbuf, sizeof menuids - strlen(menuids) - 1);
+                    }
+                }
+            }
+        }
+        int cw = 0, ch = 0, wx = 0, wy = 0;
+        SDL_GetWindowSize(hw->window, &cw, &ch);
+        SDL_GetWindowPosition(hw->window, &wx, &wy);
+        int popup = hw->proc == 1 || hw->proc == 2 || hw->proc == 3 || hw->proc == 5;
+        const char *close_state = "absent";
+        if (!popup || hw->go_away) {
+            int on = hw->go_away || (host_id(hw) == main_id && (game_menu_choice("Close") || game_menu_choice("Quit")));
+            close_state = on ? "enabled" : "greyed";
+        }
+        fprintf(f, "backend=sdl2|title=%s|visible=%d|enabled=%d|owner=%s|menu=%s|caption=%d|sizable=%d|toolwindow=%d|client=%dx%d|mac=%dx%d|rect=%d,%d,%d,%d|clientpos=%d,%d|bar=%d,%d|work=%d,%d,%d,%d|",
+                title, hw->visible ? 1 : 0, hw->enabled ? 1 : 0, owner, menu, 1, hw->grow, (!popup && host_id(hw) != main_id),
+                cw, ch, hw->pw, hw->ph, wx, wy, wx + cw, wy + ch, wx, wy, 0, 0,
+                desk_x, desk_y, desk_x + desk_w, desk_y + desk_h);
+        fprintf(f, "close=%s|menuids=%s\n", close_state, menuids);
+    }
+    wm_debug_dump(f);
+    fclose(f);
+}
+
+/* Translate a script key name to a Mac virtual key code and character code. */
+static int script_key(const char *name, int *keycode, int *charcode) {
+    static const struct { const char *name; int key, ch; } named[] = {
+        {"space", 0x31, 0x20}, {"return", 0x24, 0x0D}, {"enter", 0x4C, 0x03},
+        {"tab", 0x30, 0x09}, {"escape", 0x35, 0x1B}, {"delete", 0x33, 0x08},
+        {"left", 0x7B, 0x1C}, {"right", 0x7C, 0x1D}, {"up", 0x7E, 0x1E}, {"down", 0x7D, 0x1F},
+        {"home", 0x73, 0x01}, {"end", 0x77, 0x04}, {"pgup", 0x74, 0x0B}, {"pgdn", 0x79, 0x0C},
+    };
+    for (size_t i = 0; i < sizeof named / sizeof named[0]; i++)
+        if (!rt_stricmp(name, named[i].name)) { *keycode = named[i].key; *charcode = named[i].ch; return 1; }
+    if (strlen(name) == 1) {
+        static const struct { int ch, key; } keys[] = {
+            {'a',0x00},{'s',0x01},{'d',0x02},{'f',0x03},{'h',0x04},{'g',0x05},{'z',0x06},
+            {'x',0x07},{'c',0x08},{'v',0x09},{'b',0x0B},{'q',0x0C},{'w',0x0D},{'e',0x0E},
+            {'r',0x0F},{'y',0x10},{'t',0x11},{'1',0x12},{'2',0x13},{'3',0x14},{'4',0x15},
+            {'6',0x16},{'5',0x17},{'=',0x18},{'9',0x19},{'7',0x1A},{'-',0x1B},{'8',0x1C},
+            {'0',0x1D},{']',0x1E},{'o',0x1F},{'u',0x20},{'[',0x21},{'i',0x22},{'p',0x23},
+            {'l',0x25},{'j',0x26},{39,0x27},{'k',0x28},{';',0x29},{92,0x2A},{',',0x2B},
+            {'/',0x2C},{'n',0x2D},{'m',0x2E},{'.',0x2F},{' ',0x31},{96,0x32},
+        };
+        int ch = (unsigned char)name[0] >= 'A' && (unsigned char)name[0] <= 'Z' ? (unsigned char)name[0] + 32 : (unsigned char)name[0];
+        *charcode = ch;
+        *keycode = 0;
+        for (size_t i = 0; i < sizeof keys / sizeof keys[0]; i++)
+            if (keys[i].ch == ch) { *keycode = keys[i].key; break; }
+        return 1;
+    }
+    return 0;
+}
+
+static void script_key_event(const char *name, int down) {
+    int key = 0, ch = 0;
+    if (!script_key(name, &key, &ch)) rt_fatal("bad script key: %s", name);
+    set_key(key, down);
+    uint32_t msg = ((uint32_t)(key & 0xFF) << 8) | (uint32_t)(ch & 0xFF);
+    push_event(down ? evKeyDown : evKeyUp, msg, modBtnState);
+}
+
+void script_tick(void) {
+    while (script_pos < script_n && now_ms() >= script_wait_until) {
+        char *l = script_lines[script_pos++];
+        char arg[256] = {0};
+        int x, y;
+        if (sscanf(l, "wait %d", &x) == 1) {
+            script_wait_until = now_ms() + x * 1000.0 / 60.0;
+        } else if (!strncmp(l, "type ", 5)) {
+            for (const char *p = l + 5; *p; p++) {
+                push_event(evKeyDown, (uint8_t)*p, modBtnState);
+                push_event(evKeyUp, 0, modBtnState);
+            }
+        } else if (!strncmp(l, "key ", 4)) {
+            const char *name = l + 4;
+            struct { const char *name; int code, ch; } keys[] = {
+                {"left", 0x7B, 0x1C}, {"right", 0x7C, 0x1D}, {"down", 0x7D, 0x1F}, {"up", 0x7E, 0x1E}
+            };
+            for (int i = 0; i < 4; i++)
+                if (!strcmp(name, keys[i].name)) {
+                    rt_measure_input();
+                    push_event(evKeyDown, (keys[i].code << 8) | keys[i].ch, modBtnState);
+                }
+            if (!strcmp(name, "left") || !strcmp(name, "right") || !strcmp(name, "down") || !strcmp(name, "up")) continue;
+            script_key_event(name, 1);
+            script_key_event(name, 0);
+        } else if (!strncmp(l, "keydown ", 8)) {
+            script_key_event(l + 8, 1);
+        } else if (!strncmp(l, "keyup ", 6)) {
+            script_key_event(l + 6, 0);
+        } else if (sscanf(l, "trace %d", &x) == 1) {
+            rt_trace_traps = x;
+        } else if (sscanf(l, "menucmd %d", &x) == 1) {
+            if (x == 0xF001) plat_set_ui_scale(2);
+            else if (x == 0xF002) plat_set_ui_scale(3);
+            else rt_fatal("unknown native menu command: %s", l);
+        } else if (!strcmp(l, "wmclose")) {
+            if (!plat_headless) request_close(host(main_id));
+        } else if (sscanf(l, "scale %d", &x) == 1) {
+            plat_set_ui_scale(x);
+        } else if (sscanf(l, "cmd %255s", arg) == 1) {
+            push_event(evKeyDown, (uint8_t)arg[0], modBtnState | modCmdKey);
+        } else if (sscanf(l, "menu %d %d", &x, &y) == 2) {
+            plat_post_mouse_down((Point){0, 0}, 0, inMenuBar, ((uint32_t)x << 16) | (uint16_t)y);
+        } else if (!strncmp(l, "close ", 6)) {
+            uint32_t w = script_window(l + 6);
+            Rect c = wm_content_global(w);
+            plat_post_mouse_down((Point){c.top, c.left}, w, inGoAway, 0);
+        } else if (!strncmp(l, "resize ", 7)) {
+            char title[256];
+            snprintf(title, sizeof title, "%s", l + 7);
+            char *hs = strrchr(title, ' ');
+            if (!hs) rt_fatal("bad script line: %s", l);
+            *hs = 0;
+            char *ws = strrchr(title, ' ');
+            if (!ws) rt_fatal("bad script line: %s", l);
+            *ws = 0;
+            uint32_t w = script_window(title);
+            Rect c = wm_content_global(w);
+            plat_post_mouse_down((Point){c.top, c.left}, w, inGrow, ((uint32_t)atoi(hs + 1) << 16) | (uint16_t)atoi(ws + 1));
+        } else if (!strncmp(l, "waitdialog ", 11)) {
+            int wantw = 0, wanth = 0, timeout = 600;
+            int fields = sscanf(l, "waitdialog %d %d %d", &wantw, &wanth, &timeout);
+            if (fields < 2) rt_fatal("bad script line: %s", l);
+            uint32_t front = wm_front();
+            int actualw = 0, actualh = 0;
+            if (front) {
+                Rect r = wm_content_global(front);
+                actualw = r.right - r.left;
+                actualh = r.bottom - r.top;
+            }
+            if (!front || !dialog_is(front) || actualw != wantw || actualh != wanth) {
+                if (script_wait_timed_out(timeout))
+                    rt_fatal("script: timed out waiting for dialog %dx%d: front is %dx%d", wantw, wanth, actualw, actualh);
+            } else {
+                script_wait_done();
+            }
+        } else if (!strncmp(l, "waitpixel ", 10)) {
+            unsigned want = 0;
+            int timeout = 600, fields = sscanf(l, "waitpixel %d %d %x %d", &x, &y, &want, &timeout);
+            if (fields < 3) rt_fatal("bad script line: %s", l);
+            uint32_t actual = wm_screen_pixel(x, y) & 0xFFFFFF;
+            if (actual != (want & 0xFFFFFF)) {
+                if (script_wait_timed_out(timeout))
+                    rt_fatal("script: timed out waiting for pixel %d %d: got %06X", x, y, actual);
+            } else {
+                script_wait_done();
+            }
+        } else if (sscanf(l, "click %d %d", &x, &y) == 2) {
+            mouse.h = (int16_t)x;
+            mouse.v = (int16_t)y;
+            button = 1;
+            push_event(evMouseDown, 0, 0);
+            button = 0;
+            push_event(evMouseUp, 0, modBtnState);
+        } else if (sscanf(l, "mousedown %d %d", &x, &y) == 2) {
+            mouse.h = (int16_t)x;
+            mouse.v = (int16_t)y;
+            button = 1;
+            push_event(evMouseDown, 0, 0);
+        } else if (sscanf(l, "mousemove %d %d", &x, &y) == 2) {
+            mouse.h = (int16_t)x;
+            mouse.v = (int16_t)y;
+        } else if (!strcmp(l, "mouseup")) {
+            button = 0;
+            push_event(evMouseUp, 0, modBtnState);
+        } else if (sscanf(l, "lagreport %255s", arg) == 1) {
+            if (!rt_measure_report(arg)) rt_fatal("cannot write lag report %s", arg);
+        } else if (sscanf(l, "screenshot %255s", arg) == 1) {
+            rt_lag("screenshot %s", arg);
+            plat_screenshot(arg);
+        } else if (sscanf(l, "dumpwindows %255s", arg) == 1) {
+            dump_windows(arg);
+        } else if (!strcmp(l, "quit")) {
+            rt_log("script: quit");
+            plat_shutdown();
+            exit(0);
+        } else {
+            rt_fatal("bad script line: %s", l);
+        }
+    }
+    if (script_exit_when_done && script_lines && script_pos >= script_n && now_ms() >= script_wait_until) {
+        rt_log("script: finished");
+        exit(0);
+    }
+}
+
+/* ---- screenshot and clipboard -------------------------------------------------------------- */
+/* The Mac screen as a Mac would show it: windows in their stacking order over the desktop. */
+void plat_screenshot(const char *path) {
+    FILE *f = fopen(path, "wb");
+    if (!f) return;
+    int w = SCREEN_W, h = SCREEN_H, row = w * 3, pad = (4 - row % 4) % 4;
+    uint32_t size = 54 + (uint32_t)(row + pad) * (uint32_t)h;
+    uint8_t hdr[54] = {'B', 'M'};
+    memcpy(hdr + 2, &size, 4);
+    hdr[10] = 54;
+    hdr[14] = 40;
+    memcpy(hdr + 18, &w, 4);
+    memcpy(hdr + 22, &h, 4);
+    hdr[26] = 1;
+    hdr[28] = 24;
+    fwrite(hdr, 1, 54, f);
+    for (int yy = h - 1; yy >= 0; yy--) {
+        for (int xx = 0; xx < w; xx++) {
+            uint32_t c = wm_screen_pixel(xx, yy);
+            uint8_t px[3] = {(uint8_t)c, (uint8_t)(c >> 8), (uint8_t)(c >> 16)};
+            fwrite(px, 1, 3, f);
+        }
+        static const uint8_t z[4] = {0};
+        fwrite(z, 1, pad, f);
+    }
+    fclose(f);
+    rt_log("script: screenshot %s", path);
+}
+
+/* Clipboard text: Mac Roman CR <-> UTF-8 LF (the Linux desktop clipboard). */
+void plat_clipboard_set(const char *mac_text, int n) {
+    if (plat_headless) return;
+    char *out = (char *)malloc((size_t)n * 3 + 1);
+    if (!out) return;
+    int o = 0;
+    for (int i = 0; i < n; i++) {
+        if (mac_text[i] == '\r') {
+            if (o + 1 >= (int)((size_t)n * 3 + 1)) break;
+            out[o++] = '\n';
+        } else {
+            o = utf8_put(out, n * 3 + 1, o, mac_roman_unicode((unsigned char)mac_text[i]));
+        }
+    }
+    out[o] = 0;
+    SDL_SetClipboardText(out);
+    free(out);
+}
+
+int plat_clipboard_get(char **mac_text) {
+    *mac_text = NULL;
+    if (plat_headless) return 0;
+    char *utf = SDL_GetClipboardText();
+    if (!utf) return 0;
+    size_t cap = strlen(utf) + 1;
+    char *out = (char *)malloc(cap ? cap : 1);
+    if (!out) {
+        SDL_free(utf);
+        return 0;
+    }
+    int n = 0;
+    const char *p = utf;
+    while (*p) {
+        uint32_t cp = utf8_next(&p);
+        if (cp == '\r') {
+            if (*p == '\n') p++;
+            out[n++] = '\r';
+        } else if (cp == '\n') {
+            out[n++] = '\r';
+        } else {
+            out[n++] = (char)mac_roman_from_unicode(cp);
+        }
+    }
+    out[n] = 0;
+    SDL_free(utf);
+    *mac_text = out;
+    return n;
+}
+
+void plat_beep(void) {
+    if (plat_headless) return;
+    if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) return;
+    SDL_AudioSpec want, got;
+    SDL_zero(want);
+    want.freq = 8000;
+    want.format = AUDIO_U8;
+    want.channels = 1;
+    want.samples = 256;
+    want.callback = NULL;
+    SDL_AudioDeviceID dev = SDL_OpenAudioDevice(NULL, 0, &want, &got, 0);
+    if (!dev) return;
+    int n = 8000 * 90 / 1000;
+    uint8_t *buf = (uint8_t *)malloc((size_t)n);
+    if (!buf) {
+        SDL_CloseAudioDevice(dev);
+        return;
+    }
+    for (int i = 0; i < n; i++) buf[i] = ((i * 800 / 8000) & 1) ? 220 : 40;
+    SDL_QueueAudio(dev, buf, (Uint32)n);
+    SDL_PauseAudioDevice(dev, 0);
+    free(buf);
+    for (int i = 0; i < 40 && SDL_GetQueuedAudioSize(dev) > 0; i++) SDL_Delay(5);
+    SDL_CloseAudioDevice(dev);
+}

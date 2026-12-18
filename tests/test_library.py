@@ -59,9 +59,23 @@ class ConfigTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             g = config.load(game_dir(tmp))
         self.assertEqual((g.name, g.exe, g.scale), ("Test Game", "testgame", 2))
-        self.assertEqual((g.controls, g.backend, g.screen_depth), ("classic", "win32", 32))
+        self.assertEqual((g.controls, g.backend, g.screen_depth), ("classic", "auto", 32))
         self.assertIsNone(g.cpu)
         self.assertEqual(g.m68k.patches, [])
+
+    def test_exe_path_matches_the_host_platform(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            g = config.load(game_dir(tmp))
+        suffix = ".exe" if os.name == "nt" else ""
+        self.assertEqual(g.exe_path, os.path.join(tmp, "testgame" + suffix))
+
+    def test_backend_choices(self):
+        for backend in ("auto", "win32", "sdl2"):
+            with self.subTest(backend=backend), tempfile.TemporaryDirectory() as tmp:
+                g = config.load(game_dir(tmp, MINIMAL + f'[runtime]\nbackend = "{backend}"\n'))
+                self.assertEqual(g.backend, backend)
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(config.ConfigError):
+            config.load(game_dir(tmp, MINIMAL + '[runtime]\nbackend = "quartz"\n'))
 
     def test_local_file_overrides_the_source(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -385,10 +399,24 @@ class SurveyTest(unittest.TestCase):
         self.assertEqual(traps.trap_name(0xAB1D), "QDExtensions")
 
 
+class BuildBackendTest(unittest.TestCase):
+    def test_backend_resolution(self):
+        from centris import build
+        if os.name == "nt":
+            expected = ("win32", "win32", "sdl2")
+        else:
+            expected = ("sdl2", "sdl2", "sdl2")
+        self.assertEqual((build.resolve_backend("auto"), build.resolve_backend("win32"),
+                          build.resolve_backend("sdl2")), expected)
+
+
 class RuntimeCheckTest(unittest.TestCase):
     def runtime_sources(self):
         runtime = os.path.join(ROOT, "runtime")
-        return {f for f in os.listdir(runtime) if f.endswith(".c") and f != "plat_sdl.c"}
+        excluded = {"plat_sdl.c"}
+        if os.name != "nt":
+            excluded.add("plat_win32.c")
+        return {f for f in os.listdir(runtime) if f.endswith(".c") and f not in excluded}
 
     def test_every_runtime_source_is_compiled_for_both_cpus(self):
         from centris import build as build_mod
@@ -405,12 +433,20 @@ class RuntimeCheckTest(unittest.TestCase):
                 self.assertIn("LAYOUT_CODE_BASE", f.read())
             return subprocess.CompletedProcess(cmd, 0, "", "")
 
+        sdl = {"include": "sdl-include", "lib": "sdl-lib", "dll": "sdl-dll"}
+        freetype = {"include": "freetype-include", "cflags": [], "libs": ["-lfreetype"]}
+        if os.name == "nt":
+            sdl_ctx = mock.patch.object(runtime_check, "find_sdl2", side_effect=build_mod.BuildError("no SDL"))
+            expected = self.runtime_sources()
+        else:
+            sdl_ctx = mock.patch.object(runtime_check, "find_sdl2", return_value=sdl)
+            expected = self.runtime_sources() | {"plat_sdl.c"}
         with mock.patch.object(runtime_check, "find_gcc", return_value="gcc"), \
-                mock.patch.object(runtime_check, "find_sdl2", side_effect=build_mod.BuildError("no SDL")), \
+                sdl_ctx, \
+                mock.patch.object(runtime_check, "find_freetype", return_value=freetype), \
                 mock.patch.object(build_mod.subprocess, "run", side_effect=fake_run):
             checked = runtime_check.check()
 
-        expected = self.runtime_sources()
         self.assertEqual(checked, len(expected) * 2)
         seen = {}
         for cmd in calls:
@@ -430,8 +466,10 @@ class RuntimeCheckTest(unittest.TestCase):
             return subprocess.CompletedProcess(cmd, 0, "", "")
 
         sdl = {"include": "sdl-include", "lib": "sdl-lib", "dll": "sdl-dll"}
+        freetype = {"include": "freetype-include", "cflags": [], "libs": ["-lfreetype"]}
         with mock.patch.object(runtime_check, "find_gcc", return_value="gcc"), \
                 mock.patch.object(runtime_check, "find_sdl2", return_value=sdl), \
+                mock.patch.object(runtime_check, "find_freetype", return_value=freetype), \
                 mock.patch.object(build_mod.subprocess, "run", side_effect=fake_run):
             checked = runtime_check.check()
 
@@ -451,8 +489,15 @@ class RuntimeCheckTest(unittest.TestCase):
         def fake_run(cmd, capture_output, text):
             return subprocess.CompletedProcess(cmd, 1, "", "boom")
 
+        sdl = {"include": "sdl-include", "lib": "sdl-lib", "dll": "sdl-dll"}
+        freetype = {"include": "freetype-include", "cflags": [], "libs": ["-lfreetype"]}
+        if os.name == "nt":
+            sdl_ctx = mock.patch.object(runtime_check, "find_sdl2", side_effect=build_mod.BuildError("no SDL"))
+        else:
+            sdl_ctx = mock.patch.object(runtime_check, "find_sdl2", return_value=sdl)
         with mock.patch.object(runtime_check, "find_gcc", return_value="gcc"), \
-                mock.patch.object(runtime_check, "find_sdl2", side_effect=build_mod.BuildError("no SDL")), \
+                sdl_ctx, \
+                mock.patch.object(runtime_check, "find_freetype", return_value=freetype), \
                 mock.patch.object(build_mod.subprocess, "run", side_effect=fake_run), \
                 self.assertRaises(build_mod.BuildError) as cm:
             runtime_check.check()

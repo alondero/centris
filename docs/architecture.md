@@ -10,7 +10,7 @@ your copy of the game (.sit, disk image, ...)
 <game>/build/gen/*.c, layout.h, game.c     one C function per original function
         │  gcc, together with runtime/*.c and the game's hooks
         ▼
-<game>/<game>.exe                          a native program; no emulator inside
+<game>/<game>.exe (Windows) or <game>/<game> (Linux)   a native program; no emulator inside
 ```
 
 ## The two halves
@@ -40,12 +40,12 @@ your copy of the game (.sit, disk image, ...)
 | `core.c` | start-up, command line, trap dispatch, logging |
 | `core_m68k.c` / `core_ppc.c` | the CPU-specific part: register state, indirect calls, calls back into the game, PowerPC import binding |
 | `cpu.h`, `ppc.h` | what the generated C is written in: register macros, big-endian memory access, flag helpers |
-| `mm.c`, `rsrc.c`, `file.c` | Memory, Resource and File Managers |
+| `mm.c`, `rsrc.c`, `file.c`, `file_posix.inc` | Memory, Resource and File Managers (POSIX file backend) |
 | `qd.c`, `qd_region.c`, `qd_text.c` | QuickDraw: ports, pixel maps, regions, pictures, text |
 | `wm.c`, `menu.c`, `dialog.c`, `control.c`, `te.c`, `list.c`, `event.c` | windows, menus, dialogs, controls, text editing, lists, events |
 | `sound.c`, `sane.c`, `misc.c`, `extras.c` | Sound Manager, numerics, the long tail of small traps |
 | `ppc_imports.inc`, `ppc_custom.c` | PowerPC: the system library functions by name |
-| `plat_host_win32.inc`, `plat_win32.c`, `plat_sdl.c` | the host: native windows and menus, input, sound output, the script driver |
+| `plat_host_win32.inc`, `plat_win32.c`, `plat_host_posix.inc`, `plat_sdl.c`, `os_compat.h` | the host: native windows/menus or SDL2 windows, input, sound output, file dialogs, the script driver, small OS differences |
 
 The runtime is compiled per game rather than shipped as a prebuilt library, because two things
 are fixed at compile time: the CPU (`-DRT_CPU_PPC=0/1`) and the game's memory layout (`layout.h`).
@@ -106,9 +106,15 @@ scaled by an integer factor, and the Mac menu bar as a real native menu bar.
 Everything the runtime needs from the operating system goes through the `plat_*` functions
 declared in `runtime.h` (create/move/show a window, present its pixels, post an event, play
 samples, show a file dialog, the clock). `plat_host_win32.inc` implements them for Win32, with an
-SDL2 variant for window contents. A port to another host, or a different presenter (filtering,
-GPU upscaling), replaces only this layer. See `docs/prior-art.md` for why the renderer is not a
-separate library.
+SDL2 variant for window contents. `plat_host_posix.inc` implements them for Linux with SDL2: each
+Mac window is an SDL window, the main window reserves the top rows of its client area for an
+in-window menu bar, and drop-down/pop-up menus are drawn as overlays so they do not depend on
+native popup positioning on X11 or Wayland. System text is rasterised with FreeType when a program has no `NFNT`/`FONT`
+resources, sound uses SDL2 audio, and file dialogs use `zenity` or `kdialog` when available
+(falling back to the data folder in scripted runs). The POSIX File Manager mirrors Mac names
+case-insensitively and keeps Finder type/creator bytes in a hidden `.<name>.macfinder` sidecar.
+A port to another host, or a different presenter (filtering, GPU upscaling), replaces only this
+layer. See `docs/prior-art.md` for why the renderer is not a separate library.
 
 ## Where game-specific behaviour goes
 
@@ -136,4 +142,7 @@ A new `if (game == …)` in the runtime is never the answer; add a hook instead.
 
 In `--headless` runs time is virtual: it advances only when the game waits for an event, sleeps,
 or polls the clock (one millisecond per poll). The wall clock is never read, so a scripted run
-produces the same screenshots on any machine, which lets tests compare images exactly.
+produces the same screenshots on any machine, which lets tests compare images exactly. Both the
+Win32 and POSIX hosts share the same script driver, input queue, virtual clock and BMP screenshot
+writer, so headless behaviour matches across Windows and Linux (system-font glyphs can differ
+because Windows uses GDI and Linux uses the system FreeType fonts).

@@ -5,7 +5,9 @@ C hooks and its own tests. It builds against a checkout of Centris. The loop is:
 new → survey → build → run with a script → fix what is missing → repeat**.
 
 The commands below assume this library is checked out at `D:\src\centris` and the new project
-sits beside it at `D:\src\crystalquest`. Adjust the paths to suit.
+sits beside it at `D:\src\crystalquest`. Adjust the paths to suit. On Linux, use `.venv/bin/python`
+(or `python3`) and POSIX paths instead; on Linux the build needs gcc/clang, `pkg-config`, SDL2 and
+FreeType development files, and the executable has no `.exe` suffix.
 
 ## 1. Look inside your copy
 
@@ -181,6 +183,8 @@ In the library checkout:
 .venv\Scripts\python -m unittest discover -s tests -v
 .venv\Scripts\python -m ruff check .
 ```
+
+On Linux use `.venv/bin/python` (or `python3`) for the same commands.
 
 In the game project, run its own tests. A change to the runtime is a library change, so run both:
 the library tests, then the tests of every game project that uses the runtime. A fix for one game

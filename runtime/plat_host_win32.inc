@@ -45,6 +45,10 @@ static double now_ms(void) {
 
 uint32_t plat_ticks(void) { return (uint32_t)(uint64_t)(now_ms() * 60.0 / 1000.0); }
 
+uint32_t plat_uptime_ms(void) {
+    return plat_headless ? (uint32_t)(uint64_t)virtual_ms : GetTickCount();
+}
+
 void plat_sleep_ms(int ms) {
     if (ms <= 0) return;
     if (plat_headless) virtual_ms += ms;

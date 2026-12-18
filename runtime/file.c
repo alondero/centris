@@ -1,6 +1,7 @@
 /* File Manager (data forks only) and Standard File, backed by host directories.
  * Volume reference 0/-1 is the game's data folder; Standard File registers any other
  * folder the user picks as a working-directory reference number. */
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include "runtime.h"
@@ -637,3 +638,7 @@ int16_t ppc_FindFolder(int16_t vref, uint32_t folderType, int create, uint32_t o
     if (outDirID) WR32(outDirID, 2);
     return noErr;
 }
+#else
+#include "runtime.h"
+#include "file_posix.inc"
+#endif
