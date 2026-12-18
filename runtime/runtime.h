@@ -210,6 +210,10 @@ int pstr_eq_ci(uint32_t p, const char *s);
 #define LM_JIODone 0x8FC
 #define LM_FinderName 0x2E0
 
+/* Gestalt returns 0 and writes *value on success, or gestaltUndefSelectorErr (-5551)
+ * and writes 0 when the selector is unknown. Shared by the 68k trap and PPC import. */
+int gestalt_query(uint32_t selector, uint32_t *value);
+
 /* ---- memory manager ------------------------------------------------------------- */
 enum { noErr = 0, memFullErr = -108, nilHandleErr = -109, memWZErr = -111, resNotFound = -192,
        fnfErr = -43, eofErr = -39, ioErr = -36, dupFNErr = -48, paramErr = -50, rfNumErr = -51,

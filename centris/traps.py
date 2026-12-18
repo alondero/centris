@@ -98,6 +98,28 @@ TB = {
     0x225: "DisposeCIcon", 0x227: "GetMaxDevice", 0x229: "GetDeviceList", 0x22A: "GetMainDevice",
     0x231: "SetGDevice", 0x232: "GetGDevice", 0x245: "NewCWindow", 0x246: "GetNewCWindow",
     0x252: "HighLevelFSDispatch", 0x31D: "QDExtensions", 0x3FF: "DebugStr",
+
+    0x036: "GetMaskTable", 0x038: "CalcMask", 0x039: "SeedFill", 0x064: "ColorBit", 0x07E: "AddPt",
+    0x07F: "SubPt", 0x08E: "SpaceExtra", 0x0AC: "Pt2Rect", 0x0B2: "EraseRoundRect",
+    0x0B3: "InvertRoundRect", 0x0B4: "FillRoundRect", 0x0B9: "EraseOval", 0x0BA: "InvertOval",
+    0x0BB: "FillOval", 0x0BE: "FrameArc", 0x0BF: "PaintArc", 0x0C0: "EraseArc", 0x0C1: "InvertArc",
+    0x0C2: "FillArc", 0x0C3: "PtToAngle", 0x0C4: "AngleFromSlope", 0x0C6: "FramePoly",
+    0x0C7: "PaintPoly", 0x0C8: "ErasePoly", 0x0C9: "InvertPoly", 0x0CA: "FillPoly", 0x0CB: "OpenPoly",
+    0x0CC: "ClosePoly", 0x0CD: "KillPoly", 0x0CE: "OffsetPoly", 0x0D2: "FrameRgn", 0x0D3: "PaintRgn",
+    0x0D4: "EraseRgn", 0x0D5: "InvertRgn", 0x0D6: "FillRgn", 0x0DA: "OpenRgn", 0x0DB: "CloseRgn",
+    0x0E1: "InsetRgn", 0x0E3: "EqualRgn", 0x0E7: "XorRgn", 0x0E9: "RectInRgn", 0x0F2: "PicComment",
+    0x0F3: "OpenPicture", 0x0F4: "ClosePicture", 0x0F8: "ScalePt", 0x0F9: "MapPt", 0x0FA: "MapRect",
+    0x0FB: "MapRgn", 0x0FC: "MapPoly", 0x1B8: "GetPattern", 0x201: "InitCPort", 0x202: "CloseCPort",
+    0x203: "NewPixMap", 0x204: "DisposePixMap", 0x205: "CopyPixMap", 0x206: "SetPortPix",
+    0x209: "CopyPixPat", 0x20D: "MakeRGBPat", 0x20E: "FillCRect", 0x20F: "FillCOval",
+    0x210: "FillCRoundRect", 0x211: "FillCArc", 0x212: "FillCRgn", 0x213: "FillCPoly",
+    0x216: "SetCPixel", 0x217: "GetCPixel", 0x218: "GetCTable", 0x220: "OpenCPicture", 0x221: "OpColor",
+    0x222: "HiliteColor", 0x223: "CharExtra", 0x224: "DisposeCTable", 0x228: "GetCTSeed",
+    0x22C: "TestDeviceAttribute", 0x22D: "SetDeviceAttribute", 0x22E: "InitGDevice",
+    0x22F: "NewGDevice", 0x230: "DisposeGDevice", 0x233: "Color2Index", 0x234: "Index2Color",
+    0x235: "InvertColor", 0x236: "RealColor", 0x237: "GetSubTable", 0x238: "UpdatePixMap",
+    0x240: "QDError", 0x24E: "SetStdCProcs", 0x24F: "CalcCMask", 0x250: "SeedCFill",
+    0x251: "CopyDeepMask",
 }
 
 
