@@ -163,6 +163,16 @@ def extract(source_path):
     }
 ```
 
+To pin the release you verified against, build once, hash the extracted application forks, and
+commit the values in `game.toml` under `[source]` as `rsrc_sha256` and, when present,
+`data_sha256`. Later builds stop with a `SourceError` if extraction or a cached `build/` copy
+does not match:
+
+```powershell
+Get-FileHash build\app.rsrc -Algorithm SHA256
+Get-FileHash build\app.data -Algorithm SHA256
+```
+
 ## 9. Keep it green
 
 In the library checkout:

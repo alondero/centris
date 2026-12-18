@@ -1,6 +1,6 @@
 [project]
 name = "centris"
-version = "0.1.0"
+version = "0.2.0"
 description = "Static recompiler and Toolbox runtime for classic (68k and PowerPC) Macintosh programs"
 readme = "README.md"
 license = { text = "MIT" }

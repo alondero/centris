@@ -21,6 +21,10 @@ default_save = "{name}.save"
 # file. It is not committed; set the real path in game.local.toml or pass --source to the build.
 archive = "{archive}"
 {app_line}
+# Optional release fingerprints: hash build/app.rsrc (and build/app.data when present) after a
+# build, then uncomment and commit the values to reject other releases or a corrupted cache.
+# rsrc_sha256 = "64 hexadecimal characters"
+# data_sha256 = "64 hexadecimal characters"
 
 # Documents the game opens at run time are copied into the data folder:
 # [[source.files]]

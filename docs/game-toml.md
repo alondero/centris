@@ -21,6 +21,8 @@ copy of the game is). It is ignored by git.
 | `archive` | Your copy of the original: a StuffIt or Compact Pro archive, a DiskCopy or raw HFS disk image, a MacBinary or AppleDouble file. Relative to the game folder. Overridden by `--source` and by the `CENTRIS_SOURCE` environment variable. |
 | `app` | The application inside it, as a colon path (`"Example App 1.0:Example App"`) or just its last part. Needed only when there are several; `centris inspect` lists them. |
 | `extract` | A Python script for unusual packaging (installers, nested archives). It defines `extract(source_path)` returning `{"rsrc": bytes, "data": bytes or None, "files": {relative_path: bytes}}`. See the `extract` section of the [porting guide](porting-guide.md). |
+| `rsrc_sha256` | Optional SHA-256 fingerprint (64 hexadecimal characters) of the extracted application resource fork, `build/app.rsrc`. The build stops if the extracted bytes differ. |
+| `data_sha256` | Optional SHA-256 fingerprint (64 hexadecimal characters) of the extracted application data fork, `build/app.data`. The build stops if the application has no data fork or the bytes differ. |
 
 `[[source.files]]` (repeatable) copies documents the game opens at run time into the data folder:
 

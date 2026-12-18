@@ -20,7 +20,7 @@ projects build against a checkout of this library. See the [porting guide](docs/
 
 ## Status
 
-Version 0.1. The library runs 68000/68020 programs built from near-model `CODE` resources, and
+Version 0.2. The library runs 68000/68020 programs built from near-model `CODE` resources, and
 PowerPC programs in PEF containers. The runtime implements over 400 Toolbox calls and over 250
 PowerPC library functions. It has been exercised through real programs, which live in their own
 repositories.

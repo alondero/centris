@@ -2,6 +2,7 @@
 
     python -m unittest discover -s tests -v
 """
+import hashlib
 import os
 import struct
 import sys
@@ -78,6 +79,27 @@ class ConfigTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, self.assertRaises((config.ConfigError, ValueError)):
             config.load(game_dir(tmp, text))
 
+    def test_source_fingerprints_are_accepted_and_lower_cased(self):
+        pins = (
+            "6dd9804d893668f86ad69275a19b96fb12be3fd2416440ddee036a16c94ad2b8",
+            "c519a738653bb2c3b714423ffb2451957acc05873ce1168585ddbd5c41594166",
+        )
+        text = (MINIMAL + '[source]\narchive = "game.sit"\n'
+                f'rsrc_sha256 = "{pins[0].upper()}"\ndata_sha256 = "{pins[1].upper()}"\n')
+        with tempfile.TemporaryDirectory() as tmp:
+            g = config.load(game_dir(tmp, text))
+        self.assertEqual((g.source.rsrc_sha256, g.source.data_sha256), pins)
+
+    def test_source_fingerprints_must_be_64_hex_characters(self):
+        bad_values = ("0" * 63, "g" * 64, 1234)
+        for key in ("rsrc_sha256", "data_sha256"):
+            for value in bad_values:
+                with self.subTest(key=key, value=value), tempfile.TemporaryDirectory() as tmp:
+                    text = MINIMAL + f"[source]\n{key} = {value!r}\n"
+                    with self.assertRaises(config.ConfigError) as cm:
+                        config.load(game_dir(tmp, text))
+                    self.assertIn(key, str(cm.exception))
+
     def test_screen_depth_is_validated(self):
         with tempfile.TemporaryDirectory() as tmp, self.assertRaises(config.ConfigError):
             config.load(game_dir(tmp, MINIMAL + '[runtime]\nscreen_depth = 16\n'))
@@ -91,6 +113,166 @@ class ConfigTest(unittest.TestCase):
         self.assertIn("nope.sit", str(cm.exception))
         self.assertIn("--source", str(cm.exception))
         self.assertIn("game.local.toml", str(cm.exception))
+
+
+PIN_RSRC = b"resource fork bytes for pinning"
+PIN_DATA = b"powerpc data fork bytes"
+PIN_RSRC_SHA256 = "6dd9804d893668f86ad69275a19b96fb12be3fd2416440ddee036a16c94ad2b8"
+PIN_DATA_SHA256 = "c519a738653bb2c3b714423ffb2451957acc05873ce1168585ddbd5c41594166"
+PIN_EXTRACT = """import os
+
+
+def extract(source_path):
+    here = os.path.dirname(__file__)
+    with open(os.path.join(here, "rsrc.bin"), "rb") as f:
+        out = {"rsrc": f.read()}
+    data = os.path.join(here, "data.bin")
+    if os.path.exists(data):
+        with open(data, "rb") as f:
+            out["data"] = f.read()
+    return out
+"""
+
+
+def write_pin_config(tmp, rsrc_sha256=None, data_sha256=None):
+    lines = [
+        "[game]",
+        'name = "Test Game"',
+        'exe = "testgame"',
+        "",
+        "[source]",
+        'archive = "original.sit"',
+        'extract = "extract.py"',
+    ]
+    if rsrc_sha256 is not None:
+        lines.append(f'rsrc_sha256 = "{rsrc_sha256}"')
+    if data_sha256 is not None:
+        lines.append(f'data_sha256 = "{data_sha256}"')
+    with open(os.path.join(tmp, "game.toml"), "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+
+
+def pinned_project(tmp, rsrc=PIN_RSRC, data=PIN_DATA, rsrc_sha256=PIN_RSRC_SHA256,
+                   data_sha256=PIN_DATA_SHA256):
+    with open(os.path.join(tmp, "original.sit"), "wb") as f:
+        f.write(b"placeholder source")
+    with open(os.path.join(tmp, "rsrc.bin"), "wb") as f:
+        f.write(rsrc)
+    if data is not None:
+        with open(os.path.join(tmp, "data.bin"), "wb") as f:
+            f.write(data)
+    with open(os.path.join(tmp, "extract.py"), "w", encoding="utf-8") as f:
+        f.write(PIN_EXTRACT)
+    write_pin_config(tmp, rsrc_sha256, data_sha256)
+
+
+class SourcePinTest(unittest.TestCase):
+    def test_correct_pins_pass_and_write_both_forks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pinned_project(tmp)
+            rsrc_path, data_path = extract.ensure_inputs(config.load(tmp))
+            with open(rsrc_path, "rb") as f:
+                self.assertEqual(f.read(), PIN_RSRC)
+            with open(data_path, "rb") as f:
+                self.assertEqual(f.read(), PIN_DATA)
+
+    def test_wrong_resource_pin_reports_expected_and_actual(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pinned_project(tmp, rsrc_sha256="0" * 64)
+            with self.assertRaises(extract.SourceError) as cm:
+                extract.ensure_inputs(config.load(tmp))
+            self.assertFalse(os.path.exists(os.path.join(tmp, "build", "app.rsrc")))
+        message = str(cm.exception)
+        self.assertIn("0" * 64, message)
+        self.assertIn(PIN_RSRC_SHA256, message)
+        self.assertIn("resource fork", message)
+        self.assertIn("original.sit", message)
+
+    def test_wrong_data_pin_reports_expected_and_actual(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pinned_project(tmp, data_sha256="1" * 64)
+            with self.assertRaises(extract.SourceError) as cm:
+                extract.ensure_inputs(config.load(tmp))
+        message = str(cm.exception)
+        self.assertIn("1" * 64, message)
+        self.assertIn(PIN_DATA_SHA256, message)
+        self.assertIn("data fork", message)
+        self.assertIn("original.sit", message)
+
+    def test_pinned_data_fork_must_exist(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pinned_project(tmp, data=None)
+            with self.assertRaises(extract.SourceError) as cm:
+                extract.ensure_inputs(config.load(tmp))
+        self.assertIn("data", str(cm.exception).lower())
+
+    def test_mismatch_keeps_previously_good_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pinned_project(tmp)
+            g = config.load(tmp)
+            extract.ensure_inputs(g)
+            with open(os.path.join(tmp, "rsrc.bin"), "wb") as f:
+                f.write(b"tampered resource fork bytes")
+            with self.assertRaises(extract.SourceError):
+                extract.ensure_inputs(g, force=True)
+            with open(os.path.join(tmp, "build", "app.rsrc"), "rb") as f:
+                self.assertEqual(f.read(), PIN_RSRC)
+
+    def test_corrupted_cached_resource_fork_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pinned_project(tmp)
+            g = config.load(tmp)
+            extract.ensure_inputs(g)
+            corrupted = b"corrupted cached resource fork"
+            with open(os.path.join(tmp, "build", "app.rsrc"), "wb") as f:
+                f.write(corrupted)
+            with self.assertRaises(extract.SourceError) as cm:
+                extract.ensure_inputs(g)
+        message = str(cm.exception)
+        self.assertIn(PIN_RSRC_SHA256, message)
+        self.assertIn(hashlib.sha256(corrupted).hexdigest(), message)
+        self.assertIn("resource fork", message)
+
+    def test_corrupted_cached_data_fork_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pinned_project(tmp)
+            g = config.load(tmp)
+            extract.ensure_inputs(g)
+            corrupted = b"corrupted cached data fork"
+            with open(os.path.join(tmp, "build", "app.data"), "wb") as f:
+                f.write(corrupted)
+            with self.assertRaises(extract.SourceError) as cm:
+                extract.ensure_inputs(g)
+        message = str(cm.exception)
+        self.assertIn(PIN_DATA_SHA256, message)
+        self.assertIn(hashlib.sha256(corrupted).hexdigest(), message)
+        self.assertIn("data fork", message)
+
+    def test_adding_a_pin_refreshes_extraction(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pinned_project(tmp, rsrc_sha256=None, data_sha256=None)
+            g = config.load(tmp)
+            extract.ensure_inputs(g)
+            replacement = b"second resource fork bytes"
+            with open(os.path.join(tmp, "rsrc.bin"), "wb") as f:
+                f.write(replacement)
+            write_pin_config(tmp, hashlib.sha256(replacement).hexdigest(), None)
+            rsrc_path, _ = extract.ensure_inputs(config.load(tmp))
+            with open(rsrc_path, "rb") as f:
+                self.assertEqual(f.read(), replacement)
+
+    def test_removing_a_pin_refreshes_extraction(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pinned_project(tmp, data_sha256=None)
+            g = config.load(tmp)
+            extract.ensure_inputs(g)
+            replacement = b"second resource fork bytes"
+            with open(os.path.join(tmp, "rsrc.bin"), "wb") as f:
+                f.write(replacement)
+            write_pin_config(tmp)
+            rsrc_path, _ = extract.ensure_inputs(config.load(tmp))
+            with open(rsrc_path, "rb") as f:
+                self.assertEqual(f.read(), replacement)
 
 
 class FormatTest(unittest.TestCase):

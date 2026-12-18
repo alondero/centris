@@ -21,6 +21,8 @@ class Source:
     app: str | None = None          # the application inside it, e.g. "Example App 1.0:Example App"
     extract: str | None = None      # custom extractor script, for unusual installers
     files: list = field(default_factory=list)   # [{from = "Maps:*", to = "maps"}]
+    rsrc_sha256: str | None = None  # expected SHA-256 of the extracted application resource fork
+    data_sha256: str | None = None  # expected SHA-256 of the extracted application data fork
 
 
 @dataclass
@@ -71,6 +73,12 @@ def _hex_bytes(value, where):
         return bytes.fromhex(value.replace(" ", ""))
     except ValueError:
         raise ConfigError(f"{where}: not a hex string: {value!r}") from None
+
+
+def _sha256_pin(value, key):
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", value):
+        raise ConfigError(f"[source] {key}: must be 64 hexadecimal characters")
+    return value.lower()
 
 
 def _patches(items, where):
@@ -127,12 +135,14 @@ def load(path):
         raise ConfigError("[game] cpu must be \"m68k\" or \"ppc\"")
 
     s = raw.get("source", {})
-    _check_keys(s, {"archive", "app", "extract", "files"}, "[source]")
+    _check_keys(s, {"archive", "app", "extract", "files", "rsrc_sha256", "data_sha256"}, "[source]")
     for i, item in enumerate(s.get("files", [])):
         _check_keys(item, {"from", "to"}, f"[[source.files]][{i}]")
         if "from" not in item:
             raise ConfigError(f"[[source.files]][{i}]: missing 'from'")
-    source = Source(s.get("archive"), s.get("app"), s.get("extract"), list(s.get("files", [])))
+    source = Source(s.get("archive"), s.get("app"), s.get("extract"), list(s.get("files", [])),
+                    _sha256_pin(s["rsrc_sha256"], "rsrc_sha256") if "rsrc_sha256" in s else None,
+                    _sha256_pin(s["data_sha256"], "data_sha256") if "data_sha256" in s else None)
 
     r = raw.get("runtime", {})
     _check_keys(r, {"scale", "controls", "backend", "hooks", "init", "enhancements_menu", "screen_depth"}, "[runtime]")

@@ -5,6 +5,7 @@
     build/files/...   documents the game needs at run time, copied into its data folder
 """
 import fnmatch
+import hashlib
 import importlib.util
 import json
 import os
@@ -67,6 +68,20 @@ def _run_generic(game, source):
     return app.rsrc, (app.data if app.is_pef else None), extra
 
 
+def _verify_fork(data, expected, key, fork, where):
+    actual = hashlib.sha256(data).hexdigest()
+    if actual != expected:
+        raise SourceError(
+            f"{where}: {fork} SHA-256 mismatch ({key}): expected {expected}, got {actual}")
+
+
+def _verify_cached_fork(path, expected, key, fork):
+    if not os.path.exists(path):
+        raise SourceError(f"{path}: {fork} is missing, but {key} is configured")
+    with open(path, "rb") as f:
+        _verify_fork(f.read(), expected, key, fork, path)
+
+
 def ensure_inputs(game, source=None, force=False):
     """Extract once; later builds reuse build/ until the source changes or --clean is given.
     Returns (rsrc_path, data_path or None)."""
@@ -79,6 +94,7 @@ def ensure_inputs(game, source=None, force=False):
     if os.path.exists(stamp_path):
         with open(stamp_path, encoding="utf-8") as f:
             stamp = json.load(f)
+    wrote = False
     if stamp and not force and os.path.exists(rsrc_path) and source is None \
             and not os.path.exists(game.path(game.source.archive or "")):
         # already extracted and the original is no longer around: keep using the extracted copy
@@ -87,6 +103,10 @@ def ensure_inputs(game, source=None, force=False):
         src = resolve_source(game, source)
         want = {"source": os.path.abspath(src), "mtime": os.path.getmtime(src), "app": game.source.app,
                 "files": game.source.files, "extract": game.source.extract}
+        if game.source.rsrc_sha256 is not None:
+            want["rsrc_sha256"] = game.source.rsrc_sha256
+        if game.source.data_sha256 is not None:
+            want["data_sha256"] = game.source.data_sha256
         if force or stamp != want or not os.path.exists(rsrc_path):
             if game.source.extract:
                 rsrc, data, extra = _run_custom(game, src)
@@ -94,6 +114,12 @@ def ensure_inputs(game, source=None, force=False):
                 rsrc, data, extra = _run_generic(game, src)
             if not rsrc or len(rsrc) < 16:
                 raise SourceError("the application has no resource fork")
+            if game.source.rsrc_sha256 is not None:
+                _verify_fork(rsrc, game.source.rsrc_sha256, "rsrc_sha256", "resource fork", src)
+            if game.source.data_sha256 is not None:
+                if not data:
+                    raise SourceError(f"{src}: data_sha256 is configured but the application has no data fork")
+                _verify_fork(data, game.source.data_sha256, "data_sha256", "data fork", src)
             os.makedirs(build, exist_ok=True)
             with open(rsrc_path, "wb") as f:
                 f.write(rsrc)
@@ -110,6 +136,12 @@ def ensure_inputs(game, source=None, force=False):
                     f.write(content)
             with open(stamp_path, "w", encoding="utf-8") as f:
                 json.dump(want, f)
+            wrote = True
+    if not wrote:
+        if game.source.rsrc_sha256 is not None:
+            _verify_cached_fork(rsrc_path, game.source.rsrc_sha256, "rsrc_sha256", "resource fork")
+        if game.source.data_sha256 is not None:
+            _verify_cached_fork(data_path, game.source.data_sha256, "data_sha256", "data fork")
     return rsrc_path, (data_path if os.path.exists(data_path) else None)
 
 
