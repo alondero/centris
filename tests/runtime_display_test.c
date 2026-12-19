@@ -590,6 +590,18 @@ static void test_popup_menu_select(void)
     mm_dispose_ptr(title);
 }
 
+static void test_panel_rule(void) {
+    /* An untitled plainDBox (proc 2) with no close box is a borderless overlay panel. */
+    CHECK_EQ(wm_borderless_panel(2, 0, ""), 1);
+    CHECK_EQ(wm_borderless_panel(2, 0, NULL), 1);
+    CHECK_EQ(wm_borderless_panel(2, 0, "HUD"), 0);
+    CHECK_EQ(wm_borderless_panel(2, 1, ""), 0);
+    CHECK_EQ(wm_borderless_panel(1, 0, ""), 0);
+    CHECK_EQ(wm_borderless_panel(0, 0, ""), 0);
+    CHECK_EQ(wm_borderless_panel(3, 0, ""), 0);
+    CHECK_EQ(wm_borderless_panel(5, 0, ""), 0);
+}
+
 static void test_palettes(void) {
     CHECK_EQ(display_depth(), 8);
     Rect bounds = display_bounds();
@@ -905,6 +917,7 @@ int main(void) {
     test_devices();
     test_fullscreen_and_flips();
     test_pixel_arena_surfaces();
+    test_panel_rule();
     test_palettes();
     test_popup_menu_select();
 #if RT_CPU_PPC

@@ -112,9 +112,11 @@ depth.
 Display pages live in the pixel arena (`pixels.c`); double buffering keeps a front page and a
 draw page. `display_flip()` queues a swap that runs on the next 60 Hz tick while vblank locking
 is on (the default); `display_flip_now()` swaps immediately, and disabling double buffering
-copies the draw page to the front. A visible frontmost window whose content fills the display is
-presented full-screen: it shares the display draw page rather than owning a separate buffer, and
-the host shows it borderless, scaled to fit the work area.
+copies the draw page to the front. A game can fix the simulated Mac screen size with
+`[runtime] screen = "640x480"`; otherwise the screen fills the desktop work area at the chosen
+scale. A visible frontmost window whose content fills the display is presented full-screen: it
+shares the display draw page rather than owning a separate buffer, and the host shows it
+borderless, scaled to fit the work area, keeping the native menu bar reachable.
 
 Indexed surfaces decode through the device colour table, so installing or animating a palette
 changes the displayed colours without a redraw. The Palette Manager (`palette.c`) implements
@@ -123,7 +125,11 @@ entry colours and the 68k Palette Manager traps; `PaletteDispatch` covers `SetDe
 `HasDepth`.
 
 The host layer shows each Mac window as a real native window, scaled by an integer factor, and
-the Mac menu bar as a real native menu bar, hidden while a window is full-screen.
+the Mac menu bar as a real native menu bar (in-window on Linux), kept reachable while the main
+window is full-screen. Native window chrome does not move a Mac window frame: the host keeps the
+Mac screen origin at the main window's client origin after chrome, so secondary windows (dialogs,
+HUD panels) stay aligned with the main window's content. An untitled `plainDBox` (proc 2) window
+with no close box is presented as a borderless tool window rather than a captioned dialog.
 
 Everything the runtime needs from the operating system goes through the `plat_*` functions
 declared in `runtime.h` (create/move/show a window, present its pixels, present full-screen

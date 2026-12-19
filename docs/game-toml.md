@@ -40,6 +40,7 @@ to = "maps"           # folder inside the data folder
 | `controls` | `"classic"` | `"classic"`: black-and-white System 7 buttons, check boxes and scroll bars. `"modern"`: flat desktop-style controls and grey dialog backgrounds |
 | `backend` | `"auto"` | `"auto"` picks `win32` on Windows and `sdl2` on Linux. `"win32"` (Windows only) or `"sdl2"` (needs SDL2 for MinGW-w64 on Windows; Linux always uses SDL2 and also needs FreeType) |
 | `screen_depth` | `32` | `8` reports a 256-colour indexed screen to games that insist on one. Pixels are 32-bit either way |
+| `screen` | none | Fixed simulated Mac screen size as `"WIDTHxHEIGHT"`, for example `"640x480"`. By default the screen fills the desktop work area at the chosen scale |
 | `enhancements_menu` | `false` | Add an Enhancements menu (UI scale 2x/3x) to the native menu bar |
 | `hooks` | `[]` | C files compiled into the game, relative to the game folder |
 | `init` | none | Function in the hooks, called once after the runtime registered its traps |

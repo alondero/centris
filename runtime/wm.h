@@ -117,6 +117,11 @@ uint32_t wm_screen_pixel(int h, int v);
 /* test hook: one line per Mac window, including the virtual background window */
 void wm_debug_dump(FILE *f);
 
+/* An untitled plainDBox (proc 2) with no close box is a borderless overlay panel, not a dialog. */
+static inline int wm_borderless_panel(int proc, int go_away, const char *title) {
+    return proc == 2 && !go_away && (!title || !title[0]);
+}
+
 /* Policies a game may change from its init hook. */
 extern int (*wm_main_rank_hook)(uint32_t w);   /* which window gets the menu bar */
 extern int (*wm_fullscreen_hook)(uint32_t w);  /* borderless full-screen presentation; <0 = default */

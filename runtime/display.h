@@ -1,7 +1,8 @@
 /* Display model: variable modes (geometry and depth), double-buffered pages and vblank flips.
  *
  * The initial mode has the host's native screen geometry (the work area in a desktop run, 640x480
- * headless, or --screen WxH) at rt_game.screen_depth. The mode list adds standard Macintosh
+ * headless, rt_game.screen_w x screen_h when fixed, or --screen WxH) at rt_game.screen_depth.
+ * The mode list adds standard Macintosh
  * resolutions that fit within it, at every QuickDraw depth (1, 2, 4, 8, 16 and 32 bits).
  *
  * Games and hooks can enumerate modes with display_mode_count()/display_mode_info(), switch with

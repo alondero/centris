@@ -17,7 +17,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from centris import config, extract, scaffold, survey, traps  # noqa: E402
+from centris import config, extract, gen, scaffold, survey, traps  # noqa: E402
 from centris.formats import archive, rsrc  # noqa: E402
 from centris.layout import Layout  # noqa: E402
 from centris.m68k import decode as m68k  # noqa: E402
@@ -145,6 +145,32 @@ class ConfigTest(unittest.TestCase):
     def test_screen_depth_is_validated(self):
         with tempfile.TemporaryDirectory() as tmp, self.assertRaises(config.ConfigError):
             config.load(game_dir(tmp, MINIMAL + '[runtime]\nscreen_depth = 16\n'))
+
+    def test_fixed_screen_size_is_parsed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            default = config.load(game_dir(tmp))
+            fixed = config.load(game_dir(tmp, MINIMAL + '[runtime]\nscreen = "640x480"\n'))
+        self.assertIsNone(default.screen)
+        self.assertEqual(fixed.screen, (640, 480))
+
+    def test_fixed_screen_size_is_validated(self):
+        bad = ('"640"', '"640x"', '"x480"', '"320x240"', '"4096x480"', '"640x4096"', '"640*480"', '640')
+        for value in bad:
+            with self.subTest(value=value), tempfile.TemporaryDirectory() as tmp:
+                with self.assertRaises(config.ConfigError) as cm:
+                    config.load(game_dir(tmp, MINIMAL + f'[runtime]\nscreen = {value}\n'))
+                self.assertIn("screen", str(cm.exception))
+
+    def test_fixed_screen_size_reaches_generated_rt_game(self):
+        for text, expected in ((MINIMAL, (0, 0)), (MINIMAL + '[runtime]\nscreen = "800x600"\n', (800, 600))):
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as tmp:
+                g = config.load(game_dir(tmp, text))
+                out = os.path.join(tmp, "gen")
+                gen.write_common(gen.Writer(out), g, Layout(), [], os.path.join(tmp, "app.rsrc"))
+                with open(os.path.join(out, "game.c"), encoding="utf-8") as f:
+                    c = f.read()
+            self.assertIn(f".screen_w = {expected[0]},", c)
+            self.assertIn(f".screen_h = {expected[1]},", c)
 
     def test_missing_source_explains_what_to_provide(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ):
