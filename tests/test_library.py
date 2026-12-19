@@ -6,6 +6,7 @@ import contextlib
 import hashlib
 import io
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -1319,6 +1320,103 @@ class RuntimeCheckTest(unittest.TestCase):
         check.assert_called_once_with()
 
 
+class TestHarnessTest(unittest.TestCase):
+    def test_script_run_copies_extracted_files_into_the_isolated_data_dir(self):
+        from centris import testing
+
+        with tempfile.TemporaryDirectory() as tmp:
+            game = game_dir(tmp)
+            files = os.path.join(game, "build", "files")
+            os.makedirs(files)
+            with open(os.path.join(files, "asset.dat"), "wb") as f:
+                f.write(b"asset")
+
+            h = testing.Harness(game)
+            done = subprocess.CompletedProcess([], 0, "", "")
+            with mock.patch.object(testing.subprocess, "run", return_value=done):
+                h.run_game("script.txt")
+
+            with open(os.path.join(game, "build", "test_data", "asset.dat"), "rb") as f:
+                self.assertEqual(f.read(), b"asset")
+
+
+class M68kAnalysisTest(unittest.TestCase):
+    class FlatProgram:
+        def __init__(self, base, data):
+            from centris.m68k.program import Segment
+
+            self.a5 = 0xF00000
+            self.aztec = False
+            self.segments = {1: Segment(1, base, bytearray(data))}
+            self.entry_point = base
+            self.jt = []
+
+        def segment_at(self, addr):
+            seg = self.segments[1]
+            return seg if seg.base <= addr < seg.end else None
+
+        def read16(self, addr):
+            seg = self.segment_at(addr)
+            if seg is None or addr + 2 > seg.end:
+                return None
+            off = addr - seg.base
+            return (seg.data[off] << 8) | seg.data[off + 1]
+
+        def is_jt_region(self, addr):
+            return False
+
+        def resolve_jt(self, addr):
+            return None
+
+    def test_pc_indexed_word_offset_jump_table(self):
+        # cmp.w #2,d0; bhi default; add.w d0,d0;
+        # move.w table(pc,d0),d0; jmp table(pc,d0)
+        base = 0x20000
+        code = bytearray(0x80)
+        code[0x00:0x10] = bytes.fromhex("0c400002 6210 d040 303b0006 4efb0002")
+        code[0x10:0x16] = bytes.fromhex("0010 0020 0030")
+        code[0x16:0x18] = bytes.fromhex("4e75")
+        for off in (0x20, 0x30, 0x40):
+            code[off:off + 2] = bytes.fromhex("4e75")
+
+        from centris.m68k.analyze import Analysis
+        prog = self.FlatProgram(base, code)
+        functions = Analysis(prog, switch_helpers={}).run()
+
+        f = functions[base]
+        self.assertEqual(f.jump_tables.get(base + 0x0C), [base + 0x20, base + 0x30, base + 0x40])
+        for target in (base + 0x20, base + 0x30, base + 0x40):
+            self.assertIn(target, f.branch_targets)
+
+    def test_constant_pc_indexed_jump_is_a_branch_target(self):
+        base = 0x20000
+        code = bytearray(0x20)
+        code[0x00:0x0A] = bytes.fromhex("48e73000 7402 4efb2200")
+        code[0x0C:0x0E] = bytes.fromhex("4e75")
+
+        from centris.m68k.analyze import Analysis
+        prog = self.FlatProgram(base, code)
+        functions = Analysis(prog, switch_helpers={}).run()
+
+        self.assertIn(base + 0x0C, functions[base].branch_targets)
+
+
+class RuntimeSemanticsTest(unittest.TestCase):
+    def test_sysenvirons_clears_only_the_classic_record_size(self):
+        """The 68k SysEnvRec is 16 bytes: over-clearing it corrupts adjacent caller memory."""
+        with open(os.path.join(ROOT, "runtime", "extras.c"), encoding="utf-8") as f:
+            source = f.read()
+        match = re.search(r"memset\(mem \+ r, 0, (\d+)\)", source)
+        self.assertIsNotNone(match, "SysEnvirons should initialise the whole SysEnvRec")
+        self.assertEqual(int(match.group(1)), 16)
+
+    def test_posix_file_backend_provides_volume_resource_paths(self):
+        """rsrc.c is platform-neutral, so both File Manager backends need host_mac_path_vref."""
+        with open(os.path.join(ROOT, "runtime", "file_posix.inc"), encoding="utf-8") as f:
+            source = f.read()
+        self.assertIn("void host_mac_path_vref(int16_t vref", source)
+
+
 class RepositoryHygieneTest(unittest.TestCase):
     def test_setuptools_editable_metadata_is_ignored(self):
         with open(os.path.join(ROOT, ".gitignore"), encoding="utf-8") as f:
@@ -1374,6 +1472,53 @@ class GenericRepositoryTest(unittest.TestCase):
                 continue
             hits += [f"{os.path.relpath(path, ROOT)}: {name}" for name in self.GAME_NAMES if name in text]
         self.assertEqual(hits, [], "game-specific names found in the generic library")
+
+
+class FlatLoadTest(unittest.TestCase):
+    def test_unpacks_compressed_chunks_and_zero_count_relocations(self):
+        compressed = (
+            struct.pack(">i", -4) + bytes([0x83]) + b"abcd" + b"\0"
+            + struct.pack(">i", 0) + b"\0"
+            + struct.pack(">i", 0x28) + bytes([3, 0x12, 0x34, 2, 0])
+        )
+        reloc = 4 + len(compressed)
+        data = struct.pack(">I", reloc) + compressed + b"\0" * 12
+
+        from centris.m68k import flatload
+        image = flatload.unpack_data(data)
+
+        self.assertEqual(image.end, reloc)
+        self.assertEqual(image.chunks[0], (-4, b"abcd"))
+        self.assertEqual(image.chunks[1], (0, b""))
+        self.assertEqual(image.chunks[2], (0x28, b"\xa9\xf0\0\0\x12\x34\0\x02"))
+        self.assertEqual(image.relocations, [[], [], []])
+
+    def test_repeated_byte_run_includes_the_encoded_count_and_first_copy(self):
+        compressed = (
+            struct.pack(">i", -8) + bytes([0x21, 0x5A, 0])
+            + struct.pack(">i", 0) + b"\0"
+            + struct.pack(">i", 0) + b"\0"
+        )
+        reloc = 4 + len(compressed)
+        data = struct.pack(">I", reloc) + compressed + b"\0" * 12
+
+        from centris.m68k import flatload
+        image = flatload.unpack_data(data)
+
+        self.assertEqual(image.chunks[0], (-8, b"ZZZ"))
+
+    def test_decodes_all_relocation_delta_widths(self):
+        from centris.m68k import flatload
+        encoded = (
+            struct.pack(">I", 3)
+            + bytes([0x82])              # +4, cumulative position 4
+            + bytes([0x40, 0x02])        # +4, cumulative position 8
+            + bytes([0, 0, 0, 0x80])     # absolute position 0x100
+        )
+        positions, end = flatload.decode_relocation_stream(encoded, 0)
+
+        self.assertEqual(positions, [4, 8, 0x100])
+        self.assertEqual(end, len(encoded))
 
 
 if __name__ == "__main__":

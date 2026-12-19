@@ -702,6 +702,24 @@ static void test_palettes(void) {
     CHECK_EQ(call_trap(0xAA96, 'L', "L", win), 0);
     call_trap(0xAA95, 'V', "LLB", win, pal, 1);
     CHECK_EQ(call_trap(0xAA96, 'L', "L", win), pal);
+
+    /* SetEntries(start, count, table): count is the zero-based number of entries, so
+     * (10, 1, table) replaces entries 10 and 11 rather than entries 1 and 2. */
+    uint32_t specs = mm_new_ptr(16);
+    WR16(specs, 10);
+    rgb_to_mac(0x102030, specs + 2);
+    WR16(specs + 8, 11);
+    rgb_to_mac(0x405060, specs + 10);
+    put_raw(110, 200, 10);
+    put_raw(111, 200, 11);
+    call_trap(0xAA3F, 'V', "WWL", 10, 1, specs);
+    CHECK_EQ(qd_raw_to_rgb(8, qd_display_ctab(), 10), 0x102030);
+    CHECK_EQ(qd_raw_to_rgb(8, qd_display_ctab(), 11), 0x405060);
+    CHECK_EQ(wm_screen_pixel(110, 200), 0x102030);
+    CHECK_EQ(wm_screen_pixel(111, 200), 0x405060);
+    CHECK_EQ(qd_raw_to_rgb(8, qd_display_ctab(), 1), orange);
+    mm_dispose_ptr(specs);
+
     mm_dispose_ptr(scratch);
 }
 

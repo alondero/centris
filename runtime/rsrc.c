@@ -637,41 +637,22 @@ void t_GetResAttrs(uint32_t op) {
     ret_w(e ? e->attrs : 0);
 }
 
-void t_OpenResFile(uint32_t op) {
-    (void)op;
-    uint32_t pname = pop_l();
-    char name[256], path[RT_PATH_MAX];
-    pstr_to_c(pname, name, sizeof name);
-    host_mac_path(name, path, sizeof path);
+static int open_resource_file(const char *path) {
     FILE *chk = fopen(path, "rb");
-    if (!chk) {
-        set_res_err(fnfErr);
-        ret_w(0xFFFF);
-        return;
-    }
+    if (!chk) return fnfErr;
     fclose(chk);
     for (int i = 0; i < MAX_RESFILES; i++) {
         if (resfiles[i].used && !rt_stricmp(resfiles[i].path, path)) {
             cur_ref = resfiles[i].refnum;
-            set_res_err(noErr);
-            ret_w((uint16_t)cur_ref);
-            return;
+            return cur_ref;
         }
     }
     int slot = -1;
     for (int i = 0; i < MAX_RESFILES; i++)
         if (!resfiles[i].used) { slot = i; break; }
-    if (slot < 0) {
-        set_res_err(-42);
-        ret_w(0xFFFF);
-        return;
-    }
+    if (slot < 0) return -42;
     int16_t ref = (int16_t)(slot + 2);
-    if (!load_resource_file(path, ref)) {
-        set_res_err(ioErr);
-        ret_w(0xFFFF);
-        return;
-    }
+    if (!load_resource_file(path, ref)) return ioErr;
     ResFile *rf = &resfiles[slot];
     memset(rf, 0, sizeof *rf);
     rf->used = 1;
@@ -679,8 +660,63 @@ void t_OpenResFile(uint32_t op) {
     rf->prev = cur_ref;
     snprintf(rf->path, sizeof rf->path, "%s", path);
     cur_ref = ref;
+    return ref;
+}
+
+static void create_resource_file_result(const char *path) {
+    FILE *chk = fopen(path, "rb");
+    if (chk) {
+        fseek(chk, 0, SEEK_END);
+        long len = ftell(chk);
+        fclose(chk);
+        if (len != 0) {
+            set_res_err(dupFNErr);
+            return;
+        }
+    }
+    if (!write_empty_resource_file(path)) {
+        set_res_err(ioErr);
+        return;
+    }
     set_res_err(noErr);
-    ret_w((uint16_t)ref);
+}
+
+static void open_resource_result(int ref) {
+    if (ref > 0) {
+        set_res_err(noErr);
+        ret_w((uint16_t)ref);
+    } else {
+        set_res_err((int16_t)ref);
+        ret_w(0xFFFF);
+    }
+}
+
+static void open_named_resource_file(uint32_t pname, int16_t vref) {
+    char name[256], path[RT_PATH_MAX];
+    pstr_to_c(pname, name, sizeof name);
+    host_mac_path_vref(vref, name, path, sizeof path);
+    open_resource_result(open_resource_file(path));
+}
+
+void t_OpenResFile(uint32_t op) {
+    (void)op;
+    open_named_resource_file(pop_l(), -1);
+}
+
+void t_HOpenResFile(uint32_t op) {
+    (void)op;
+    pop_uw();              /* permission: the host files are opened as needed */
+    uint32_t pname = pop_l();
+    pop_l();               /* dirID */
+    int16_t vref = pop_w();
+    open_named_resource_file(pname, vref);
+}
+
+void t_OpenRFPerm(uint32_t op) {
+    (void)op;
+    pop_uw();              /* permission */
+    int16_t vref = pop_w();
+    open_named_resource_file(pop_l(), vref);
 }
 
 void t_CreateResFile(uint32_t op) {
@@ -689,17 +725,18 @@ void t_CreateResFile(uint32_t op) {
     char name[256], path[RT_PATH_MAX];
     pstr_to_c(pname, name, sizeof name);
     host_mac_path(name, path, sizeof path);
-    FILE *chk = fopen(path, "rb");
-    if (chk) {
-        fclose(chk);
-        set_res_err(dupFNErr);
-        return;
-    }
-    if (!write_empty_resource_file(path)) {
-        set_res_err(ioErr);
-        return;
-    }
-    set_res_err(noErr);
+    create_resource_file_result(path);
+}
+
+void t_HCreateResFile(uint32_t op) {
+    (void)op;
+    uint32_t pname = pop_l();
+    pop_l();               /* dirID */
+    int16_t vref = pop_w();
+    char name[256], path[RT_PATH_MAX];
+    pstr_to_c(pname, name, sizeof name);
+    host_mac_path_vref(vref, name, path, sizeof path);
+    create_resource_file_result(path);
 }
 
 void t_UpdateResFile(uint32_t op) {
@@ -771,6 +808,41 @@ void t_RmveResource(uint32_t op) {
     set_res_err(noErr);
 }
 
+void t_SetResInfo(uint32_t op) {
+    (void)op;
+    uint32_t pname = pop_l();
+    int16_t id = pop_w();
+    uint32_t h = pop_l();
+    RsrcEntry *e = find_handle(h);
+    if (!e) { set_res_err(resNotFound); return; }
+    e->id = id;
+    if (pname && RD8(pname)) pstr_to_c(pname, e->name, sizeof e->name);
+    if (e->file_ref) mark_dirty(e->file_ref);
+    set_res_err(noErr);
+}
+
+void t_ChangedResource(uint32_t op) {
+    (void)op;
+    uint32_t h = pop_l();
+    RsrcEntry *e = find_handle(h);
+    if (!e) { set_res_err(resNotFound); return; }
+    sync_entry_from_handle(e);
+    if (e->file_ref) mark_dirty(e->file_ref);
+    set_res_err(noErr);
+}
+
+void t_WriteResource(uint32_t op) {
+    (void)op;
+    uint32_t h = pop_l();
+    RsrcEntry *e = find_handle(h);
+    if (!e) { set_res_err(resNotFound); return; }
+    sync_entry_from_handle(e);
+    ResFile *rf = resfile_of(e->file_ref);
+    if (rf && !write_file_entries(rf->path, e->file_ref)) { set_res_err(ioErr); return; }
+    if (rf) rf->dirty = 0;
+    set_res_err(noErr);
+}
+
 void rsrc_register(void) {
     TB(0xA9A0, t_GetResource);
     TB(0xA81F, t_Get1Resource);
@@ -794,10 +866,16 @@ void rsrc_register(void) {
     TB(0xA9A8, t_GetResInfo);
     TB(0xA9A6, t_GetResAttrs);
     TB(0xA997, t_OpenResFile);
+    TB(0xA81A, t_HOpenResFile);
+    TB(0xA81B, t_HCreateResFile);
+    TB(0xA9C4, t_OpenRFPerm);
     TB(0xA995, t_InitResources);
     TB(0xA9BA, t_GetString);
     TB(0xA999, t_UpdateResFile);
     TB(0xA9B1, t_CreateResFile);
+    TB(0xA9A9, t_SetResInfo);
+    TB(0xA9AA, t_ChangedResource);
+    TB(0xA9B0, t_WriteResource);
     TB(0xA9AB, t_AddResource);
     TB(0xA9AD, t_RmveResource);
 }

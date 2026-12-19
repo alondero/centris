@@ -33,7 +33,7 @@ static char dirs[MAXDIRS][MAX_PATH];
 static int ndirs;
 
 #define MAXFILES 32
-typedef struct { HANDLE h; int used; } HostFile;
+typedef struct { HANDLE h; int used; int16_t vref; char path[MAX_PATH]; } HostFile;
 static HostFile files[MAXFILES];
 #define REF_BASE 10
 
@@ -108,8 +108,12 @@ static void host_path(int16_t vref, uint32_t pname, char *out, int max) {
     build_host_path(vref, name, out, max);
 }
 
+void host_mac_path_vref(int16_t vref, const char *name, char *out, int max) {
+    build_host_path(vref, name, out, max);
+}
+
 void host_mac_path(const char *name, char *out, int max) {
-    build_host_path(-1, name, out, max);
+    host_mac_path_vref(-1, name, out, max);
 }
 
 static int16_t err_from_win(void) {
@@ -184,6 +188,8 @@ static void open_common(uint32_t pb, int16_t vref, uint32_t name) {
         if (!files[i].used) {
             files[i].used = 1;
             files[i].h = h;
+            files[i].vref = vref;
+            snprintf(files[i].path, sizeof files[i].path, "%s", path);
             WR16(pb + IO_REFNUM, (uint16_t)(REF_BASE + i));
             result(pb, noErr);
             return;
@@ -356,12 +362,44 @@ void t_SetEOF(uint32_t op) {
 
 void t_FlushVol(uint32_t op) { (void)op; result(A(0), noErr); }
 
+static uint32_t be32(const uint8_t *p) {
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
+}
+
+/* OpenRF opens the resource fork. A file Manager Create makes an empty file that
+ * still has an empty resource fork; a resource file written by CreateResFile has a
+ * fork here too. Ordinary data files have no resource fork on the host. */
+static int openrf_allowed(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    fseek(f, 0, SEEK_END);
+    long size = ftell(f);
+    if (size == 0) { fclose(f); return 1; }
+    if (size < 16) { fclose(f); return 0; }
+    uint8_t h[16];
+    fseek(f, 0, SEEK_SET);
+    int got = (int)fread(h, 1, sizeof h, f);
+    fclose(f);
+    if (got != (int)sizeof h) return 0;
+    uint32_t data_off = be32(h), map_off = be32(h + 4);
+    uint32_t data_len = be32(h + 8), map_len = be32(h + 12);
+    if (data_off < 16 || map_off < 16) return 0;
+    return (uint64_t)data_off + data_len <= (uint64_t)size &&
+           (uint64_t)map_off + map_len <= (uint64_t)size;
+}
+
 void t_OpenRF(uint32_t op) {
     (void)op;
     uint32_t pb = A(0);
     if (!pb) { D(0) = (uint32_t)(int32_t)fnfErr; return; }
     WR16(pb + IO_REFNUM, 0);
-    result(pb, fnfErr);
+    int16_t vref = (int16_t)RD16(pb + IO_VREFNUM);
+    uint32_t name = RD32(pb + IO_NAMEPTR);
+    if (!name) { result(pb, fnfErr); return; }
+    char path[MAX_PATH];
+    host_path(vref, name, path, sizeof path);
+    if (!openrf_allowed(path)) { result(pb, fnfErr); return; }
+    open_common(pb, vref, name);
 }
 
 void t_GetFPos(uint32_t op) {
@@ -383,12 +421,102 @@ void t_SetFPos(uint32_t op) {
     result(pb, err);
 }
 
+static int known_vref(int16_t vref) {
+    return vref == 0 || vref == -1 || (vref <= -100 && vref > -100 - ndirs);
+}
+
+static void pb_open_wd(uint32_t pb) {
+    int16_t vref = (int16_t)RD16(pb + IO_VREFNUM);
+    if (!known_vref(vref)) { result(pb, nsvErr); return; }
+    /* The host runtime already treats every directory reference as a direct path, so the
+     * working-directory reference can be the reference the caller supplied. */
+    WR16(pb + IO_VREFNUM, (uint16_t)(vref ? vref : -1));
+    result(pb, noErr);
+}
+
+static void pb_get_wd_info(uint32_t pb) {
+    int16_t vref = (int16_t)RD16(pb + IO_VREFNUM);
+    int16_t index = (int16_t)RD16(pb + 26);
+    if (index > 0) {
+        if (index > ndirs) { result(pb, nsvErr); return; }
+        vref = (int16_t)(-100 - (index - 1));
+    } else if (!known_vref(vref)) {
+        result(pb, nsvErr);
+        return;
+    }
+    uint32_t name = RD32(pb + IO_NAMEPTR);
+    if (name) c_to_pstr("Macintosh HD", name);
+    WR16(pb + IO_VREFNUM, (uint16_t)(vref ? vref : -1));
+    WR16(pb + 32, 0xFFFF);       /* ioWDVRefNum: the one host volume */
+    WR32(pb + 48, 2);            /* ioWDDirID: root directory */
+    result(pb, noErr);
+}
+
+static void pb_get_fcb_info(uint32_t pb) {
+    int16_t ref = (int16_t)RD16(pb + IO_REFNUM);
+    int16_t index = (int16_t)RD16(pb + 28);
+    HostFile *f = NULL;
+    int actual_ref = ref;
+    if (ref) {
+        f = file_of(ref);
+    } else if (index > 0) {
+        int seen = 0;
+        for (int i = 0; i < MAXFILES; i++)
+            if (files[i].used && ++seen == index) {
+                f = &files[i];
+                actual_ref = REF_BASE + i;
+                break;
+            }
+    }
+    if (!f) { result(pb, fnfErr); return; }
+    uint32_t name = RD32(pb + IO_NAMEPTR);
+    if (name) {
+        const char *base = strrchr(f->path, '\\');
+        c_to_pstr(base ? base + 1 : f->path, name);
+    }
+    DWORD size = GetFileSize(f->h, NULL);
+    DWORD pos = SetFilePointer(f->h, 0, NULL, FILE_CURRENT);
+    WR16(pb + IO_REFNUM, (uint16_t)actual_ref);
+    WR32(pb + 32, (uint32_t)actual_ref);  /* ioFCBFlNm */
+    WR16(pb + 36, 0);                     /* ioFCBFlags */
+    WR16(pb + 38, 0);                     /* ioFCBStBlk */
+    WR32(pb + 40, size);                  /* ioFCBEOF */
+    WR32(pb + 44, (size + 511) & ~511u);  /* ioFCBPLen */
+    WR32(pb + 48, pos);                   /* ioFCBCrPs */
+    WR16(pb + 52, 0xFFFF);                /* ioFCBVRefNum */
+    WR32(pb + 54, 512);                   /* ioFCBClpSiz */
+    WR32(pb + 58, 2);                     /* ioFCBParID */
+    result(pb, noErr);
+}
+
+static void pb_get_vol_parms(uint32_t pb) {
+    uint32_t buf = RD32(pb + IO_BUFFER);
+    uint32_t req = RD32(pb + IO_REQCOUNT);
+    if (!buf || req < 6) { result(pb, paramErr); return; }
+    WR16(buf, 1);          /* vMVersion */
+    WR32(buf + 2, 0);      /* vMAttrib: no optional HFS services; callers use their fallbacks */
+    if (req >= 22) {
+        WR32(buf + 6, 0);
+        WR32(buf + 10, 0);
+        WR32(buf + 14, 0);
+        WR16(buf + 18, 0);
+        WR32(pb + IO_ACTCOUNT, 22);
+    } else {
+        WR32(pb + IO_ACTCOUNT, req < 22 ? req : 22);
+    }
+    result(pb, noErr);
+}
+
 void t_FSDispatch(uint32_t op) {
     (void)op;
     uint32_t pb = A(0);
     switch (D(0) & 0xFFFF) {
+    case 0x01: pb_open_wd(pb); break;
+    case 0x02: result(pb, noErr); break;
+    case 0x07: pb_get_wd_info(pb); break;
+    case 0x08: pb_get_fcb_info(pb); break;
+    case 0x30: pb_get_vol_parms(pb); break;
     case 0x1A: /* PBHOpenDF */
-    case 0x01: /* PBOpenWD-free variants map to the same open */
         open_common(pb, (int16_t)RD16(pb + IO_VREFNUM), RD32(pb + IO_NAMEPTR));
         break;
     default: rt_fatal("FSDispatch selector %04X not implemented", D(0) & 0xFFFF);

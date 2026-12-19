@@ -27,6 +27,7 @@ extern void t_GetCtlValue(uint32_t);
 extern void t_SetCtlMax(uint32_t);
 extern void t_SetCTitle(uint32_t);
 extern void t_SndDoCommand(uint32_t);
+extern void t_SndDoImmediate(uint32_t);
 extern void t_GetResource(uint32_t);
 extern void t_ClosePort(uint32_t);
 extern void t_CloseCPort(uint32_t);
@@ -512,10 +513,7 @@ void ppc_custom_AECountItems(void) {
 void ppc_custom_AEDisposeDesc(void) { ppc.r[3] = 0; }
 
 /* ---- sound ----------------------------------------------------------------------- */
-void ppc_custom_SndDoImmediate(void) {
-    ppc.r[5] = 1;
-    ppc_bridge(t_SndDoCommand, "LLB", 'W');
-}
+void ppc_custom_SndDoImmediate(void) { ppc_bridge(t_SndDoImmediate, "LL", 'W'); }
 
 /* ---- misc ------------------------------------------------------------------------ */
 void ppc_custom_Delay(void) {

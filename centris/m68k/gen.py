@@ -41,7 +41,10 @@ def generate(game, fork, rsrc_path, out_dir, layout):
     blobs = [(f"seg{num}", s.base, bytes(s.data)) for num, s in sorted(prog.segments.items())]
     blobs += [(f"mdef{mid & 0xFFFF:04d}", s.base, bytes(s.data))
               for mid, s in sorted(prog.mdefs.items())]
-    blobs.append(("jumptable", layout.A5 + prog.jt_off, prog.jt_table_bytes()))
+    if prog.a5_image is not None:
+        blobs.append(("a5world", layout.A5 - prog.below_a5, prog.a5_image))
+    else:
+        blobs.append(("jumptable", layout.A5 + prog.jt_off, prog.jt_table_bytes()))
     if prog.strs:
         blobs.append(("strs", layout.STRS_BASE, prog.strs))
 

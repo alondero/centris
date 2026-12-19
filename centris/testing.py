@@ -67,8 +67,10 @@ class Harness:
         return path
 
     def run_game(self, script, timeout=60, headless=True, data_dir=None, extra_args=()):
+        run_data = data_dir or self.test_data
+        extract.copy_data_files(self.game, run_data)
         args = [self.exe, "--headless"] if headless else [self.exe]
-        args += ["--script", script, "--data-dir", data_dir or self.test_data, *extra_args]
+        args += ["--script", script, "--data-dir", run_data, *extra_args]
         return subprocess.run(args, capture_output=True, text=True, timeout=timeout, cwd=self.root)
 
     def run_script(self, name, lines, **kw):

@@ -162,7 +162,7 @@ TB = {
     0x1ED: "Pack6", 0x1EE: "Pack7", 0x1EF: "PtrAndHand", 0x1F0: "LoadSeg", 0x1F1: "UnloadSeg",
     0x1F2: "Launch", 0x1F3: "Chain", 0x1F4: "ExitToShell", 0x1F5: "GetAppParms",
     0x1F6: "GetResFileAttrs", 0x1F7: "SetResFileAttrs", 0x1F8: "MethodDispatch",
-    0x1F9: "InfoScrap", 0x1FA: "UnloadScrap", 0x1FB: "LodeScrap", 0x1FC: "ZeroScrap",
+    0x1F9: "InfoScrap", 0x1FA: "UnloadScrap", 0x1FB: "LoadScrap", 0x1FC: "ZeroScrap",
     0x1FD: "GetScrap", 0x1FE: "PutScrap", 0x1FF: "Debugger", 0x200: "OpenCPort",
     0x201: "InitCPort", 0x202: "CloseCPort", 0x203: "NewPixMap", 0x204: "DisposePixMap",
     0x205: "CopyPixMap", 0x206: "SetPortPix", 0x207: "NewPixPat", 0x208: "DisposePixPat",

@@ -308,6 +308,7 @@ uint16_t plat_modifiers(void);
 void plat_keymap(uint8_t out[16]);
 void plat_beep(void);
 const char *plat_data_dir(void);
+void host_mac_path_vref(int16_t vref, const char *name, char *out, int max);
 void host_mac_path(const char *name, char *out, int max);
 void file_set_volume(int16_t vref);
 int plat_file_dialog(int save, const char *prompt, const char *defname, char *out, int outlen);
