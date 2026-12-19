@@ -360,12 +360,16 @@ void plat_menu_changed(void) { menu_dirty = 1; }
 static void build_menu_list(uint32_t m, int enhancements, int cur, MenuList *out) {
     memset(out, 0, sizeof *out);
     if (enhancements) {
-        out->n = 2;
+        out->n = 4;
         snprintf(out->text[0], sizeof out->text[0], "2x");
         snprintf(out->text[1], sizeof out->text[1], "3x");
-        out->enabled[0] = out->enabled[1] = 1;
+        snprintf(out->text[2], sizeof out->text[2], "4x");
+        snprintf(out->text[3], sizeof out->text[3], "5x");
+        out->enabled[0] = out->enabled[1] = out->enabled[2] = out->enabled[3] = 1;
         out->checked[0] = scale == 2;
         out->checked[1] = scale == 3;
+        out->checked[2] = scale == 4;
+        out->checked[3] = scale == 5;
         return;
     }
     int n = menu_count_items(m);
@@ -954,6 +958,8 @@ static void menu_bar_track(HostWin *hw, int entry_idx, int start_px, int start_p
             if (e->special) {
                 if (result == 1) plat_set_ui_scale(2);
                 else if (result == 2) plat_set_ui_scale(3);
+                else if (result == 3) plat_set_ui_scale(4);
+                else if (result == 4) plat_set_ui_scale(5);
             } else {
                 uint32_t choice = ((uint32_t)(uint16_t)menu_get_id(e->mac) << 16) | (uint32_t)result;
                 plat_post_mouse_down((Point){0, 0}, 0, inMenuBar, choice);
@@ -1475,7 +1481,7 @@ static int load_saved_ui_scale(void) {
     int saved = 0;
     while (fgets(line, sizeof line, f)) {
         int v = 0;
-        if (sscanf(line, "ui_scale=%d", &v) == 1 && (v == 2 || v == 3)) saved = v;
+        if (sscanf(line, "ui_scale=%d", &v) == 1 && v >= 2 && v <= 5) saved = v;
     }
     fclose(f);
     return saved;
@@ -1491,7 +1497,7 @@ static void save_ui_scale(int s) {
 }
 
 void plat_set_ui_scale(int s) {
-    if (s != 2 && s != 3) return;
+    if (s < 2 || s > 5) return;
     int changed = s != scale;
     scale = s;
     save_ui_scale(s);
@@ -1907,6 +1913,8 @@ void script_tick(void) {
         } else if (sscanf(l, "menucmd %d", &x) == 1) {
             if (x == 0xF001) plat_set_ui_scale(2);
             else if (x == 0xF002) plat_set_ui_scale(3);
+            else if (x == 0xF003) plat_set_ui_scale(4);
+            else if (x == 0xF004) plat_set_ui_scale(5);
             else rt_fatal("unknown native menu command: %s", l);
         } else if (!strcmp(l, "wmclose")) {
             if (!plat_headless) request_close(host(main_id));
