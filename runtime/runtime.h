@@ -227,9 +227,11 @@ int gestalt_query(uint32_t selector, uint32_t *value);
 
 /* ---- memory manager ------------------------------------------------------------- */
 enum { noErr = 0, memFullErr = -108, nilHandleErr = -109, memWZErr = -111, resNotFound = -192,
-       fnfErr = -43, eofErr = -39, ioErr = -36, dupFNErr = -48, paramErr = -50, rfNumErr = -51,
-       tmfoErr = -42, opWrErr = -49, permErr = -54, posErr = -40, nsvErr = -35, bdNamErr = -37,
-       fBsyErr = -47, wrPermErr = -61, dirNFErr = -120, userCanceledErr = -128,
+       dirFulErr = -33, dskFulErr = -34, fnfErr = -43, eofErr = -39, ioErr = -36, dupFNErr = -48,
+       paramErr = -50, rfNumErr = -51, tmfoErr = -42, opWrErr = -49, permErr = -54, posErr = -40,
+       nsvErr = -35, bdNamErr = -37, wPrErr = -44, fLckdErr = -45, vLckdErr = -46, fBsyErr = -47,
+       fsRnErr = -59, wrPermErr = -61, tmwdoErr = -121, dirNFErr = -120, badMovErr = -122,
+       diffVolErr = -1303, userCanceledErr = -128,
        rgnTooBigError = -147, pixMapTooDeepErr = -148, cDepthErr = -157,
        rgnTooBigErr = -500, pictInfoVersionErr = -11000, pictInfoIDErr = -11001,
        pictInfoVerbErr = -11002, cantLoadPickMethodErr = -11003, colorsRequestedErr = -11004,
@@ -264,6 +266,11 @@ uint32_t rsrc_get_named(uint32_t type, uint32_t pname);
 const uint8_t *rsrc_raw(uint32_t type, int16_t id, uint32_t *len);
 int rsrc_info_by_handle(uint32_t h, uint32_t *type, int16_t *id);
 void rsrc_add_system(uint32_t type, int16_t id, const uint8_t *data, uint32_t len);
+/* Open a resource file at a host path, returning its resource reference number (> 0) or an
+ * OSError. Create writes an empty resource map at path (the caller's data fork already exists).
+ * Shared with the high-level File Manager calls (FSpOpenResFile / FSpCreateResFile). */
+int rsrc_open_path(const char *path);
+int rsrc_create_path(const char *path);
 #define FOURCC(a, b, c, d) (((uint32_t)(a) << 24) | ((uint32_t)(b) << 16) | ((uint32_t)(c) << 8) | (uint32_t)(d))
 
 /* ---- platform ------------------------------------------------------------------- */
@@ -319,9 +326,31 @@ uint16_t plat_modifiers(void);
 void plat_keymap(uint8_t out[16]);
 void plat_beep(void);
 const char *plat_data_dir(void);
+/* Host file-system primitives used by the platform-neutral File Manager (runtime/file.c).
+ * Paths are host paths; results are OSError values (noErr, fnfErr, permErr, ...). */
+typedef struct {
+    int is_dir;
+    uint64_t size;
+    uint32_t crdate;   /* seconds since 1904, matching Mac File Manager dates */
+    uint32_t mddate;
+} PlatFsInfo;
+typedef int (*PlatFsDirFn)(const char *name, int is_dir, void *ctx);
+int plat_fs_stat(const char *path, PlatFsInfo *out);
+int plat_fs_mkdir(const char *path);
+int plat_fs_remove_file(const char *path);
+int plat_fs_remove_dir(const char *path);
+int plat_fs_rename(const char *from, const char *to);
+int plat_fs_read_dir(const char *dir, PlatFsDirFn fn, void *ctx);
+int plat_fs_chsize(FILE *f, uint64_t size);
+
 void host_mac_path_vref(int16_t vref, const char *name, char *out, int max);
 void host_mac_path(const char *name, char *out, int max);
+void host_resource_sidecar_path(const char *data_path, char *out, int max);
+int host_mac_path_resolve(int16_t vref, const char *name, char *out, int max, int create_parents);
+int host_mac_path_resolve_dir(int16_t vref, int32_t dirID, const char *name, char *out, int max,
+                              int create_parents);
 void file_set_volume(int16_t vref);
+int file_add_volume(const char *name, const char *host_dir, int16_t *vref_out);
 int plat_file_dialog(int save, const char *prompt, const char *defname, char *out, int outlen);
 /* Host alert dialog: type 0 stop, 1 note, 2 caution, 3 plain. buttons is up to three
  * labels; default_button is 1-based. Returns the 1-based button chosen. */
@@ -437,20 +466,60 @@ void ppc_custom_VRemove(void);
 
 /* High-level File Manager calls (FSSpec and HFS forms), shared by 68k dispatchers and the
  * PowerPC InterfaceLib imports. */
+int16_t ppc_FSMakeFSSpec(int16_t vref, int32_t dirID, uint32_t pname, uint32_t spec);
 int16_t ppc_FSpOpenDF(uint32_t spec, int perm, uint32_t refp);
+int16_t ppc_FSpOpenRF(uint32_t spec, int perm, uint32_t refp);
 int16_t ppc_FSpCreate(uint32_t spec, uint32_t creator, uint32_t ftype, int script);
+int16_t ppc_FSpDirCreate(uint32_t spec, int script, uint32_t createdp);
 int16_t ppc_FSpDelete(uint32_t spec);
 int16_t ppc_FSpGetFInfo(uint32_t spec, uint32_t info);
+int16_t ppc_FSpSetFInfo(uint32_t spec, uint32_t info);
+int16_t ppc_FSpSetFLock(uint32_t spec);
+int16_t ppc_FSpRstFLock(uint32_t spec);
+int16_t ppc_FSpRename(uint32_t spec, uint32_t pnewname);
+int16_t ppc_FSpCatMove(uint32_t src, uint32_t dst);
+int16_t ppc_FSpOpenResFile(uint32_t spec, int perm);
+int16_t ppc_FSpCreateResFile(uint32_t spec, uint32_t creator, uint32_t ftype, int script);
+int16_t ppc_FSpExchangeFiles(uint32_t src, uint32_t dst);
+int16_t ppc_HOpenDF(int16_t vref, int32_t dirID, uint32_t pname, int perm, uint32_t refp);
+int16_t ppc_HOpenRF(int16_t vref, int32_t dirID, uint32_t pname, int perm, uint32_t refp);
 int16_t ppc_HOpen(int16_t vref, int32_t dirID, uint32_t pname, int perm, uint32_t refp);
 int16_t ppc_HCreate(int16_t vref, int32_t dirID, uint32_t pname, uint32_t creator, uint32_t ftype);
+int16_t ppc_DirCreate(int16_t vref, int32_t parentDirID, uint32_t pname, uint32_t createdp);
 int16_t ppc_HDelete(int16_t vref, int32_t dirID, uint32_t pname);
 int16_t ppc_HGetFInfo(int16_t vref, int32_t dirID, uint32_t pname, uint32_t info);
 int16_t ppc_HSetFInfo(int16_t vref, int32_t dirID, uint32_t pname, uint32_t info);
+int16_t ppc_HSetFLock(int16_t vref, int32_t dirID, uint32_t pname);
+int16_t ppc_HRstFLock(int16_t vref, int32_t dirID, uint32_t pname);
+int16_t ppc_HRename(int16_t vref, int32_t dirID, uint32_t pold, uint32_t pnew);
+int16_t ppc_CatMove(int16_t vref, int32_t dirID, uint32_t pold, int32_t newDirID, uint32_t pnew);
+int16_t ppc_OpenWD(int16_t vref, int32_t dirID, int32_t procID, uint32_t wdrefp);
+int16_t ppc_CloseWD(int16_t wdref);
+int16_t ppc_GetWDInfo(int16_t wdref, uint32_t vrefp, uint32_t diridp, uint32_t procidp);
+int16_t ppc_HGetVol(uint32_t namep, uint32_t vrefp, uint32_t diridp);
+int16_t ppc_HSetVol(uint32_t namep, int16_t vref, int32_t dirID);
+int16_t ppc_GetVol(uint32_t namep, uint32_t vrefp);
+int16_t ppc_GetVInfo(int16_t drvNum, uint32_t namep, uint32_t vrefp, uint32_t freep);
+int16_t ppc_SetVol(uint32_t namep, int16_t vref);
+int16_t ppc_FlushVol(uint32_t namep, int16_t vref);
+int16_t ppc_UnmountVol(uint32_t namep, int16_t vref);
+int16_t ppc_Create(uint32_t pname, int16_t vref, uint32_t creator, uint32_t ftype);
+int16_t ppc_Open(int16_t vref, uint32_t pname, uint32_t refp);
+int16_t ppc_OpenRF(int16_t vref, uint32_t pname, uint32_t refp);
+int16_t ppc_FSDelete(int16_t vref, uint32_t pname);
+int16_t ppc_Rename(int16_t vref, uint32_t pold, uint32_t pnew);
+int16_t ppc_GetFInfo(int16_t vref, uint32_t pname, uint32_t info);
+int16_t ppc_SetFInfo(int16_t vref, uint32_t pname, uint32_t info);
+int16_t ppc_SetFLock(int16_t vref, uint32_t pname);
+int16_t ppc_RstFLock(int16_t vref, uint32_t pname);
 int16_t ppc_FSRead(int16_t ref, uint32_t countp, uint32_t buf);
 int16_t ppc_FSWrite(int16_t ref, uint32_t countp, uint32_t buf);
 int16_t ppc_FSClose(int16_t ref);
 int16_t ppc_GetEOF(int16_t ref, uint32_t eofp);
+int16_t ppc_SetEOF(int16_t ref, int32_t size);
+int16_t ppc_GetFPos(int16_t ref, uint32_t posp);
 int16_t ppc_SetFPos(int16_t ref, int16_t mode, int32_t off);
+int16_t ppc_GetVRefNum(int16_t ref, uint32_t vrefp);
 int16_t ppc_FindFolder(int16_t vref, uint32_t folderType, int create, uint32_t outVRef, uint32_t outDirID);
 void ppc_fill_std_reply(uint32_t reply, const char *path, int replacing);
 int16_t dialog_find_item(uint32_t d, Point local);

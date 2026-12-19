@@ -205,8 +205,33 @@ TB = {
     0x3F8: "StdOpcodeProc", 0x3FC: "TranslationDispatch", 0x3FF: "DebugStr",
 }
 
+# OS traps with the HFS trap bit (0x0200) set have distinct names from their MFS counterparts.
+HFS = {
+    0x00: "HOpen", 0x07: "HGetVInfo", 0x08: "HCreate", 0x09: "HDelete", 0x0A: "HOpenRF",
+    0x0B: "HRename", 0x0C: "HGetFileInfo", 0x0D: "HSetFileInfo", 0x0E: "HUnmountVol",
+    0x10: "AllocContig", 0x14: "HGetVol", 0x15: "HSetVol", 0x41: "HSetFLock",
+    0x42: "HRstFLock", 0x60: "HFSDispatch",
+}
+
 # Dispatched routines: trap word -> selector value -> routine name.
 SELECTORS = {
+    0xA060: {  # FSDispatch / HFSDispatch
+        0x0001: "PBOpenWD", 0x0002: "PBCloseWD", 0x0005: "PBCatMove",
+        0x0006: "PBDirCreate", 0x0007: "PBGetWDInfo", 0x0008: "PBGetFCBInfo",
+        0x0009: "PBGetCatInfo", 0x000A: "PBSetCatInfo", 0x000B: "PBSetVInfo",
+        0x0010: "PBLockRange", 0x0011: "PBUnlockRange", 0x0014: "PBCreateFileIDRef",
+        0x0015: "PBDeleteFileIDRef", 0x0016: "PBResolveFileIDRef", 0x0017: "PBExchangeFiles",
+        0x0018: "PBCatSearch", 0x001A: "PBHOpenDF", 0x001B: "PBMakeFSSpec",
+        0x0030: "PBHGetVolParms", 0x003F: "PBGetVolMountInfoSize",
+        0x0040: "PBGetVolMountInfo", 0x0041: "PBVolumeMount",
+    },
+    0xAA52: {  # HighLevelFSDispatch
+        0x0001: "FSMakeFSSpec", 0x0002: "FSpOpenDF", 0x0003: "FSpOpenRF",
+        0x0004: "FSpCreate", 0x0005: "FSpDirCreate", 0x0006: "FSpDelete",
+        0x0007: "FSpGetFInfo", 0x0008: "FSpSetFInfo", 0x0009: "FSpSetFLock",
+        0x000A: "FSpRstFLock", 0x000B: "FSpRename", 0x000C: "FSpCatMove",
+        0x000D: "FSpOpenResFile", 0x000E: "FSpCreateResFile", 0x000F: "FSpExchangeFiles",
+    },
     0xAAAA: {  # QuickTime
         0x001: "EnterMovies", 0x002: "ExitMovies", 0x003: "GetMoviesError",
         0x004: "GetMoviesStickyError", 0x005: "MoviesTask", 0x006: "PrerollMovie",
@@ -356,6 +381,10 @@ def trap_name(op):
         return "InsXTime"
     if op & 0x0800:
         return TB.get(op & 0x3FF, f"Toolbox_{op & 0x3FF:03X}")
+    if op & 0x0200:
+        name = HFS.get(op & 0xFF)
+        if name:
+            return name
     return OS.get(op & 0xFF, f"OS_{op & 0xFF:02X}")
 
 
@@ -363,7 +392,15 @@ def selector_name(op, selector):
     """Name of a selector dispatched through trap op, or None when unknown."""
     if selector is None:
         return None
-    names = SELECTORS.get(0xA800 | (op & 0x3FF) if op & 0x0800 else 0xA000 | (op & 0xFF))
+    if op & 0x0800:
+        key = 0xA800 | (op & 0x3FF)
+    else:
+        key = 0xA000 | (op & 0xFF)
+        if op & 0x0200:
+            key |= 0x0200
+            if key == 0xA260:
+                key = 0xA060
+    names = SELECTORS.get(key)
     if not names:
         return None
     if selector in names:
@@ -379,6 +416,10 @@ def c_table():
     for k, v in sorted(TB.items()):
         lines.append(f'        case 0x{k:03X}: return "{v}";')
     lines.append("        default: return \"Toolbox?\";\n    }")
+    lines.append("    if (op & 0x0200) switch (op & 0xFF) {")
+    for k, v in sorted(HFS.items()):
+        lines.append(f'        case 0x{k:02X}: return "{v}";')
+    lines.append("        default: break;\n    }")
     lines.append("    switch (op & 0xFF) {")
     for k, v in sorted(OS.items()):
         lines.append(f'        case 0x{k:02X}: return "{v}";')

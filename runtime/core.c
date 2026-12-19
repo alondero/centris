@@ -17,6 +17,7 @@ bool screen_fixed;
 
 static TrapFn tb_traps[1024];
 static TrapFn os_traps[256];
+static TrapFn hfs_traps[256];   /* OS traps with the HFS bit (0x0200), e.g. A200 _HOpen */
 
 static double monotonic_ms(void) {
 #ifdef _WIN32
@@ -136,11 +137,14 @@ void rt_warn_once(const char *key, const char *fmt, ...) {
 /* ---- A-line traps ------------------------------------------------------------------ */
 void trap_register(uint32_t op, TrapFn fn) {
     if (op & 0x0800) tb_traps[op & 0x3FF] = fn;
+    else if (op & 0x0200) hfs_traps[op & 0xFF] = fn;
     else os_traps[op & 0xFF] = fn;
 }
 
 int trap_is_registered(uint32_t op) {
-    return (op & 0x0800) ? tb_traps[op & 0x3FF] != NULL : os_traps[op & 0xFF] != NULL;
+    if (op & 0x0800) return tb_traps[op & 0x3FF] != NULL;
+    if (op & 0x0200) return hfs_traps[op & 0xFF] != NULL || os_traps[op & 0xFF] != NULL;
+    return os_traps[op & 0xFF] != NULL;
 }
 
 void TRAP(uint32_t op) {
@@ -150,6 +154,12 @@ void TRAP(uint32_t op) {
         TrapFn fn = tb_traps[op & 0x3FF];
         if (!fn) rt_fatal("unimplemented toolbox trap %04X (%s)", op, trap_name(op));
         fn(op);
+    } else if (op & 0x0200) {
+        TrapFn fn = hfs_traps[op & 0xFF];
+        if (!fn) fn = os_traps[op & 0xFF];
+        if (!fn) rt_fatal("unimplemented OS trap %04X (%s)", op, trap_name(op));
+        fn(op);
+        log16(D(0));
     } else {
         TrapFn fn = os_traps[op & 0xFF];
         if (!fn) rt_fatal("unimplemented OS trap %04X (%s)", op, trap_name(op));
@@ -250,6 +260,8 @@ static void list_traps(void) {
         if (tb_traps[t]) printf("%04X\n", 0xA800 | t);
     for (int t = 0; t < 256; t++)
         if (os_traps[t]) printf("%04X\n", 0xA000 | t);
+    for (int t = 0; t < 256; t++)
+        if (hfs_traps[t]) printf("%04X\n", 0xA200 | t);
 #if RT_CPU_PPC
     ppc_list_imports(stdout);
 #endif

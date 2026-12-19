@@ -68,33 +68,6 @@ static void t_Gestalt(uint32_t op) {
     D(0) = (uint32_t)(int32_t)err;
 }
 
-static void t_GetVol(uint32_t op) {
-    (void)op;
-    uint32_t pb = A(0);
-    WR16(pb + 22, (uint16_t)-1);
-    WR16(pb + 16, 0);
-    D(0) = 0;
-}
-static void t_SetVol(uint32_t op) {
-    (void)op;
-    uint32_t pb = A(0);
-    file_set_volume((int16_t)RD16(pb + 22));
-    WR16(pb + 16, 0);
-    D(0) = 0;
-}
-static void t_GetVolInfo(uint32_t op) {
-    (void)op;
-    uint32_t pb = A(0);
-    WR16(pb + 22, (uint16_t)-1);
-    WR32(pb + 30, 512);
-    WR32(pb + 34, 2048);
-    WR32(pb + 38, 2048);
-    WR32(pb + 42, 1024);
-    WR32(pb + 46, 0);
-    WR16(pb + 16, 0);
-    D(0) = 0;
-}
-
 static void t_FixRatio(uint32_t op) {
     (void)op;
     int16_t den = pop_w(), num = pop_w();
@@ -369,9 +342,6 @@ void extras_register(void) {
     TB(0xA03C, t_CmpString);
     TB(0xA090, t_SysEnvirons);
     TB(0xA1AD, t_Gestalt);
-    TB(0xA014, t_GetVol);
-    TB(0xA015, t_SetVol);
-    TB(0xA007, t_GetVolInfo);
     TB(0xA869, t_FixRatio);
     TB(0xA86A, t_HiWord);
     TB(0xA86B, t_LoWord);
