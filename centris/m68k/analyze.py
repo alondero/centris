@@ -205,9 +205,14 @@ class Analysis:
             nxt = a + ins.length
             op = ins.op
             succ = []
-            if op == "bcc" or op == "dbcc":
-                succ = [nxt, ins.target]
-                f.branch_targets.add(ins.target)
+            if op in ("bcc", "dbcc", "fbcc", "fdbcc"):
+                if op == "fbcc" and ins.cond in ("f", "sf"):
+                    # FBcc with a never-true condition (canonically FNOP) falls through;
+                    # its nominal target lands inside the instruction itself.
+                    succ = [nxt]
+                else:
+                    succ = [nxt, ins.target]
+                    f.branch_targets.add(ins.target)
             elif op == "bra":
                 succ = [ins.target]
                 f.branch_targets.add(ins.target)

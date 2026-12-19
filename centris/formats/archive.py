@@ -5,8 +5,8 @@ survive on other file systems, so programs come wrapped: StuffIt archives, DiskC
 holding an HFS volume, AppleDouble sidecar files, or several of these nested. `unpack` flattens
 whatever it is given into a list of MacFile objects.
 
-StuffIt needs The Unarchiver's `unar` (downloaded once, checked against a SHA-256); HFS volumes
-need the `machfs` Python package.
+StuffIt needs The Unarchiver's `unar` (a verified download on Windows, the system package
+elsewhere); HFS volumes need the `machfs` Python package.
 """
 import os
 import struct

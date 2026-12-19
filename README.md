@@ -21,15 +21,17 @@ projects build against a checkout of this library. See the [porting guide](docs/
 
 ## Status
 
-Version 0.2. The library runs 68000/68020 programs built from near-model `CODE` resources, and
-PowerPC programs in PEF containers. The runtime implements over 400 Toolbox calls and over 250
-PowerPC library functions. It has been exercised through real programs, which live in their own
-repositories.
+Version 0.2. The library runs 68000/68020 programs built from near-model or Macintosh
+Programmer's Workshop (MPW) far-model `CODE` resources, and PowerPC programs in PEF containers.
+The runtime implements over 400 Toolbox calls and over 250 PowerPC library functions. It has been
+exercised through real programs, which live in their own repositories.
 
 Supported hosts: Windows (Win32, with an optional SDL2 presentation backend) and Linux
-(SDL2 + FreeType, including x86_64 Steam Deck / SteamOS). Not yet supported: 32-bit "far model"
-68k code segments, and 68k floating-point instructions. See [docs/architecture.md](docs/architecture.md)
-for the design.
+(SDL2 + FreeType, including x86_64 Steam Deck / SteamOS). 68k floating-point instructions are
+recompiled and executed with host floating-point arithmetic; rounding precision control is
+honoured, but arithmetic in non-default rounding modes, exception state and busy FPU state
+frames are approximations rather than cycle-accurate MC68881 behavior. See
+[docs/architecture.md](docs/architecture.md) for the design.
 
 ## Quick start
 
@@ -39,11 +41,12 @@ gcc or clang, `pkg-config`, SDL2 development files and FreeType development file
 Debian/Ubuntu:
 
 ```sh
-sudo apt install gcc pkg-config libsdl2-dev libfreetype-dev
+sudo apt install gcc pkg-config libsdl2-dev libfreetype-dev unar
 ```
 
 On Linux the runtime uses the SDL2 backend (with an in-window menu bar and FreeType system fonts);
-the built program has no `.exe` suffix.
+the built program has no `.exe` suffix. StuffIt extraction uses `unar`: Windows downloads a cached
+copy verified by SHA-256 automatically, while Linux uses the system package.
 
 ```powershell
 git clone https://github.com/alondero/centris

@@ -2,7 +2,9 @@
 
     python -m unittest discover -s tests -v
 """
+import contextlib
 import hashlib
+import io
 import os
 import struct
 import subprocess
@@ -20,6 +22,9 @@ from centris.formats import archive, rsrc  # noqa: E402
 from centris.layout import Layout  # noqa: E402
 from centris.m68k import decode as m68k  # noqa: E402
 from centris.m68k import gen as m68k_gen  # noqa: E402
+from centris.m68k.analyze import Analysis, Function  # noqa: E402
+from centris.m68k.emit import emit_function  # noqa: E402
+from centris.m68k.program import Program  # noqa: E402
 from centris.ppc.decode import decode as ppc_decode  # noqa: E402
 
 MINIMAL = '[game]\nname = "Test Game"\nexe = "testgame"\n'
@@ -53,6 +58,27 @@ def resource_fork(resources):
     map_header = b"\0" * 24 + struct.pack(">HH", 28, 28 + len(body))
     rmap = map_header + body
     return struct.pack(">IIII", 256, 256 + len(data), len(data), len(rmap)) + b"\0" * 240 + data + rmap
+
+
+def compile_and_run_c(source):
+    from centris.build import find_gcc
+
+    gcc = find_gcc()
+    with tempfile.TemporaryDirectory() as tmp:
+        with open(os.path.join(tmp, "layout.h"), "w", encoding="utf-8") as f:
+            f.write(Layout().c_header())
+        harness = os.path.join(tmp, "harness.c")
+        with open(harness, "w", encoding="utf-8") as f:
+            f.write(source)
+        exe = os.path.join(tmp, "harness.exe" if os.name == "nt" else "harness")
+        cmd = [gcc, "-std=gnu11", "-Wall", "-Wextra", "-Wno-unused-label", "-Werror", "-I", os.path.join(ROOT, "runtime"),
+               "-I", tmp, harness, os.path.join(ROOT, "runtime", "fpu.c"), "-o", exe, "-lm"]
+        built = subprocess.run(cmd, capture_output=True, text=True)
+        if built.returncode:
+            raise AssertionError(built.stderr)
+        run = subprocess.run([exe], capture_output=True, text=True)
+        if run.returncode:
+            raise AssertionError(run.stdout + run.stderr)
 
 
 class ConfigTest(unittest.TestCase):
@@ -347,13 +373,107 @@ class LayoutTest(unittest.TestCase):
 
 
 class DecoderTest(unittest.TestCase):
+    def decode68k(self, hexbytes, base=0x20000):
+        code = bytes.fromhex(hexbytes) + b"\0" * 16
+        return m68k.Decoder(lambda a, code=code: struct.unpack_from(">H", code, a - base)[0]).decode(base)
+
     def test_m68k_instruction_lengths(self):
         cases = {"4e75": ("rts", 2), "4e71": ("nop", 2), "7001": ("moveq", 2), "4eb900012345": ("jsr", 6),
                  "2f3c00000001": ("move", 6), "a9f4": ("aline", 2)}
         for hexbytes, (op, length) in cases.items():
-            code = bytes.fromhex(hexbytes) + b"\0" * 8
-            ins = m68k.Decoder(lambda a, code=code: struct.unpack_from(">H", code, a - 0x20000)[0]).decode(0x20000)
+            ins = self.decode68k(hexbytes)
             self.assertEqual((ins.op, ins.length), (op, length), hexbytes)
+
+    def test_m68k_fpu_instruction_decode(self):
+        cases = {
+            # fadd.d (a0),fp0 and fadd.x fp1,fp0
+            "f2105422": ("fadd", 4, None, None),
+            "f2000422": ("fadd", 4, None, None),
+            # fmove.x fp3,-(a7) and fmove.x (a0)+,fp0
+            "f2276980": ("fmove", 4, None, None),
+            "f2184800": ("fmove", 4, None, None),
+            # fmove.x #imm,fp0: the extended-precision immediate is six extension words
+            "f23c4800000000000000000000000000": ("fmove", 16, None, None),
+            # fmovecr.x #$00,fp3 (pi)
+            "f2005d80": ("fmovecr", 4, None, None),
+            # fbne.w *+4 and fdbeq d1,*+4
+            "f28e0004": ("fbcc", 4, "ne", 0x20006),
+            "f24900010004": ("fdbcc", 6, "eq", 0x20008),
+        }
+        for hexbytes, (op, length, cond, target) in cases.items():
+            with self.subTest(hexbytes=hexbytes):
+                ins = self.decode68k(hexbytes)
+                self.assertEqual((ins.op, ins.length), (op, length))
+                if cond is not None:
+                    self.assertEqual((ins.cond, ins.target), (cond, target))
+
+    def test_m68k_control_register_fmove_decode(self):
+        ins = self.decode68k("f23c900040000000")  # fmove.l #$40000000,fpcr
+        self.assertEqual((ins.op, ins.length), ("fmovectl", 8))
+
+        # Register-direct control moves are legal; An is legal for FPIAR.
+        self.assertEqual(self.decode68k("f2009000").op, "fmovectl")  # fmove.l d0,fpcr
+        self.assertEqual(self.decode68k("f200b000").op, "fmovectl")  # fmove.l fpcr,d0
+        self.assertEqual(self.decode68k("f2088400").op, "fmovectl")  # fmove.l a0,fpiar
+
+        # A multi-register immediate control move has one longword per selected register.
+        ins = self.decode68k("f23c9c00" + "00000001" + "00000002" + "00000003")
+        self.assertEqual((ins.op, ins.length), ("fmovectl", 16))
+
+    def test_m68k_fpu_decode_rejects_invalid_forms(self):
+        # FMOVEM memory-to-register cannot use predecrement addressing or ordering.
+        with self.assertRaises(m68k.DecodeError):
+            self.decode68k("f220c000ff")
+        with self.assertRaises(m68k.DecodeError):
+            self.decode68k("f210c000")
+        # Direct control-register moves select exactly one register; An is only valid for FPIAR.
+        with self.assertRaises(m68k.DecodeError):
+            self.decode68k("f2009400")  # two control registers to d0
+        with self.assertRaises(m68k.DecodeError):
+            self.decode68k("f2089000")  # FPCR to a0
+        # FSAVE requires control-alterable or predecrement; FRESTORE requires control or postincrement.
+        with self.assertRaises(m68k.DecodeError):
+            self.decode68k("f318")  # fsave (a0)+
+        with self.assertRaises(m68k.DecodeError):
+            self.decode68k("f360")  # frestore -(a0)
+        # The conditional predicate is five bits; bit five of the opcode/extension is reserved.
+        with self.assertRaises(m68k.DecodeError):
+            self.decode68k("f2a00004")
+        with self.assertRaises(m68k.DecodeError):
+            self.decode68k("f2400020")
+
+    def test_m68k_fscc_ea_bits_are_not_a_condition(self):
+        ins = self.decode68k("f2600001")  # fseq.b -(a0)
+        self.assertEqual((ins.op, ins.cond, ins.length), ("fscc", "eq", 4))
+
+    def test_m68k_fmovem_load_allows_pc_relative_source(self):
+        ins = self.decode68k("f23ad0800000")  # fmovem.x 0(pc),fp0
+        self.assertEqual((ins.op, ins.length), ("fmovemfp", 6))
+        self.assertEqual(ins.src.mode, "pcd")
+
+    def test_m68k_ftrapcc_operand_sizes(self):
+        word = self.decode68k("f27a00011234")  # ftrapcc.w eq #$1234
+        long = self.decode68k("f27b000100000002")  # ftrapcc.l eq #2
+        bare = self.decode68k("f27c0001")  # ftrapcc eq
+        self.assertEqual((word.op, word.cond, word.extra, word.length), ("ftrapcc", "eq", 0x1234, 6))
+        self.assertEqual((long.op, long.cond, long.extra, long.length), ("ftrapcc", "eq", 2, 8))
+        self.assertEqual((bare.op, bare.cond, bare.extra, bare.length), ("ftrapcc", "eq", None, 4))
+
+    def test_m68k_fmod_decode(self):
+        ins = self.decode68k("f2000421")  # fmod.x fp1,fp0
+        self.assertEqual((ins.op, ins.length), ("fmod", 4))
+
+    def test_unar_uses_the_system_tool_off_windows(self):
+        from centris import fetch_unar
+
+        with mock.patch.object(fetch_unar, "WINDOWS", False), \
+                mock.patch("shutil.which", return_value="/usr/bin/unar") as which:
+            self.assertEqual(fetch_unar.ensure_unar(), "/usr/bin/unar")
+        which.assert_called_with("unar")
+
+        with mock.patch.object(fetch_unar, "WINDOWS", False), \
+                mock.patch("shutil.which", return_value=None), self.assertRaises(LookupError):
+            fetch_unar.ensure_unar()
 
     def test_powerpc_fields(self):
         self.assertEqual(ppc_decode(0, 0x7C0802A6).op, "mflr")
@@ -392,6 +512,574 @@ class MdefTest(unittest.TestCase):
                 blobs = f.read()
             self.assertIn("rt_blob_mdef0128", blobs)
 
+
+class FpuEmitTest(unittest.TestCase):
+    class AnalysisStub:
+        @staticmethod
+        def static_target(ea):
+            return None, None
+
+    @staticmethod
+    def emit68k(hexbytes, branch_target=False):
+        base = 0x20000
+        code = bytes.fromhex(hexbytes) + b"\0" * 16
+        dec = m68k.Decoder(lambda a, code=code: struct.unpack_from(">H", code, a - base)[0])
+        first = dec.decode(base)
+        tail = []
+        pos = base + first.length
+        while True:
+            ins = dec.decode(pos)
+            tail.append(ins)
+            if ins.op == "rts":
+                break
+            pos += ins.length
+        func = Function(base, False)
+        func.insns[base] = first
+        for ins in tail:
+            func.insns[ins.addr] = ins
+            if ins.op in ("bcc", "dbcc", "fbcc", "fdbcc", "bra"):
+                func.branch_targets.add(ins.target)
+        if branch_target:
+            func.branch_targets.add(first.target)
+        return emit_function(FpuEmitTest.AnalysisStub(), func, {})
+
+    def test_fpu_arithmetic_and_moves_emit_runtime_calls(self):
+        generated = self.emit68k("f21054224e75")  # fadd.d (a0),fp0 ; rts
+        self.assertIn("rt_fpu_load(5,", generated)
+        self.assertIn("rt_fpu_op(34,", generated)
+        self.assertIn("rt_fpu_put(0,", generated)
+
+        generated = self.emit68k("f20004004e75")  # fmove.x fp1,fp0 ; rts
+        self.assertIn("rt_fpu_put(0, rt_fpu_op(0, cpu.fp[1], cpu.fp[0]));", generated)
+
+        generated = self.emit68k("f20004624e75")  # fsadd.x fp1,fp0 ; rts
+        self.assertIn("rt_fpu_put_forced(0, rt_fpu_op(98, cpu.fp[1], cpu.fp[0]));", generated)
+
+        generated = self.emit68k("f22769804e75")  # fmove.x fp3,-(a7) ; rts
+        self.assertIn("A(7) -= 12;", generated)
+        self.assertIn("rt_fpu_store(2,", generated)
+        self.assertNotIn("rt_fpu_test(cpu.fp[3]);", generated)
+
+    def test_fpu_constants_control_and_branches_emit_runtime_calls(self):
+        generated = self.emit68k("f2005d804e75")  # fmovecr.x #$00,fp3 ; rts
+        self.assertIn("rt_fpu_rom(0)", generated)
+        self.assertIn("rt_fpu_put(3, rt_fpu_rom(0));", generated)
+
+        generated = self.emit68k("f23c9000400000004e75")  # fmove.l #$40000000,fpcr ; rts
+        self.assertIn("rt_fpu_ctl_imm(4, 0x40000000u, 0x0u, 0x0u);", generated)
+
+        generated = self.emit68k("f20090004e75")  # fmove.l d0,fpcr ; rts
+        self.assertIn("rt_fpu_ctl_write(4, D(0));", generated)
+        generated = self.emit68k("f200b0004e75")  # fmove.l fpcr,d0 ; rts
+        self.assertIn("D(0) = rt_fpu_ctl_value(4);", generated)
+
+        generated = self.emit68k("f21054224e75")  # fadd.d (a0),fp0 ; rts
+        self.assertIn("cpu.fpiar = 0x20000u;", generated)
+
+        generated = self.emit68k("f28e00044e714e75", branch_target=True)  # fbne.w *+4
+        self.assertIn("rt_fpu_cond(14)", generated)
+        self.assertIn("goto L_020006;", generated)
+
+    def test_fnop_emits_no_branch(self):
+        generated = self.emit68k("f28000004e75")  # fnop ; rts
+        self.assertNotIn("rt_fpu_cond", generated)
+
+    def test_generated_fnop_compiles_and_executes(self):
+        generated = FpuEmitTest.emit68k("f2800000702a4e75")  # fnop ; moveq #42,d0 ; rts
+        source = r'''
+#include <stdio.h>
+#include <stdint.h>
+#include "cpu.h"
+
+CPU cpu;
+static uint8_t backing[1u << 24];
+uint8_t *mem = backing;
+void rt_fatal_at(uint32_t pc, const char *msg) { (void)pc; (void)msg; }
+void rt_tail_jump(uint32_t addr) { (void)addr; }
+''' + generated + r'''
+int main(void) {
+    cpu.d[0] = 99;
+    f_020000();
+    if (cpu.d[0] != 42) return 1;
+    puts("generated fnop ok");
+    return 0;
+}
+'''
+        compile_and_run_c(source)
+
+
+class FpuRuntimeTest(unittest.TestCase):
+    HARNESS = r'''
+#include <math.h>
+#include <stdio.h>
+#include <stdint.h>
+#include "cpu.h"
+
+CPU cpu;
+static uint8_t backing[1u << 24];
+uint8_t *mem = backing;
+static int failures;
+
+#define CHECK(expr) do { \
+    if (!(expr)) { \
+        printf("FAIL %d: %s\n", __LINE__, #expr); \
+        failures++; \
+    } \
+} while (0)
+
+int main(void) {
+    cpu.fp[0] = 1.0L;
+    cpu.fpcr = 0x1234;
+    cpu.fpsr = 0x5678;
+    rt_fpu_reset();
+    CHECK(isnan(cpu.fp[0]));
+    CHECK(cpu.fpcr == 0 && cpu.fpsr == 0 && cpu.fpiar == 0);
+    CHECK(!cpu.fp_n && !cpu.fp_z && !cpu.fp_i && !cpu.fp_nan);
+
+    cpu.fp[0] = 1.5L;
+    rt_fpu_put(0, rt_fpu_op(0x22, 2.25L, cpu.fp[0]));
+    CHECK(fabsl(cpu.fp[0] - 3.75L) < 1e-18L);
+    CHECK(!cpu.fp_n && !cpu.fp_z && !cpu.fp_i && !cpu.fp_nan);
+    rt_fpu_put(0, rt_fpu_op(0x28, 2.25L, 1.5L));
+    CHECK(cpu.fp[0] == -0.75L);
+    CHECK(cpu.fp_n && !cpu.fp_z);
+
+    cpu.fpsr = 0;
+    CHECK(rt_fpu_op(0x21, 2.0L, -5.0L) == -1.0L);
+    CHECK((cpu.fpsr & 0xFF0000u) == 0x820000u);
+    cpu.fpsr = 0;
+    CHECK(rt_fpu_op(0x25, 2.0L, -5.0L) == -1.0L);
+    CHECK((cpu.fpsr & 0xFF0000u) == 0x820000u);
+
+    rt_fpu_sincos(acosl(-1.0L) / 2.0L, 0, 1);
+    CHECK(fabsl(cpu.fp[0] - 1.0L) < 1e-15L);
+    CHECK(fabsl(cpu.fp[1]) < 1e-15L);
+
+    cpu.fpcr = 0;
+    CHECK(rt_fpu_op(0x63, 1.0L + 0x1p-30L, 1.0L) == 1.0L);  /* fsmul forces single precision */
+
+    cpu.fpcr = 1u << 6;
+    rt_fpu_put(0, 1.0L + 0x1p-30L);
+    CHECK(cpu.fp[0] == 1.0L);  /* fmove/arithmetic results round to the precision selected in fpcr */
+    rt_fpu_put_forced(1, 1.0L + 0x1p-30L);
+    CHECK(cpu.fp[1] == 1.0L + 0x1p-30L);  /* forced-precision fs/fd results round regardless of fpcr */
+    cpu.fpcr = 0;
+
+    rt_fpu_compare(1.0L, 2.0L);
+    CHECK(cpu.fp_n && !cpu.fp_z && !cpu.fp_nan);
+    CHECK(rt_fpu_cond(4));
+    rt_fpu_compare(2.0L, 2.0L);
+    CHECK(!cpu.fp_n && cpu.fp_z && rt_fpu_cond(1));
+    rt_fpu_compare(-0.0L, 0.0L);
+    CHECK(cpu.fp_n && cpu.fp_z && !cpu.fp_i && !cpu.fp_nan);
+    rt_fpu_compare(NAN, 2.0L);
+    CHECK(cpu.fp_nan && rt_fpu_cond(8));
+
+    rt_fpu_store(2, 0x1000, 1.25L, 0);
+    CHECK(mem[0x1000] == 0x3F && mem[0x1001] == 0xFF);
+    CHECK(mem[0x1004] == 0xA0 && mem[0x1005] == 0);
+    CHECK(rt_fpu_load(2, 0x1000) == 1.25L);
+
+    mem[0x1100] = 0x3F; mem[0x1101] = 0xF0;
+    for (int i = 2; i < 8; i++) mem[0x1100 + i] = 0;
+    CHECK(rt_fpu_load(5, 0x1100) == 1.0L);
+    rt_fpu_store(5, 0x1110, 1.0L, 0);
+    CHECK(mem[0x1110] == 0x3F && mem[0x1111] == 0xF0);
+
+    rt_fpu_store(3, 0x1200, 123.456L, 0);
+    CHECK(mem[0x1200] == 0 && mem[0x1201] == 2 && mem[0x1202] == 0 && mem[0x1203] == 1);
+    CHECK(mem[0x1204] == 0x23 && mem[0x1205] == 0 && mem[0x1208] == 0);
+    CHECK(fabsl(rt_fpu_load(3, 0x1200) - 123.0L) < 1e-15L);
+    rt_fpu_store(3, 0x1200, 123.456L, -1);
+    CHECK(mem[0x1204] == 0x23 && mem[0x1205] == 0x50);
+    CHECK(fabsl(rt_fpu_load(3, 0x1200) - 123.5L) < 1e-15L);
+
+    cpu.fpcr = 3u << 4;  /* round toward plus infinity */
+    rt_fpu_store(3, 0x1300, 0.001L, 0);
+    CHECK(rt_fpu_load(3, 0x1300) == 1.0L);
+    cpu.fpcr = 2u << 4;  /* round toward minus infinity */
+    rt_fpu_store(3, 0x1300, -0.001L, 0);
+    CHECK(rt_fpu_load(3, 0x1300) == -1.0L);
+    cpu.fpcr = 0;
+
+    CHECK(rt_fpu_reg_value(6, 0xFEu) == -2.0L);
+    CHECK((rt_fpu_reg_store_value(4, -2.7L) & 0xFFFFu) == 0xFFFDu);
+    CHECK((int32_t)rt_fpu_reg_store_value(0, NAN) == INT32_MAX);
+    CHECK((int32_t)rt_fpu_reg_store_value(0, -NAN) == INT32_MIN);
+
+    cpu.fp[0] = 11.0L;
+    cpu.fp[7] = 77.0L;
+    rt_fpu_movem_data(0x2000, 0x80, 1, 1, 0);
+    cpu.fp[0] = cpu.fp[7] = 0.0L;
+    rt_fpu_movem_data(0x2000, 0x80, 0, 1, 0);
+    CHECK(cpu.fp[0] == 11.0L && cpu.fp[7] == 0.0L);
+    cpu.fp[0] = 11.0L;
+    cpu.fp[7] = 77.0L;
+    rt_fpu_movem_data(0x2100, 0x01, 1, 0, 0);
+    cpu.fp[0] = cpu.fp[7] = 0.0L;
+    rt_fpu_movem_data(0x2100, 0x01, 0, 0, 0);
+    CHECK(cpu.fp[0] == 11.0L && cpu.fp[7] == 0.0L);
+
+    cpu.fpcr = 0x1234;
+    cpu.fpsr = 0x01000000u;
+    cpu.fpiar = 0x23456u;
+    rt_fpu_movem_ctl(0x3000, 7, 1, 0);
+    cpu.fpcr = cpu.fpsr = cpu.fpiar = 0;
+    rt_fpu_movem_ctl(0x3000, 7, 0, 0);
+    CHECK(cpu.fpcr == 0x1230);
+    CHECK((cpu.fpsr & 0xFF000000u) == 0x01000000u);
+    CHECK(cpu.fpiar == 0x23456u);
+
+    rt_fpu_ctl_write(4, 0xFFFFFFFFu);
+    CHECK(cpu.fpcr == 0xFFF0u);
+    rt_fpu_ctl_write(2, 0xFFFFFFFFu);
+    CHECK(cpu.fpsr == 0x0FFFFFF8u);
+    rt_fpu_ctl_imm(7, 0x10u, 0x01000000u, 0x23456u);
+    CHECK(cpu.fpcr == 0x10u);
+    CHECK((cpu.fpsr & 0xFF000000u) == 0x01000000u);
+    CHECK(cpu.fpiar == 0x23456u);
+    CHECK(rt_fpu_ctl_value(4) == 0x10u);
+
+    CHECK(rt_fpu_save(0x4000) == 28);
+    CHECK((mem[0x4000] << 8 | mem[0x4001]) == 0x3F18);
+    WR32(0x4000, 0);
+    cpu.fp[0] = 1.0L;
+    CHECK(rt_fpu_restore(0x4000) == 4);
+    CHECK(isnan(cpu.fp[0]));
+
+    if (failures) {
+        printf("%d failures\n", failures);
+        return 1;
+    }
+    puts("fpu harness ok");
+    return 0;
+}
+'''
+
+    def compile_and_run(self, source):
+        compile_and_run_c(source)
+
+    def test_fpu_runtime_helpers(self):
+        self.compile_and_run(self.HARNESS)
+
+    def test_generated_fpu_code_compiles_and_executes(self):
+        one_point_five = "3fff0000c000000000000000"
+        quarter = "3ffd00008000000000000000"
+        sequence = "f23c4800" + one_point_five + "f23c4822" + quarter + "f21068004e75"
+        generated = FpuEmitTest.emit68k(sequence)
+        source = r'''
+#include <math.h>
+#include <stdio.h>
+#include <stdint.h>
+#include "cpu.h"
+
+CPU cpu;
+static uint8_t backing[1u << 24];
+uint8_t *mem = backing;
+void rt_fatal_at(uint32_t pc, const char *msg) { (void)pc; (void)msg; }
+void rt_tail_jump(uint32_t addr) { (void)addr; }
+''' + generated + r'''
+int main(void) {
+    static const uint8_t expected[12] = { 0x3F, 0xFF, 0, 0, 0xE0, 0, 0, 0, 0, 0, 0, 0 };
+    rt_fpu_reset();
+    cpu.a[0] = 0x5000;
+    cpu.a[7] = 0x8000;
+    f_020000();
+    if (cpu.fp[0] != 1.75L) {
+        printf("bad fp0 %.17Lg\n", cpu.fp[0]);
+        return 1;
+    }
+    for (int i = 0; i < 12; i++) {
+        if (mem[0x5000 + i] != expected[i]) {
+            printf("bad extended byte %d: %02x\n", i, mem[0x5000 + i]);
+            return 1;
+        }
+    }
+    puts("generated fpu ok");
+    return 0;
+}
+'''
+        self.compile_and_run(source)
+
+    def test_generated_fpu_branch_compiles_and_executes(self):
+        sequence = "f281000670006002702a4e75"  # fbeq target; moveq #0; bra merge; target: moveq #42; rts
+        generated = FpuEmitTest.emit68k(sequence, branch_target=True)
+        source = r'''
+#include <stdio.h>
+#include <stdint.h>
+#include "cpu.h"
+
+CPU cpu;
+static uint8_t backing[1u << 24];
+uint8_t *mem = backing;
+void rt_fatal_at(uint32_t pc, const char *msg) { (void)pc; (void)msg; }
+void rt_tail_jump(uint32_t addr) { (void)addr; }
+''' + generated + r'''
+int main(void) {
+    cpu.fp_z = 1;
+    cpu.d[0] = 99;
+    f_020000();
+    if (cpu.d[0] != 42) return 1;
+    cpu.fp_z = 0;
+    cpu.d[0] = 99;
+    f_020000();
+    if (cpu.d[0] != 0) return 2;
+    puts("generated fpu branch ok");
+    return 0;
+}
+'''
+        self.compile_and_run(source)
+
+    def test_generated_fpu_instruction_matrix_compiles_and_executes(self):
+        sequence = "".join((
+            "f23c4800" + "3fff00008000000000000000",       # fmove.x #1,fp0
+            "f2106800",                                   # fmove.x fp0,(a0)
+            "f23c9c00" + "000000010000000200000003",       # fmove.l #...,fpcr/fpsr/fpiar
+            "f210f0c0",                                   # fmovem.x fp0/fp1,(a0)
+            "f227e0c0",                                   # fmovem.x fp0/fp1,-(a7)
+            "f218d0c0",                                   # fmovem.x (a0)+,fp0/fp1
+            "f23ad0800000",                               # fmovem.x 0(pc),fp0
+            "f2600001",                                   # fseq.b -(a0)
+            "f327", "f35f",                               # fsave -(a7); frestore (a7)+
+            "f27a00001234",                               # ftrapf.w #$1234
+            "f27b000000000000",                           # ftrapf.l #0
+            "f27c0000",                                   # ftrapf
+            "4e75",
+        ))
+        generated = FpuEmitTest.emit68k(sequence)
+        source = r'''
+#include <stdio.h>
+#include <stdint.h>
+#include "cpu.h"
+
+CPU cpu;
+static uint8_t backing[1u << 24];
+uint8_t *mem = backing;
+void rt_fatal_at(uint32_t pc, const char *msg) { (void)pc; (void)msg; }
+void rt_tail_jump(uint32_t addr) { (void)addr; }
+''' + generated + r'''
+int main(void) {
+    rt_fpu_reset();
+    cpu.a[0] = 0x5000;
+    cpu.a[7] = 0x8000;
+    f_020000();
+    puts("generated fpu matrix ok");
+    return 0;
+}
+'''
+        self.compile_and_run(source)
+
+
+class FarModelProgramTest(unittest.TestCase):
+    def far_resources(self):
+        seg = bytearray(0x70)
+        seg[:2] = b"\xff\xff"
+        # 40-byte far-model header: A5 relocation stream at 0x58, PC stream at 0x5E.
+        struct.pack_into(">I", seg, 0x14, 0x58)
+        struct.pack_into(">I", seg, 0x1C, 0x5E)
+        seg[0x28:0x2A] = b"\x4e\x75"  # rts at the first byte after the far header
+        struct.pack_into(">I", seg, 0x30, 0x24)  # A5-relative reference
+        struct.pack_into(">I", seg, 0x34, 0x28)  # offset of the first routine from the segment start
+        seg[0x58:0x5B] = bytes((0x18, 0, 0))     # first relocated longword at 0x30
+        seg[0x5E:0x61] = bytes((0x1A, 0, 0))     # first relocated longword at 0x34
+
+        code0 = struct.pack(">IIII", 0, 0, 16, 0x20)
+        code0 += bytes.fromhex("0000ffff00000000")          # switch to 32-bit entries
+        code0 += struct.pack(">HHI", 1, 0xA9F0, 0x28)       # segment 1, offset from segment start
+        return [(b"CODE", 0, code0), (b"CODE", 1, bytes(seg))]
+
+    def test_far_model_segments_are_relocated_and_linked(self):
+        layout = Layout()
+        prog = Program(resource_fork(self.far_resources()), layout)
+        target = layout.CODE_BASE + 0x28
+        self.assertEqual(prog.entry_point, target)
+        self.assertEqual(struct.unpack(">I", prog.segments[1].data[0x30:0x34])[0], layout.A5 - 0x24)
+        self.assertEqual(struct.unpack(">I", prog.segments[1].data[0x34:0x38])[0], target)
+        entry = prog.jt_table_bytes()[8:16]
+        self.assertEqual(entry, struct.pack(">HHI", 1, 0x4EF9, target))
+        self.assertEqual(prog.resolve_jt(prog.a5 + prog.jt_off + 8 + 2), target)
+
+    def test_far_model_relocation_stream_encodes_wide_deltas(self):
+        layout = Layout()
+        seg = bytearray(0x10080)
+        seg[:2] = b"\xff\xff"
+        struct.pack_into(">I", seg, 0x14, 0x10030)
+        struct.pack_into(">I", seg, 0x1C, 0x10040)
+        # A5 stream: relocate 0x40, then use the two-byte form for the 0x1C0-byte gap to 0x200.
+        struct.pack_into(">I", seg, 0x40, 4)
+        struct.pack_into(">I", seg, 0x200, 8)
+        seg[0x10030:0x10035] = bytes((0x20, 0x80, 0xE0, 0, 0))
+        # PC stream: use the five-byte form for a first relocation at 0x10000.
+        struct.pack_into(">I", seg, 0x10000, 0x28)
+        seg[0x10040:0x10047] = bytes((0, 0x80, 0x00, 0x80, 0x00, 0, 0))
+        code0 = struct.pack(">IIII", 0, 0, 8, 0x20) + struct.pack(">HHI", 1, 0xA9F0, 0x28)
+        fork = resource_fork([(b"CODE", 0, code0), (b"CODE", 1, bytes(seg))])
+        prog = Program(fork, layout)
+        self.assertEqual(struct.unpack(">I", prog.segments[1].data[0x40:0x44])[0], layout.A5 - 4)
+        self.assertEqual(struct.unpack(">I", prog.segments[1].data[0x200:0x204])[0], layout.A5 - 8)
+        self.assertEqual(struct.unpack(">I", prog.segments[1].data[0x10000:0x10004])[0], layout.CODE_BASE + 0x28)
+
+    def test_far_model_a5_relocations_distinguish_code_and_data_references(self):
+        layout = Layout()
+        seg = bytearray(0x100)
+        seg[:2] = b"\xff\xff"
+        struct.pack_into(">I", seg, 0x14, 0x80)
+        struct.pack_into(">I", seg, 0x1C, 0x90)
+        # A far intersegment call is JSR absolute-long. Its operand is relocated by adding A5.
+        seg[0x28:0x2A] = b"\x4e\xb9"
+        struct.pack_into(">I", seg, 0x2A, 0x2A)
+        # A far global-data operand is relocated by subtracting its positive offset from A5.
+        struct.pack_into(">I", seg, 0x34, 4)
+        seg[0x80:0x84] = bytes((0x15, 0x05, 0, 0))  # relocate 0x2A, then 0x34
+        seg[0x90:0x92] = b"\0\0"
+        code0 = struct.pack(">IIII", 0, 0, 16, 0x20)
+        code0 += bytes.fromhex("0000ffff00000000")
+        code0 += struct.pack(">HHI", 1, 0xA9F0, 0x28)
+        fork = resource_fork([(b"CODE", 0, code0), (b"CODE", 1, bytes(seg))])
+        prog = Program(fork, layout)
+        self.assertEqual(struct.unpack(">I", prog.segments[1].data[0x2A:0x2E])[0], layout.A5 + 0x2A)
+        self.assertEqual(struct.unpack(">I", prog.segments[1].data[0x34:0x38])[0], layout.A5 - 4)
+
+    def test_far_model_a5_relocations_treat_jmp_tail_calls_as_code_references(self):
+        layout = Layout()
+        seg = bytearray(0x100)
+        seg[:2] = b"\xff\xff"
+        struct.pack_into(">I", seg, 0x14, 0x80)
+        struct.pack_into(">I", seg, 0x1C, 0x90)
+        # A far tail call is JMP absolute-long; like JSR its operand is relocated by adding A5.
+        seg[0x28:0x2A] = b"\x4e\xf9"
+        struct.pack_into(">I", seg, 0x2A, 0x2A)
+        seg[0x80:0x83] = bytes((0x15, 0, 0))  # relocate 0x2A
+        seg[0x90:0x92] = b"\0\0"
+        code0 = struct.pack(">IIII", 0, 0, 16, 0x20)
+        code0 += bytes.fromhex("0000ffff00000000")
+        code0 += struct.pack(">HHI", 1, 0xA9F0, 0x28)
+        fork = resource_fork([(b"CODE", 0, code0), (b"CODE", 1, bytes(seg))])
+        prog = Program(fork, layout)
+        self.assertEqual(struct.unpack(">I", prog.segments[1].data[0x2A:0x2E])[0], layout.A5 + 0x2A)
+
+    def test_fnop_analyzes_as_fall_through_without_mid_instruction_target(self):
+        layout = Layout()
+        seg = bytearray(0x100)
+        seg[:2] = b"\xff\xff"
+        struct.pack_into(">I", seg, 0x14, 0x80)
+        struct.pack_into(">I", seg, 0x1C, 0x90)
+        seg[0x28:0x2E] = bytes.fromhex("f28000004e75")  # fnop ; rts
+        seg[0x80:0x82] = b"\0\0"
+        seg[0x90:0x92] = b"\0\0"
+        code0 = struct.pack(">IIII", 0, 0, 16, 0x20)
+        code0 += bytes.fromhex("0000ffff00000000")
+        code0 += struct.pack(">HHI", 1, 0xA9F0, 0x28)
+        fork = resource_fork([(b"CODE", 0, code0), (b"CODE", 1, bytes(seg))])
+        prog = Program(fork, layout)
+        an = Analysis(prog)
+        funcs = an.run()
+        self.assertEqual({a: e for f in funcs.values() for a, e in f.errors.items()}, {})
+        main = layout.CODE_BASE + 0x28
+        self.assertIn(main, funcs)
+        self.assertNotIn(main + 2, funcs[main].branch_targets)
+        self.assertNotIn(main + 2, funcs[main].insns)
+
+    def test_far_model_relocation_stream_can_move_backwards(self):
+        layout = Layout()
+        seg = bytearray(0x200)
+        seg[:2] = b"\xff\xff"
+        struct.pack_into(">I", seg, 0x14, 0x100)
+        struct.pack_into(">I", seg, 0x1C, 0x110)
+        struct.pack_into(">I", seg, 0x80, 4)
+        struct.pack_into(">I", seg, 0x40, 8)
+        # First relocation at 0x80, then a five-byte delta of -0x40 back to 0x40.
+        seg[0x100:0x108] = bytes((0x40, 0, 0xFF, 0xFF, 0xFF, 0xE0, 0, 0))
+        seg[0x110:0x112] = b"\0\0"
+        code0 = struct.pack(">IIII", 0, 0, 8, 0x20) + struct.pack(">HHI", 1, 0xA9F0, 0x28)
+        fork = resource_fork([(b"CODE", 0, code0), (b"CODE", 1, bytes(seg))])
+        prog = Program(fork, layout)
+        self.assertEqual(struct.unpack(">I", prog.segments[1].data[0x80:0x84])[0], layout.A5 - 4)
+        self.assertEqual(struct.unpack(">I", prog.segments[1].data[0x40:0x44])[0], layout.A5 - 8)
+
+    def test_far_model_jump_table_can_mix_near_and_far_entries(self):
+        layout = Layout()
+        far = bytearray(0x30)
+        far[:2] = b"\xff\xff"
+        far[0x28:0x2A] = b"\x4e\x75"
+        near = b"\0\0\0\0" + b"\x4e\x75"
+        code0 = struct.pack(">IIII", 0, 0, 24, 0x20)
+        code0 += struct.pack(">HHHH", 0, 0x3F3C, 2, 0xA9F0)   # near entry for CODE 2
+        code0 += bytes.fromhex("0000ffff00000000")             # far-model marker
+        code0 += struct.pack(">HHI", 1, 0xA9F0, 0x28)          # far entry for CODE 1
+        fork = resource_fork([(b"CODE", 0, code0), (b"CODE", 1, bytes(far)), (b"CODE", 2, near)])
+        prog = Program(fork, layout)
+        near_target = prog.segments[2].base + 4
+        far_target = prog.segments[1].base + 0x28
+        self.assertEqual(prog.entry_point, near_target)
+        self.assertEqual(prog.resolve_jt(prog.a5 + prog.jt_off + 2), near_target)
+        self.assertEqual(prog.resolve_jt(prog.a5 + prog.jt_off + 16 + 2), far_target)
+        self.assertEqual(prog.jt_table_bytes()[8:16], bytes.fromhex("0000ffff00000000"))
+
+    def test_near_jump_table_entry_in_far_segment_uses_near_header_offset(self):
+        layout = Layout()
+        far = bytearray(0x30)
+        far[:2] = b"\xff\xff"
+        far[0x28:0x2A] = b"\x4e\x75"
+        code0 = struct.pack(">IIII", 0, 0, 24, 0x20)
+        code0 += struct.pack(">HHHH", 0x24, 0x3F3C, 1, 0xA9F0)  # raw target 0x28 after the four-byte base
+        code0 += bytes.fromhex("0000ffff00000000")
+        code0 += struct.pack(">HHI", 1, 0xA9F0, 0x28)
+        prog = Program(resource_fork([(b"CODE", 0, code0), (b"CODE", 1, bytes(far))]), layout)
+        target = prog.segments[1].base + 0x28
+        self.assertEqual(prog.resolve_jt(prog.a5 + prog.jt_off + 2), target)
+        self.assertEqual(prog.resolve_jt(prog.a5 + prog.jt_off + 16 + 2), target)
+
+    def test_generated_far_model_jump_table_call_compiles_and_executes(self):
+        layout = Layout()
+        seg = bytearray(0x100)
+        seg[:2] = b"\xff\xff"
+        struct.pack_into(">I", seg, 0x14, 0x80)
+        struct.pack_into(">I", seg, 0x1C, 0x90)
+        # Main calls the second far jump-table entry (A5 offset 0x32), then returns.
+        seg[0x28:0x30] = bytes.fromhex("4eb9000000324e75")
+        # The callee leaves a visible value in d0.
+        seg[0x30:0x34] = bytes.fromhex("702a4e75")
+        seg[0x80:0x83] = bytes((0x15, 0, 0))  # relocate the JSR operand at 0x2A
+        seg[0x90:0x92] = b"\0\0"
+        code0 = struct.pack(">IIII", 0, 0, 24, 0x20)
+        code0 += bytes.fromhex("0000ffff00000000")
+        code0 += struct.pack(">HHI", 1, 0xA9F0, 0x28)
+        code0 += struct.pack(">HHI", 1, 0xA9F0, 0x30)
+        fork = resource_fork([(b"CODE", 0, code0), (b"CODE", 1, bytes(seg))])
+        prog = Program(fork, layout)
+        an = Analysis(prog)
+        funcs = an.run()
+        self.assertEqual({a: e for f in funcs.values() for a, e in f.errors.items()}, {})
+        main = layout.CODE_BASE + 0x28
+        callee = layout.CODE_BASE + 0x30
+        self.assertEqual((main in funcs, callee in funcs), (True, True))
+        generated = emit_function(an, funcs[callee], funcs) + "\n" + emit_function(an, funcs[main], funcs)
+        source = r'''
+#include <stdio.h>
+#include <stdint.h>
+#include "cpu.h"
+
+CPU cpu;
+static uint8_t backing[1u << 24];
+uint8_t *mem = backing;
+void rt_fatal_at(uint32_t pc, const char *msg) { (void)pc; (void)msg; }
+void rt_tail_jump(uint32_t addr) { (void)addr; }
+''' + generated + r'''
+int main(void) {
+    cpu.a[7] = 0x8000;
+    f_020028();
+    if (cpu.d[0] != 42) {
+        printf("bad d0 %u\n", cpu.d[0]);
+        return 1;
+    }
+    puts("generated far model ok");
+    return 0;
+}
+'''
+        compile_and_run_c(source)
+
+
 class SurveyTest(unittest.TestCase):
     def test_trap_numbers_are_normalised_like_the_dispatcher(self):
         self.assertEqual(survey.normalise(0xA9F4), 0xA9F4)     # Toolbox: low 10 bits
@@ -429,6 +1117,21 @@ class SurveyTest(unittest.TestCase):
             self.assertIn(name, found_imports)
         self.assertEqual(traps.trap_name(0xA8B4), "FillRoundRect")
         self.assertEqual(traps.trap_name(0xAB1D), "QDExtensions")
+
+    def test_survey_reports_68k_analysis_errors_before_runtime(self):
+        f = Function(0x20000, weak=False)
+        f.errors[0x20004] = "unsupported coprocessor 2 in line F f000"
+        funcs = {0x20000: f}
+        details = ("m68k", {}, [], funcs)
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(survey, "analyse_details", return_value=details):
+            g = config.load(game_dir(tmp))
+            with contextlib.redirect_stdout(out):
+                rc = survey.report(g)
+        self.assertEqual(rc, 1)
+        self.assertIn("68k analysis errors", out.getvalue())
+        self.assertIn("020004", out.getvalue())
+        self.assertIn("unsupported coprocessor 2", out.getvalue())
 
 
 class BuildBackendTest(unittest.TestCase):

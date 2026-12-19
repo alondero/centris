@@ -84,9 +84,8 @@ def implemented_imports(game):
     return found
 
 
-def analyse(game, source=None):
-    """Returns (cpu, used, missing): for 68k, used is {trap: selectors} and missing a sorted list
-    of traps; for PowerPC, used is {import name: library} and missing a sorted list of names."""
+def analyse_details(game, source=None):
+    """Returns (cpu, used, missing, functions). The functions value is None for PowerPC."""
     rsrc_path, data_path = extract.ensure_inputs(game, source)
     cpu = build_mod.detect_cpu(game, data_path)
     layout = Layout()
@@ -96,17 +95,33 @@ def analyse(game, source=None):
             an = load(f.read(), layout, game.ppc)
         used = dict(zip(an.import_names, an.import_libraries, strict=True))
         have = implemented_imports(game)
-        return cpu, used, sorted(n for n in used if n not in have)
+        return cpu, used, sorted(n for n in used if n not in have), None
     from .m68k.gen import load
     with open(rsrc_path, "rb") as f:
         _, _, funcs = load(f.read(), layout, game.m68k)
     used = trap_uses(funcs)
     have = implemented_traps(game)
-    return cpu, used, sorted(t for t in used if normalise(t) not in have)
+    return cpu, used, sorted(t for t in used if normalise(t) not in have), funcs
+
+
+def analyse(game, source=None):
+    """Returns (cpu, used, missing): for 68k, used is {trap: selectors} and missing a sorted list
+    of traps; for PowerPC, used is {import name: library} and missing a sorted list of names."""
+    cpu, used, missing, _ = analyse_details(game, source)
+    return cpu, used, missing
+
+
+def analysis_errors(funcs):
+    """Static 68k analysis failures as sorted (function entry, address, message) tuples."""
+    out = []
+    for entry, f in funcs.items():
+        for addr, message in f.errors.items():
+            out.append((entry, addr, message))
+    return sorted(out)
 
 
 def report(game, source=None, show_all=False):
-    cpu, used, missing = analyse(game, source)
+    cpu, used, missing, funcs = analyse_details(game, source)
     if cpu == "ppc":
         print(f"{game.name}: PowerPC, {len(used)} imported functions, {len(missing)} not implemented")
         for name in sorted(used, key=str.lower):
@@ -118,6 +133,13 @@ def report(game, source=None, show_all=False):
             if show_all or trap in missing:
                 sels = " ".join("?" if x is None else hex(x) for x in sorted(used[trap], key=lambda v: -1 if v is None else v))
                 print(f"  {'MISSING' if trap in missing else 'ok     '} {trap:04X} {trap_name(trap):24s} {sels}")
+    errors = analysis_errors(funcs) if funcs is not None else []
+    if errors:
+        print(f"\n{len(errors)} 68k analysis errors; generated code would stop if execution reaches them:")
+        for entry, addr, message in errors[:10]:
+            print(f"  {addr:06X} (function {entry:06X}): {message}")
+        if len(errors) > 10:
+            print(f"  ... {len(errors) - 10} more")
     if missing:
         print("\nImplement the missing calls in runtime/ (or in the game's hooks) before the game can run that code.")
-    return 1 if missing else 0
+    return 1 if missing or errors else 0

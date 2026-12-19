@@ -317,8 +317,9 @@ Not the focus of this review, but they will stop titles once graphics/networking
   Sound Manager 3.x playback, AIFF/MACE and many channel commands are absent
   (runtime/sound.c).
 - **AppleEvents and printing** are effectively stubs (runtime/ppc_custom.c:406-429).
-- **Recompiler blockers** already stated in README.md: 68k far-model 32-bit code segments
-  and 68k floating-point instructions. Those can stop a title before any API gap is reached.
+- **Recompiler edge cases.** MPW far-model 32-bit code segments and the 68k floating-point
+  instruction set are now decoded, but floating-point exception state is approximate and the
+  Symantec/THINK far-model variant is still rejected explicitly.
 
 ## Suggested implementation order
 

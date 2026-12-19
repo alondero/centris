@@ -9,6 +9,32 @@ class DecodeError(Exception):
 
 
 CONDS = ["t", "f", "hi", "ls", "cc", "cs", "ne", "eq", "vc", "vs", "pl", "mi", "ge", "lt", "gt", "le"]
+FPU_CONDS = ["f", "eq", "ogt", "oge", "olt", "ole", "ogl", "or", "un", "ueq", "ugt", "uge", "ult", "ule", "ne", "t",
+             "sf", "seq", "gt", "ge", "lt", "le", "gl", "gle", "ngle", "ngl", "nle", "nlt", "nge", "ngt", "sne", "st"]
+FPU_FORMAT_SIZE = {0: 4, 1: 4, 2: 12, 3: 12, 4: 2, 5: 8, 6: 1, 7: 12}
+FPU_MONADIC = {
+    0x00: "fmove", 0x01: "fint", 0x02: "fsinh", 0x03: "fintrz", 0x04: "fsqrt", 0x06: "flognp1",
+    0x08: "fetoxm1", 0x09: "ftanh", 0x0A: "fatan", 0x0C: "fasin", 0x0D: "fatanh", 0x0E: "fsin",
+    0x0F: "ftan", 0x10: "fetox", 0x11: "ftwotox", 0x12: "ftentox", 0x14: "flogn", 0x15: "flog10",
+    0x16: "flog2", 0x18: "fabs", 0x19: "fcosh", 0x1A: "fneg", 0x1C: "facos", 0x1D: "fcos",
+    0x1E: "fgetexp", 0x1F: "fgetman", 0x40: "fsmove", 0x41: "fssqrt", 0x44: "fdmove", 0x45: "fdsqrt",
+    0x58: "fsabs", 0x5A: "fsneg", 0x5C: "fdabs", 0x5E: "fdneg",
+}
+FPU_DYADIC = {
+    0x20: "fdiv", 0x21: "fmod", 0x22: "fadd", 0x23: "fmul", 0x24: "fsgldiv", 0x25: "frem",
+    0x26: "fscale", 0x27: "fsglmul", 0x28: "fsub", 0x38: "fcmp", 0x60: "fsdiv", 0x62: "fsadd",
+    0x63: "fsmul", 0x64: "fddiv", 0x66: "fdadd", 0x67: "fdmul", 0x68: "fssub", 0x6C: "fdsub",
+}
+for _alias in range(0x29, 0x30):
+    FPU_DYADIC[_alias] = "fsub"
+for _alias in (0x39, 0x3C, 0x3D):
+    FPU_DYADIC[_alias] = "fcmp"
+
+
+def fpu_condition(value):
+    if value & 0x20:
+        raise DecodeError("bad FPU condition predicate")
+    return FPU_CONDS[value]
 
 
 class EA:
@@ -16,12 +42,12 @@ class EA:
 
     mode: dn an ind pi pd d16 idx aw al pcd pci imm
     """
-    __slots__ = ("addr", "disp", "full", "imm", "mode", "reg", "xlong", "xreg", "xscale")
+    __slots__ = ("addr", "disp", "full", "imm", "mode", "raw", "reg", "xlong", "xreg", "xscale")
 
-    def __init__(self, mode, reg=0, disp=0, xreg=None, xlong=False, xscale=1, addr=None, imm=None):
+    def __init__(self, mode, reg=0, disp=0, xreg=None, xlong=False, xscale=1, addr=None, imm=None, raw=None):
         self.mode, self.reg, self.disp = mode, reg, disp
         self.xreg, self.xlong, self.xscale = xreg, xlong, xscale
-        self.addr, self.imm = addr, imm
+        self.addr, self.imm, self.raw = addr, imm, raw
         self.full = None
 
     def is_mem(self):
@@ -33,6 +59,8 @@ class EA:
             return f"d{self.reg}"
         if m == "an":
             return f"a{self.reg}"
+        if m == "fp":
+            return f"fp{self.reg}"
         if m == "ind":
             return f"(a{self.reg})"
         if m == "pi":
@@ -65,7 +93,7 @@ class Insn:
     def __repr__(self):
         s = f"{self.addr:06x}: {self.op}"
         if self.sz:
-            s += "." + {1: "b", 2: "w", 4: "l"}[self.sz]
+            s += "." + {1: "b", 2: "w", 4: "l", 8: "d", 12: "x"}[self.sz]
         if self.cond:
             s += " " + self.cond
         ops = [repr(x) for x in (self.src, self.dst) if x is not None]
@@ -140,6 +168,28 @@ class Decoder:
                 return EA("imm", imm=self._l())
             raise DecodeError("imm without size")
         raise DecodeError(f"bad ea mode 7 reg {reg}")
+
+    def fpu_ea(self, mode, reg, fmt):
+        sz = FPU_FORMAT_SIZE[fmt]
+        if mode != 7 or reg != 4:
+            return self.ea(mode, reg, sz)
+        if fmt == 6:
+            w = self._w()
+            raw = w.to_bytes(2, "big")
+            imm = s8(w & 0xFF) & 0xFFFFFFFF
+        elif fmt == 4:
+            w = self._w()
+            raw = w.to_bytes(2, "big")
+            imm = s16(w) & 0xFFFFFFFF
+        elif fmt in (0, 1):
+            v = self._l()
+            raw = v.to_bytes(4, "big")
+            imm = s32(v) & 0xFFFFFFFF if fmt == 0 else v
+        else:
+            words = 4 if fmt == 5 else 6
+            raw = b"".join(self._w().to_bytes(2, "big") for _ in range(words))
+            imm = int.from_bytes(raw, "big")
+        return EA("imm", imm=imm, raw=raw)
 
     def _index(self, e):
         ext = self._w()
@@ -241,7 +291,116 @@ class Decoder:
             return insn(addr, "aline", extra=w)
         if line == 0xE:
             return self._shift(addr, w, mode, reg)
-        raise DecodeError(f"line F {w:04x}")
+        if line == 0xF:
+            return self._fpu(addr, w, mode, reg)
+        raise DecodeError(f"bad opcode {w:04x}")
+
+    def _fpu_source_ea(self, mode, reg, fmt):
+        ea = self.fpu_ea(mode, reg, fmt)
+        if ea.mode == "an" or (ea.mode == "dn" and FPU_FORMAT_SIZE[fmt] > 4):
+            raise DecodeError("bad FPU source ea")
+        return ea
+
+    def _fpu_dest_ea(self, mode, reg, fmt):
+        ea = self.fpu_ea(mode, reg, fmt)
+        if ea.mode in ("an", "imm", "pcd", "pci") or (ea.mode == "dn" and FPU_FORMAT_SIZE[fmt] > 4):
+            raise DecodeError("bad FPU destination ea")
+        return ea
+
+    def _fpu(self, addr, w, mode, reg):
+        coproc = (w >> 9) & 7
+        if coproc != 1:
+            raise DecodeError(f"unsupported coprocessor {coproc} in line F {w:04x}")
+        kind = (w >> 6) & 7
+        cond = fpu_condition(w & 0x3F) if kind in (2, 3) else None
+        if kind in (2, 3):
+            disp = s32(self._l()) if kind == 3 else s16(self._w())
+            return Insn(addr, "fbcc", cond=cond, target=(addr + 2 + disp) & 0xFFFFFFFF)
+        if kind == 4:
+            dst = self.fpu_ea(mode, reg, 0)
+            if dst.mode not in ("ind", "pd", "d16", "idx", "aw", "al"):
+                raise DecodeError("bad FSAVE effective address")
+            return Insn(addr, "fsave", 4, dst=dst)
+        if kind == 5:
+            src = self.fpu_ea(mode, reg, 0)
+            if src.mode not in ("ind", "pi", "d16", "idx", "aw", "al", "pcd", "pci"):
+                raise DecodeError("bad FRESTORE effective address")
+            return Insn(addr, "frestore", 4, src=src)
+        if kind == 1:
+            args = self._w()
+            if args & 0xFFC0:
+                raise DecodeError(f"bad FPU condition extension {args:04x}")
+            cond = fpu_condition(args & 0x3F)
+            if mode == 1:
+                disp = s16(self._w())
+                return Insn(addr, "fdbcc", 2, dst=EA("dn", reg), cond=cond, target=(addr + 4 + disp) & 0xFFFFFFFF)
+            if mode == 7 and reg in (2, 3, 4):
+                imm = None
+                if reg == 2:
+                    imm = self._w()
+                elif reg == 3:
+                    imm = self._l()
+                return Insn(addr, "ftrapcc", cond=cond, extra=imm)
+            return Insn(addr, "fscc", 1, dst=self._fpu_dest_ea(mode, reg, 6), cond=cond)
+        if kind != 0:
+            raise DecodeError(f"bad FPU opcode {w:04x}")
+
+        args = self._w()
+        opclass = (args >> 13) & 7
+        spec = (args >> 10) & 7
+        fpreg = (args >> 7) & 7
+        opmode = args & 0x7F
+        if opclass == 2 and spec == 7:
+            return Insn(addr, "fmovecr", 12, dst=EA("fp", fpreg), extra=opmode)
+        if opclass in (0, 2):
+            if 0x30 <= opmode <= 0x37:
+                op = "fsincos"
+            elif opmode in (0x3A, 0x3B, 0x3E, 0x3F):
+                op = "ftst"
+            elif opmode in FPU_MONADIC:
+                op = FPU_MONADIC[opmode]
+            elif opmode in FPU_DYADIC:
+                op = FPU_DYADIC[opmode]
+            else:
+                raise DecodeError(f"unsupported FPU operation {opmode:02x}")
+            src = EA("fp", spec) if opclass == 0 else self._fpu_source_ea(mode, reg, spec)
+            sz = 12 if opclass == 0 else FPU_FORMAT_SIZE[spec]
+            return Insn(addr, op, sz, src, EA("fp", fpreg), extra=(spec, opclass, opmode))
+        if opclass == 3:
+            dst = self._fpu_dest_ea(mode, reg, spec)
+            return Insn(addr, "fmove", FPU_FORMAT_SIZE[spec], EA("fp", fpreg), dst, extra=(spec, opclass, opmode))
+        if opclass in (4, 5):
+            if not spec:
+                raise DecodeError("empty FPU control register select")
+            is_write = bool(opclass & 1)
+            if mode == 7 and reg == 4:
+                values = []
+                for _ in range(spec.bit_count()):
+                    values.append(self._l())
+                raw = b"".join(v.to_bytes(4, "big") for v in values)
+                ea = EA("imm", imm=values[0], raw=raw)
+            else:
+                ea = self.fpu_ea(mode, reg, 0)
+            if ea.mode in ("an", "dn"):
+                if spec.bit_count() != 1 or (ea.mode == "an" and spec != 1):
+                    raise DecodeError("bad FPU control ea")
+            elif is_write and ea.mode in ("imm", "pcd", "pci"):
+                raise DecodeError("bad FPU control destination ea")
+            return Insn(addr, "fmovectl", 4, ea, None, extra=(is_write, spec))
+        if opclass in (6, 7):
+            ea = self.fpu_ea(mode, reg, 2)
+            is_write = bool(opclass & 1)
+            if ea.mode in ("an", "dn", "imm") or (is_write and ea.mode in ("pcd", "pci")):
+                raise DecodeError("bad FPU register-list ea")
+            if not is_write and ea.mode == "pd":
+                raise DecodeError("bad FPU register-list source ea")
+            postorder = bool(spec & 4)
+            if not is_write and not postorder:
+                raise DecodeError("bad FPU register-list ordering")
+            dynamic = bool(spec & 2)
+            maskreg = (args >> 4) & 7 if dynamic else None
+            return Insn(addr, "fmovemfp", 12, ea, None, extra=(is_write, args & 0xFF, dynamic, maskreg, postorder))
+        raise DecodeError(f"bad FPU operation class {opclass}")
 
     def _line0(self, addr, w, mode, reg):
         insn = Insn

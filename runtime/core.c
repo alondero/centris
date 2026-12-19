@@ -232,6 +232,7 @@ void rt_init(bool headless, int scale, const char *script) {
         memcpy(mem + rt_blobs[i].base, rt_blobs[i].data, rt_blobs[i].size);
     init_lowmem();
     memset(&cpu, 0, sizeof cpu);
+    rt_fpu_reset();
     plat_init(headless, scale);
     if (script) {
         script_load(script);

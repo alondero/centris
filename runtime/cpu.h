@@ -9,6 +9,9 @@ typedef struct CPU {
     uint32_t a[8];
     uint32_t pc;
     uint32_t x, n, z, v, c;
+    long double fp[8];
+    uint32_t fpcr, fpsr, fpiar;
+    uint32_t fp_n, fp_z, fp_i, fp_nan;
 } CPU;
 
 extern CPU cpu;
@@ -240,6 +243,29 @@ static inline uint32_t divs16(uint32_t s, uint32_t d, uint32_t pc) {
     cpu.v = 0; cpu.c = 0; cpu.n = (q & 0x8000) != 0; cpu.z = (q & 0xFFFF) == 0;
     return ((uint32_t)(r & 0xFFFF) << 16) | ((uint32_t)q & 0xFFFFu);
 }
+
+void rt_fpu_reset(void);
+void rt_fpu_put(int reg, long double v);
+void rt_fpu_put_forced(int reg, long double v);
+long double rt_fpu_op(uint32_t op, long double src, long double dst);
+void rt_fpu_compare(long double dst, long double src);
+void rt_fpu_test(long double v);
+void rt_fpu_sincos(long double src, int dst, int cosrc);
+int rt_fpu_cond(int cond);
+long double rt_fpu_rom(uint32_t off);
+long double rt_fpu_reg_value(int fmt, uint32_t v);
+long double rt_fpu_load(int fmt, uint32_t addr);
+uint32_t rt_fpu_reg_store_value(int fmt, long double v);
+int rt_fpu_kfactor(uint32_t v);
+uint32_t rt_fpu_ctl_value(uint32_t mask);
+void rt_fpu_ctl_write(uint32_t mask, uint32_t v);
+void rt_fpu_ctl_imm(uint32_t mask, uint32_t v0, uint32_t v1, uint32_t v2);
+void rt_fpu_store(int fmt, uint32_t addr, long double v, int kfactor);
+long double rt_fpu_imm(int fmt, uint32_t w0, uint32_t w1, uint32_t w2, uint32_t w3, uint32_t w4, uint32_t w5);
+uint32_t rt_fpu_movem_ctl(uint32_t addr, uint32_t mask, int store, int adjust);
+uint32_t rt_fpu_movem_data(uint32_t addr, uint32_t mask, int store, int postorder, int adjust);
+uint32_t rt_fpu_save(uint32_t addr);
+uint32_t rt_fpu_restore(uint32_t addr);
 
 /* control transfer & traps provided by the runtime */
 void rt_call(uint32_t addr);
