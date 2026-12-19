@@ -237,29 +237,6 @@ static void t_FindDialogItem(uint32_t op) {
     }
     ret_w((uint16_t)found);
 }
-static void t_DialogSelect(uint32_t op) {
-    (void)op;
-    uint32_t itemp = pop_l();
-    uint32_t dlg = pop_l();
-    uint32_t ev = pop_l();
-    if (itemp) WR16(itemp, 0);
-    int what = (int16_t)RD16(ev);
-    if (rt_trace_traps) rt_log("DialogSelect what %d dlgptr %08X msg %08X", what, dlg, RD32(ev + 2));
-    if (what == evUpdate) {
-        uint32_t w = RD32(ev + 2);
-        if (dialog_is(w)) {
-            if (dlg) WR32(dlg, w);
-            PUSH32(w);
-            TRAP(0xA922);
-            dialog_draw(w);
-            PUSH32(w);
-            TRAP(0xA923);
-            plat_present();
-        }
-    }
-    ret_bool(0);
-}
-
 #define TE_DEST 0
 #define TE_VIEW 8
 static void t_TEScroll(uint32_t op) {
@@ -351,7 +328,6 @@ void extras_register(void) {
     TB(0xA827, t_HideDialogItem);
     TB(0xA828, t_ShowDialogItem);
     TB(0xA984, t_FindDialogItem);
-    TB(0xA980, t_DialogSelect);
     TB(0xA9DD, t_TEScroll);
     TB(0xA83E, t_TEStylNew);
     TB(0xA96E, t_Dequeue);

@@ -39,7 +39,7 @@ def _runtime_sources():
             if f.endswith(".c") and f not in excluded]
 
 
-def build_test(cpu, tmp):
+def build_test(cpu, tmp, test_src=TEST_SRC):
     gcc = find_gcc()
     rsrc = os.path.join(tmp, f"trapnames_cpu{cpu}.c")
     with open(rsrc, "w", encoding="utf-8") as f:
@@ -52,7 +52,7 @@ def build_test(cpu, tmp):
         base_flags += ["-I", freetype["include"]] + freetype.get("cflags", [])
     objs = []
     jobs = []
-    for src in _runtime_sources() + [rsrc, TEST_SRC]:
+    for src in _runtime_sources() + [rsrc, test_src]:
         name = os.path.splitext(os.path.basename(src))[0]
         obj = os.path.join(tmp, f"{name}_cpu{cpu}.o")
         src_flags = list(base_flags)
@@ -67,7 +67,8 @@ def build_test(cpu, tmp):
                 errors.append(err)
     if errors:
         raise AssertionError("compile failed\n" + "\n".join(errors))
-    exe = os.path.join(tmp, f"display_test_cpu{cpu}" + (".exe" if WINDOWS else ""))
+    test_name = os.path.splitext(os.path.basename(test_src))[0]
+    exe = os.path.join(tmp, f"{test_name}_cpu{cpu}" + (".exe" if WINDOWS else ""))
     if WINDOWS:
         libs = LIBS
     else:

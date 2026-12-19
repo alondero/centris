@@ -377,8 +377,33 @@ static int next_edit_item(uint32_t d, int from) {
     return 0;
 }
 
+static void edit_click(uint32_t d, int i, Point local) {
+    char txt[256];
+    int n = handle_text(item_handle(d, i), txt, sizeof txt), pos = n;
+    Rect r = item_rect(d, i);
+    for (int k = 0; k <= n; k++)
+        if (r.left + text_x_of(txt, k) >= local.h) {
+            pos = k;
+            break;
+        }
+    WR16(d + D_EDITFIELD, (uint16_t)(i - 1));
+    DlgInfo *di = dinfo(d);
+    di->sel_start = di->sel_end = pos;
+    set_edit_field(d, i, 0);
+    di->sel_start = di->sel_end = pos;
+    draw_item(d, i);
+}
+
 static int call_filter(uint32_t filter, uint32_t d, uint32_t ev, uint32_t item_ptr) {
     return (int)guest_call(filter, 'B', "LLL", d, ev, item_ptr);
+}
+
+static void update_dialog_window(uint32_t w) {
+    PUSH32(w);
+    TRAP(0xA922);
+    dialog_draw(w);
+    PUSH32(w);
+    TRAP(0xA923);
 }
 
 static int modal_dialog(uint32_t filter, uint32_t item_ptr) {
@@ -396,11 +421,7 @@ static int modal_dialog(uint32_t filter, uint32_t item_ptr) {
         if (what == evUpdate) {
             uint32_t w = msg;
             if (w == d || dialog_is(w)) {
-                PUSH32(w);
-                TRAP(0xA922);
-                dialog_draw(w);
-                PUSH32(w);
-                TRAP(0xA923);
+                update_dialog_window(w);
             } else {
                 plat_sleep_ms(5);
             }
@@ -443,20 +464,7 @@ static int modal_dialog(uint32_t filter, uint32_t item_ptr) {
                 uint32_t h = item_handle(d, i);
                 if (!h || !ctl_track(h, local)) continue;
             } else if (type == editText) {
-                char txt[256];
-                int n = handle_text(item_handle(d, i), txt, sizeof txt), pos = n;
-                Rect r = item_rect(d, i);
-                for (int k = 0; k <= n; k++)
-                    if (r.left + text_x_of(txt, k) >= local.h) {
-                        pos = k;
-                        break;
-                    }
-                WR16(d + D_EDITFIELD, (uint16_t)(i - 1));
-                DlgInfo *di = dinfo(d);
-                di->sel_start = di->sel_end = pos;
-                set_edit_field(d, i, 0);
-                di->sel_start = di->sel_end = pos;
-                draw_item(d, i);
+                edit_click(d, i, local);
             }
             if (item_enabled(d, i)) {
                 WR16(item_ptr, (uint16_t)i);
@@ -464,6 +472,72 @@ static int modal_dialog(uint32_t filter, uint32_t item_ptr) {
             }
         }
     }
+}
+
+/* ---- modeless event dispatch ------------------------------------------------------------------- */
+static int control_item_type(int type) {
+    return type == btnCtrl || type == chkCtrl || type == radCtrl || type == resCtrl;
+}
+
+static int dialog_mouse_hit(uint32_t d, Point where) {
+    Point local = wm_to_local(d, where);
+    int i = find_item(d, local);
+    if (!i) return 0;
+    int type = item_type(d, i) & 0x7F;
+    int enabled = item_enabled(d, i);
+    if (type == editText) {
+        edit_click(d, i, local);
+    } else if (control_item_type(type)) {
+        uint32_t h = item_handle(d, i);
+        if (!enabled || !h || !ctl_track(h, local)) return 0;
+    }
+    return enabled ? i : 0;
+}
+
+static int dialog_key_hit(uint32_t d, uint32_t msg, uint16_t mods) {
+    if (mods & modCmdKey) return 0;
+    int ef = (int16_t)RD16(d + D_EDITFIELD) + 1;
+    if (ef < 1 || ef > item_count(d) || (item_type(d, ef) & 0x7F) != editText)
+        ef = next_edit_item(d, 0);
+    if (!ef) return 0;
+    int ch = msg & 0xFF;
+    if (ch == '\t') {
+        ef = next_edit_item(d, ef);
+        if (!ef) return 0;
+        set_edit_field(d, ef, 1);
+    } else {
+        edit_key(d, ef, ch);
+    }
+    return ef;
+}
+
+void t_DialogSelect(uint32_t op) {
+    (void)op;
+    uint32_t itemp = pop_l();
+    uint32_t dlg = pop_l();
+    uint32_t ev = pop_l();
+    if (itemp) WR16(itemp, 0);
+    int what = (int16_t)RD16(ev);
+    uint32_t msg = RD32(ev + 2);
+    uint32_t w = (what == evUpdate || what == evActivate) ? msg : wm_front();
+    if (rt_trace_traps) rt_log("DialogSelect what %d dlgptr %08X msg %08X", what, dlg, msg);
+    if (!dialog_is(w)) {
+        ret_bool(0);
+        return;
+    }
+    if (dlg) WR32(dlg, w);
+    qd_set_port(w);
+    int hit = 0;
+    if (what == evUpdate) {
+        update_dialog_window(w);
+        plat_present();
+    } else if (what == evMouseDown) {
+        hit = dialog_mouse_hit(w, rd_pt(ev + 10));
+    } else if (what == evKeyDown || what == evAutoKey) {
+        hit = dialog_key_hit(w, msg, (uint16_t)RD16(ev + 14));
+    }
+    if (hit && itemp) WR16(itemp, (uint16_t)hit);
+    ret_bool(hit != 0);
 }
 
 /* ---- traps ------------------------------------------------------------------------------------ */
@@ -639,6 +713,7 @@ void dialog_register(void) {
     TB(0xA991, t_ModalDialog);
     TB(0xA981, t_DrawDialog);
     TB(0xA97F, t_IsDialogEvent);
+    TB(0xA980, t_DialogSelect);
 }
 
 /* The item under a point in the dialog's local coordinates, 0 when there is none. */
