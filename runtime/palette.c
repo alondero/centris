@@ -330,11 +330,17 @@ void t_SetEntryColor(uint32_t op) {
 void t_PaletteDispatch(uint32_t op) {
     (void)op;
     uint32_t sel = D(0);
+    uint32_t short_sel = sel & 0xFFFFu;
+    /* GetGray(device: GDHandle; backGround: RGBColor; VAR foreGround: RGBColor): Boolean */
+    if (sel == 0x000A0C19u || short_sel == 0x0C19u) {
+        uint32_t fg = pop_l(), bg = pop_l(), gdh = pop_l();
+        ret_bool(qd_get_gray(gdh, bg, fg));
+        return;
+    }
     int new_flags = pop_w();
     int which_flags = pop_w();
     int new_depth = pop_w();
     uint32_t gdh = pop_l();
-    uint32_t short_sel = sel & 0xFFFFu;
     int is_set = sel == 0x000A0013u || short_sel == 0x0A13u || short_sel == 0x0013u;
     int is_has = sel == 0x000A0014u || short_sel == 0x0A14u || short_sel == 0x0014u;
     if (is_set)

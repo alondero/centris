@@ -326,6 +326,28 @@ SELECTORS = {
         0x041: "SFGetFilePreview", 0x042: "SFPGetFilePreview", 0x043: "StandardGetFilePreview",
         0x044: "CustomGetFilePreview", 0x045: "MakeFilePreview", 0x046: "AddFilePreview",
     },
+    0xAB1D: {  # QDExtensions (GWorlds)
+        0x00: "NewGWorld", 0x01: "LockPixels", 0x02: "UnlockPixels", 0x03: "UpdateGWorld",
+        0x04: "DisposeGWorld", 0x05: "GetGWorld", 0x06: "SetGWorld", 0x07: "CTabChanged",
+        0x08: "PixPatChanged", 0x09: "PortChanged", 0x0A: "GDeviceChanged",
+        0x0B: "AllowPurgePixels", 0x0C: "NoPurgePixels", 0x0D: "GetPixelsState",
+        0x0E: "SetPixelsState", 0x0F: "GetPixBaseAddr", 0x10: "NewScreenBuffer",
+        0x11: "DisposeScreenBuffer", 0x12: "GetGWorldDevice", 0x13: "QDDone",
+        0x15: "NewTempScreenBuffer", 0x16: "PixMap32Bit", 0x17: "GetGWorldPixMap",
+    },
+    0xAAA2: {  # PaletteDispatch
+        0x0013: "SetDepth", 0x0A13: "SetDepth", 0x000A0013: "SetDepth",
+        0x0014: "HasDepth", 0x0A14: "HasDepth", 0x000A0014: "HasDepth",
+        0x0C19: "GetGray", 0x000A0C19: "GetGray",
+    },
+    0xA831: {  # Pack15 (Picture Utilities)
+        0x0800: "GetPictInfo", 0x0801: "GetPixMapInfo", 0x0602: "NewPictInfo",
+        0x0403: "RecordPictInfo", 0x0404: "RecordPixMapInfo", 0x0505: "RetrievePictInfo",
+        0x0206: "DisposePictInfo",
+    },
+    0xA8B5: {  # ScriptUtil TextDispatch
+        0x820CFFEC: "StringToFormatRec", 0x8210FFE8: "ExtendedToString",
+    },
 }
 
 
@@ -342,7 +364,11 @@ def selector_name(op, selector):
     if selector is None:
         return None
     names = SELECTORS.get(0xA800 | (op & 0x3FF) if op & 0x0800 else 0xA000 | (op & 0xFF))
-    return names.get(selector & 0xFFFF) if names else None
+    if not names:
+        return None
+    if selector in names:
+        return names[selector]
+    return names.get(selector & 0xFFFF)
 
 
 def c_table():

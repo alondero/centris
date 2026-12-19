@@ -2,6 +2,7 @@
 #include <math.h>
 #include "qd.h"
 #include "pixels.h"
+#include "palette.h"
 
 static uint32_t g_screen_pixmap_h;   /* PixMapHandle for the main screen */
 static uint32_t g_main_gdevice_h;    /* GDHandle */
@@ -327,43 +328,250 @@ static void surf_invert(const Surface *s, int px, int py) {
     surf_put_raw(s, px, py, v ^ m);
 }
 
+/* Transfer mode decoding. Modes 0..7 are source modes, 8..15 are the matching
+ * pattern modes (for a 1-bit source or pattern both select the same action).
+ * 32..39 are the arithmetic modes, 49 is grayishTextOr, 50..63 are hilite added
+ * to a source/pattern mode, and 64 (ditherCopy) is a flag. */
+static int rgb_dark(uint32_t rgb) {
+    int l = (int)(((rgb >> 16) & 0xFF) * 3 + ((rgb >> 8) & 0xFF) * 6 + (rgb & 0xFF));
+    return l < 128 * 10;
+}
+
+static uint32_t rgb_mix8(int a, int b, int t) {
+    if (t <= 0) return (uint32_t)a;
+    if (t >= 255) return (uint32_t)b;
+    return (uint32_t)((a * (255 - t) + b * t) / 255);
+}
+
+static void swap_hilite(DrawCtx *c, int px, int py) {
+    if (c->s.depth <= 1) { surf_invert(&c->s, px, py); return; }
+    uint32_t d = raw_to_rgb(&c->s, surf_get_raw(&c->s, px, py));
+    if (d == c->bk) surf_put_raw(&c->s, px, py, rgb_to_raw(&c->s, c->hilite));
+    else if (d == c->hilite) surf_put_raw(&c->s, px, py, rgb_to_raw(&c->s, c->bk));
+}
+
+static uint32_t ctx_arith(DrawCtx *c, int m, uint32_t src, uint32_t dst) {
+    int sc[3] = {(int)((src >> 16) & 255), (int)((src >> 8) & 255), (int)(src & 255)};
+    int dc[3] = {(int)((dst >> 16) & 255), (int)((dst >> 8) & 255), (int)(dst & 255)};
+    uint32_t out = 0;
+    for (int i = 0; i < 3; i++) {
+        uint32_t s16 = (uint32_t)sc[i] * 0x101u, d16 = (uint32_t)dc[i] * 0x101u, v;
+        uint32_t op = c->op[i];
+        switch (m) {
+        case 32: { /* blend */
+            uint32_t w = c->basic ? 0x8000u : op;
+            v = (uint32_t)(((uint64_t)s16 * w + (uint64_t)d16 * (65535u - w)) / 65535u);
+            break;
+        }
+        case 33: /* addPin */
+            v = s16 + d16;
+            if (v > (c->basic ? 65535u : op)) v = c->basic ? 65535u : op;
+            break;
+        case 34: /* addOver */
+            v = (s16 + d16) & 0xFFFFu;
+            break;
+        case 35: { /* subPin */
+            int diff = (int)s16 - (int)d16;
+            int floorv = c->basic ? 0 : (int)op;
+            if (diff < floorv) diff = floorv;
+            if (diff < 0) diff = 0;
+            if (diff > 65535) diff = 65535;
+            v = (uint32_t)diff;
+            break;
+        }
+        case 37: /* addMax */
+            v = s16 > d16 ? s16 : d16;
+            break;
+        case 38: /* subOver */
+            v = (uint32_t)((int32_t)s16 - (int32_t)d16) & 0xFFFFu;
+            break;
+        case 39: /* adMin */
+            v = s16 < d16 ? s16 : d16;
+            break;
+        default:
+            v = d16;
+            break;
+        }
+        uint32_t b = (v >> 8) & 0xFFu;
+        out |= b << (i == 0 ? 16 : i == 1 ? 8 : 0);
+    }
+    return out;
+}
+
+static int arith_revert_1bit(int m) {
+    switch (m) {
+    case 32: return 0;                 /* blend -> srcCopy */
+    case 34: case 38: return 2;        /* addOver, subOver -> srcXor */
+    case 33: case 37: return 3;        /* addPin, addMax -> srcBic */
+    case 35: case 36: case 39: return 1; /* subPin, transparent, adMin -> srcOr */
+    default: return 0;
+    }
+}
+
+static int decode_mode(int mode, int *dither, int *hilite) {
+    int full = mode;
+    *dither = (full & 0x40) != 0;
+    int m = full & 0x3F;
+    *hilite = 0;
+    if (m >= 50 && m <= 63) {
+        *hilite = 1;
+        m -= 50;
+    }
+    return m;
+}
+
+static int source_mode_comp(int base, int s, int d, int fg, int bk) {
+    switch (base & 7) {
+    case 0: return (int)rgb_mix8(fg, bk, s);
+    case 1: return (int)rgb_mix8(d, fg, 255 - s);
+    case 2: return d;
+    case 3: return (int)rgb_mix8(d, bk, 255 - s);
+    case 4: return (int)rgb_mix8(bk, fg, s);
+    case 5: return (int)rgb_mix8(d, fg, s);
+    case 6: return d;
+    case 7: return (int)rgb_mix8(d, bk, s);
+    default: return d;
+    }
+}
+
+static uint32_t source_mode_rgb(DrawCtx *c, int base, uint32_t src, uint32_t dst) {
+    int s[3] = {(int)((src >> 16) & 255), (int)((src >> 8) & 255), (int)(src & 255)};
+    int d[3] = {(int)((dst >> 16) & 255), (int)((dst >> 8) & 255), (int)(dst & 255)};
+    int f[3] = {(int)((c->fg >> 16) & 255), (int)((c->fg >> 8) & 255), (int)(c->fg & 255)};
+    int b[3] = {(int)((c->bk >> 16) & 255), (int)((c->bk >> 8) & 255), (int)(c->bk & 255)};
+    if ((base & 7) == 2) return src == 0 ? (~dst & 0xFFFFFF) : dst;
+    if ((base & 7) == 6) return src == 0xFFFFFF ? (~dst & 0xFFFFFF) : dst;
+    uint32_t out = 0;
+    for (int i = 0; i < 3; i++) {
+        uint32_t v = (uint32_t)source_mode_comp(base, s[i], d[i], f[i], b[i]);
+        out |= (v & 0xFF) << (i == 0 ? 16 : i == 1 ? 8 : 0);
+    }
+    return out;
+}
+
+static void put_rgb_raw(DrawCtx *c, int px, int py, uint32_t rgb) {
+    if (c->s.depth == 1) {
+        surf_put_raw(&c->s, px, py, rgb_to_raw(&c->s, rgb));
+        return;
+    }
+    surf_put_raw(&c->s, px, py, rgb_to_raw(&c->s, rgb));
+}
+
 void ctx_put_rgb(DrawCtx *c, int x, int y, uint32_t rgb, int mode) {
     const Surface *s = &c->s;
     if (!surf_inside(s, x, y)) return;
     int px = x - s->bounds.left, py = y - s->bounds.top;
-    int m = mode & 0x7F;
-    if (m >= 64) m -= 64;          /* ditherCopy: the 64 flag selects a dither for ImageDepth */
-    if (m >= 8 && m < 16) m -= 8;
-    switch (m) {
-    case 1: case 5: if (rgb != 0xFFFFFF) surf_put_raw(s, px, py, rgb_to_raw(s, rgb)); break;
-    case 2: case 6:
-        if (s->depth >= 16) surf_put_raw(s, px, py, rgb_to_raw(s, raw_to_rgb(s, surf_get_raw(s, px, py)) ^ (~rgb & 0xFFFFFF)));
-        else if (rgb != 0xFFFFFF) surf_invert(s, px, py);
-        break;
-    case 3: case 7: if (rgb != 0xFFFFFF) surf_put_raw(s, px, py, rgb_to_raw(s, c->bk)); break;
-    case 4: surf_put_raw(s, px, py, rgb_to_raw(s, ~rgb & 0xFFFFFF)); break;
-    case 36: if (rgb != c->bk) surf_put_raw(s, px, py, rgb_to_raw(s, rgb)); break;
-    case 50: surf_invert(s, px, py); break;
-    default: surf_put_raw(s, px, py, rgb_to_raw(s, rgb)); break;
+    int dither = 0, hilite = 0;
+    int m = decode_mode(mode, &dither, &hilite);
+    (void)dither;
+    if (hilite) {
+        if (rgb_dark(rgb)) {
+            if (s->depth <= 1) surf_invert(s, px, py);
+            else swap_hilite(c, px, py);
+        }
+        return;
     }
+    if (m == 49) { /* grayishTextOr: draw through a 50% checker mask with srcOr */
+        if (rgb_dark(rgb) && (((x + y) & 1) == 0)) {
+            uint32_t d = raw_to_rgb(s, surf_get_raw(s, px, py));
+            put_rgb_raw(c, px, py, source_mode_rgb(c, 1, rgb, d));
+        }
+        return;
+    }
+    if (s->depth == 1) {
+        if (m >= 32 && m <= 39) m = arith_revert_1bit(m);
+        if (m >= 8 && m <= 15) m -= 8;
+        if (m == 36) { if (rgb != c->bk) ctx_put_bit(c, x, y, rgb_dark(rgb), 1); return; }
+        ctx_put_bit(c, x, y, rgb_dark(rgb), m);
+        return;
+    }
+    if (m == 36) { if (rgb != c->bk) put_rgb_raw(c, px, py, rgb); return; }
+    if (m >= 32 && m <= 39) {
+        uint32_t d = raw_to_rgb(s, surf_get_raw(s, px, py));
+        put_rgb_raw(c, px, py, ctx_arith(c, m, rgb, d));
+        return;
+    }
+    if (m >= 8 && m <= 15) m -= 8;
+    if (m >= 8) m &= 7;
+    if (m == 2 || m == 6) {
+        int invert = (m == 2) ? (rgb == 0) : (rgb == 0xFFFFFF);
+        if (invert) {
+            if ((RD8(LM_HiliteMode) & 1) == 0) {
+                swap_hilite(c, px, py);
+                c->hilite_used = 1;
+            } else {
+                surf_invert(s, px, py);
+            }
+        }
+        return;
+    }
+    uint32_t d = raw_to_rgb(s, surf_get_raw(s, px, py));
+    put_rgb_raw(c, px, py, source_mode_rgb(c, m, rgb, d));
 }
 
 void ctx_put_bit(DrawCtx *c, int x, int y, int bit, int mode) {
     const Surface *s = &c->s;
     if (!surf_inside(s, x, y)) return;
     int px = x - s->bounds.left, py = y - s->bounds.top;
-    int m = mode & 0x7F;
-    if (m >= 64) m -= 64;
-    if (m == 36) { if (bit) surf_put_raw(s, px, py, rgb_to_raw(s, c->fg)); return; }
-    if (m == 50) { if (bit) surf_invert(s, px, py); return; }
-    if (m >= 32) m = 0;
-    m &= 7;
-    if (m >= 4) { bit = !bit; m -= 4; }
-    switch (m) {
-    case 0: surf_put_raw(s, px, py, rgb_to_raw(s, bit ? c->fg : c->bk)); break;
-    case 1: if (bit) surf_put_raw(s, px, py, rgb_to_raw(s, c->fg)); break;
-    case 2: if (bit) surf_invert(s, px, py); break;
-    case 3: if (bit) surf_put_raw(s, px, py, rgb_to_raw(s, c->bk)); break;
+    int dither = 0, hilite = 0;
+    int m = decode_mode(mode, &dither, &hilite);
+    (void)dither;
+    if (s->depth <= 1) {
+        /* On a bitmap/1-bit pixel map the arithmetic modes revert to Boolean
+         * source modes; hilite likewise becomes an inversion. */
+        if (hilite || m == 49) m = 2;
+        else if (m >= 32 && m <= 39) m = arith_revert_1bit(m);
+        if (m >= 8 && m <= 15) m -= 8;
+        if (m == 36) { if (bit) surf_put_raw(s, px, py, rgb_to_raw(s, c->fg)); return; }
+        switch (m & 7) {
+        case 0: surf_put_raw(s, px, py, rgb_to_raw(s, bit ? c->fg : c->bk)); break;
+        case 1: if (bit) surf_put_raw(s, px, py, rgb_to_raw(s, c->fg)); break;
+        case 2: if (bit) surf_invert(s, px, py); break;
+        case 3: if (bit) surf_put_raw(s, px, py, rgb_to_raw(s, c->bk)); break;
+        case 4: surf_put_raw(s, px, py, rgb_to_raw(s, bit ? c->bk : c->fg)); break;
+        case 5: if (!bit) surf_put_raw(s, px, py, rgb_to_raw(s, c->fg)); break;
+        case 6: if (!bit) surf_invert(s, px, py); break;
+        case 7: if (!bit) surf_put_raw(s, px, py, rgb_to_raw(s, c->bk)); break;
+        }
+        return;
+    }
+    if (hilite) {
+        if (bit) swap_hilite(c, px, py);
+        return;
+    }
+    if (m == 49) {
+        if (bit && (((x + y) & 1) == 0)) {
+            uint32_t d = raw_to_rgb(s, surf_get_raw(s, px, py));
+            put_rgb_raw(c, px, py, source_mode_rgb(c, 1, c->fg, d));
+        }
+        return;
+    }
+    if (m == 36) { if (bit && c->fg != c->bk) put_rgb_raw(c, px, py, c->fg); return; }
+    if (m >= 32 && m <= 39) {
+        if (bit) {
+            uint32_t d = raw_to_rgb(s, surf_get_raw(s, px, py));
+            put_rgb_raw(c, px, py, ctx_arith(c, m, c->fg, d));
+        }
+        return;
+    }
+    if (m >= 8 && m <= 15) m -= 8;
+    int base = m & 7;
+    int inv = base >= 4;
+    int b = inv ? !bit : bit;
+    switch (base & 3) {
+    case 0: put_rgb_raw(c, px, py, b ? c->fg : c->bk); break;
+    case 1: if (b) put_rgb_raw(c, px, py, c->fg); break;
+    case 2:
+        if (b) {
+            if ((RD8(LM_HiliteMode) & 1) == 0) {
+                swap_hilite(c, px, py);
+                c->hilite_used = 1;
+            } else {
+                surf_invert(s, px, py);
+            }
+        }
+        break;
+    case 3: if (b) put_rgb_raw(c, px, py, c->bk); break;
     }
 }
 
@@ -396,8 +604,9 @@ Pat pat_from_pixpat(uint32_t pp) {
     for (int i = 0; i < 8; i++) p.bits[i] = (uint8_t)RD8(r + 20 + i);
     int type = RD16(r);
     if (type == 1) {
-        uint32_t pm = deref(RD32(r + 2)), data = deref(RD32(r + 6));
-        if (pm && data) {
+        uint32_t pm = deref(RD32(r + 2)), datap = RD32(r + 6);
+        uint32_t data = datap ? deref(datap) : 0;
+        if (pm && data && mm_is_handle(datap)) {
             Surface s;
             s.base = data;
             s.rowBytes = RD16(pm + 4) & 0x3FFF;
@@ -405,7 +614,9 @@ Pat pat_from_pixpat(uint32_t pp) {
             s.depth = RD16(pm + 32);
             s.ctab = RD32(pm + 42);
             int w = s.bounds.right - s.bounds.left, h = s.bounds.bottom - s.bounds.top;
-            if (w > 0 && h > 0 && w <= 256 && h <= 256) {
+            uint64_t need = (uint64_t)s.rowBytes * (uint64_t)(h > 0 ? h : 0);
+            if (w > 0 && h > 0 && w <= 256 && h <= 256 && s.rowBytes > 0 &&
+                need <= mm_handle_size(datap) && s.depth >= 1 && s.depth <= 32) {
                 p.type = 1;
                 p.w = w;
                 p.h = h;
@@ -441,14 +652,64 @@ static Pat port_fill_pat(uint32_t port) {
 static uint32_t new_pixpat_bw(const uint8_t bits[8]) {
     uint32_t h = mm_new_handle(28);
     uint32_t p = deref(h);
-    WR16(p, 0);
-    for (int i = 0; i < 8; i++) WR8(p + 20 + i, bits[i]);
+    if (p) {
+        memset(mem + p, 0, 28);
+        WR16(p, 0);
+        for (int i = 0; i < 8; i++) WR8(p + 20 + i, bits[i]);
+    }
     return h;
 }
+
+/* NewPixPat: a colour (patType 1) PixPat measuring 8x8 is described by patMap
+ * (initialised from the current GDevice's gdPMap) and patData. The data,
+ * expanded data, expanded map and colour table handles are allocated but only
+ * the pat1Data fallback is initialised (50% gray). */
+static uint32_t new_pixpat_color(void) {
+    qd_init_screen();
+    uint32_t gd = deref(g_cur_gdevice_h ? g_cur_gdevice_h : g_main_gdevice_h);
+    uint32_t gdpm = gd ? RD32(gd + 22) : 0;
+    uint32_t gdpmp = gdpm ? deref(gdpm) : 0;
+    uint32_t pp = mm_new_handle(28);
+    uint32_t p = deref(pp);
+    if (!p) return pp;
+    memset(mem + p, 0, 28);
+    WR16(p, 1);
+    static const uint8_t gray[8] = {0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55};
+    memcpy(mem + p + 20, gray, 8);
+    uint32_t pm = mm_new_handle(50);
+    uint32_t pmp = deref(pm);
+    if (pmp) {
+        if (gdpmp) memcpy(mem + pmp, mem + gdpmp, 50);
+        else memset(mem + pmp, 0, 50);
+        WR32(pmp, 0); /* baseAddr ignored for pixel patterns */
+        uint32_t ct = mm_new_handle(8);
+        if (ct) {
+            uint32_t ctp = deref(ct);
+            if (ctp) memset(mem + ctp, 0, 8);
+            WR32(pmp + 42, ct);
+        }
+    }
+    WR32(p + 2, pm);
+    uint32_t data = mm_new_handle(8);
+    if (data && deref(data)) memset(mem + deref(data), 0, 8);
+    WR32(p + 6, data);
+    uint32_t xd = mm_new_handle(8);
+    if (xd && deref(xd)) memset(mem + deref(xd), 0, 8);
+    WR32(p + 10, xd);
+    WR16(p + 14, 0);
+    uint32_t xm = mm_new_handle(8);
+    if (xm && deref(xm)) memset(mem + deref(xm), 0, 8);
+    WR32(p + 16, xm);
+    return pp;
+}
+
+static void pixpat_free_resources(uint32_t p);
 
 static void set_pixpat_bw(uint32_t pph, uint32_t patAddr) {
     uint32_t p = deref(pph);
     if (!p) return;
+    pixpat_free_resources(p);
+    memset(mem + p, 0, 28);
     WR16(p, 0);
     for (int i = 0; i < 8; i++) WR8(p + 20 + i, RD8(patAddr + i));
 }
@@ -512,8 +773,21 @@ static void fill_display_pages(uint32_t rgb) {
     }
 }
 
+static void qd_init_lowmem_colors(void) {
+    static int done;
+    if (done) return;
+    done = 1;
+    if (!(RD16(LM_HiliteRGB) | RD16(LM_HiliteRGB + 2) | RD16(LM_HiliteRGB + 4))) {
+        WR16(LM_HiliteRGB, 0xFFFF);
+        WR16(LM_HiliteRGB + 2, 0xFFFF);
+        WR16(LM_HiliteRGB + 4, 0x0000);
+    }
+    if (!RD8(LM_HiliteMode)) WR8(LM_HiliteMode, 0xFF);
+}
+
 static void qd_init_screen(void) {
     if (g_screen_pixmap_h) return;
+    qd_init_lowmem_colors();
     int depth = rt_game.screen_depth == 8 ? 8 : 32;
     uint32_t err = 0;
     if (display_init(SCREEN_W, SCREEN_H, depth, &err) != 0)
@@ -604,7 +878,16 @@ void port_init(uint32_t port, int color) {
         memcpy(mem + deref(pmh), mem + deref(g_screen_pixmap_h), 50);
         WR32(port + CPORT_PIXMAP, pmh);
         WR16(port + CPORT_VERSION, 0xC000);
-        WR32(port + 8, mm_new_handle(36));
+        uint32_t gvh = mm_new_handle(36);
+        WR32(port + 8, gvh);
+        uint32_t gv = gvh ? deref(gvh) : 0;
+        if (gv) {
+            memset(mem + gv, 0, 36);
+            /* rgbOpColor starts black; rgbHiliteColor comes from HiliteRGB */
+            for (int i = 0; i < 6; i++) WR8(gv + 6 + (uint32_t)i, RD8(LM_HiliteRGB + (uint32_t)i));
+        }
+        WR16(port + CPORT_CHEXTRA, 0);
+        WR16(port + CPORT_PNLOCFRAC, 0x8000);
         static const uint8_t white[8] = {0}, black[8] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
         WR32(port + CPORT_BKPIXPAT, new_pixpat_bw(white));
         WR32(port + CPORT_PNPIXPAT, new_pixpat_bw(black));
@@ -652,6 +935,28 @@ uint32_t port_bk(uint32_t port) {
 }
 
 /* ---- draw contexts ------------------------------------------------------------------- */
+static uint32_t hilite_rgb_default(void) {
+    if (RD16(LM_HiliteRGB) | RD16(LM_HiliteRGB + 2) | RD16(LM_HiliteRGB + 4))
+        return rgb_from_mac(LM_HiliteRGB);
+    return 0xFFFF00u; /* default highlight colour: yellow */
+}
+
+static void ctx_defaults(DrawCtx *c, uint32_t port, int basic) {
+    c->hilite_used = 0;
+    c->basic = basic;
+    c->op[0] = c->op[1] = c->op[2] = 0;
+    c->hilite = hilite_rgb_default();
+    if (port && port_is_color(port)) {
+        uint32_t gv = deref(RD32(port + 8));
+        if (gv) {
+            c->op[0] = (uint16_t)RD16(gv);
+            c->op[1] = (uint16_t)RD16(gv + 2);
+            c->op[2] = (uint16_t)RD16(gv + 4);
+            if (RD16(gv + 6) | RD16(gv + 8) | RD16(gv + 10)) c->hilite = rgb_from_mac(gv + 6);
+        }
+    }
+}
+
 void ctx_from_port(DrawCtx *c, uint32_t port) {
     c->s = port_surface(port);
     hr_init(&c->clip);
@@ -665,6 +970,7 @@ void ctx_from_port(DrawCtx *c, uint32_t port) {
     hr_free(&t);
     c->fg = port_fg(port);
     c->bk = port_bk(port);
+    ctx_defaults(c, port, !port_is_color(port));
     wm_note_draw(port);
 }
 
@@ -676,9 +982,14 @@ void ctx_screen(DrawCtx *c, const HRgn *clip) {
     else hr_from_rect(&c->clip, display_bounds());
     c->fg = 0;
     c->bk = 0xFFFFFF;
+    ctx_defaults(c, 0, 1);
 }
 
 void ctx_free(DrawCtx *c) {
+    if (c->hilite_used) {
+        WR8(LM_HiliteMode, RD8(LM_HiliteMode) | 1);
+        c->hilite_used = 0;
+    }
     rt_measure_draw();
     hr_free(&c->clip);
 }
@@ -687,8 +998,10 @@ void ctx_fill(DrawCtx *c, const HRgn *shape, const Pat *p, int mode) {
     HRgn r;
     hr_init(&r);
     hr_op(&r, shape, &c->clip, HR_SECT);
-    int m = mode & 0x7F;
-    if (m < 8) m += 8;
+    int dither = 0, hilite = 0;
+    int base = decode_mode(mode, &dither, &hilite);
+    (void)dither;
+    if (base < 8) base += 8; /* a source mode used as a pattern mode acts as its pat counterpart */
     for (int y = r.top; y < r.bottom; y++) {
         const int16_t *xs;
         int n = hr_row(&r, y, &xs);
@@ -698,11 +1011,30 @@ void ctx_fill(DrawCtx *c, const HRgn *shape, const Pat *p, int mode) {
                 int px = x - c->s.bounds.left;
                 if (p->type == 1) {
                     uint32_t rgb = p->rgb[((py % p->h + p->h) % p->h) * p->w + ((px % p->w + p->w) % p->w)];
-                    if (m == 8 || m == 12) ctx_put_rgb(c, x, y, m == 12 ? ~rgb & 0xFFFFFF : rgb, 0);
-                    else ctx_put_rgb(c, x, y, rgb, m);
+                    /* A pixel pattern already carries colour, so Color QuickDraw ignores the
+                     * port's foreground and background colours when filling with one. */
+                    if (hilite || (base >= 32 && base <= 39) || base == 36 || base == 49 || c->s.depth <= 1) {
+                        ctx_put_rgb(c, x, y, rgb, mode);
+                    } else {
+                        int m = base;
+                        if (m >= 8 && m <= 15) m -= 8;
+                        uint32_t d = raw_to_rgb(&c->s, surf_get_raw(&c->s, px, py));
+                        uint32_t inv = ~rgb & 0xFFFFFF, out;
+                        switch (m & 7) {
+                        case 0: out = rgb; break;
+                        case 1: out = rgb | d; break;
+                        case 2: out = rgb ^ d; break;
+                        case 3: out = rgb & ~d & 0xFFFFFF; break;
+                        case 4: out = inv; break;
+                        case 5: out = inv | d; break;
+                        case 6: out = inv ^ d; break;
+                        default: out = inv & ~d & 0xFFFFFF; break;
+                        }
+                        put_rgb_raw(c, px, py, out);
+                    }
                 } else {
                     int bit = (p->bits[py & 7] >> (7 - (px & 7))) & 1;
-                    ctx_put_bit(c, x, y, bit, m);
+                    ctx_put_bit(c, x, y, bit, mode);
                 }
             }
         }
@@ -860,8 +1192,6 @@ void draw_bits_from_surface(DrawCtx *dst, const Surface *src, Rect sr, Rect dr, 
                 snap[y * sw + x] = surf_inside(src, sx, sy) ? surf_get_raw(src, sx - src->bounds.left, sy - src->bounds.top) : 0;
             }
     }
-    int m = mode & 0x7F;
-    if (m >= 64) m -= 64;
     for (int y = area.top; y < area.bottom; y++) {
         const int16_t *xs;
         int n = hr_row(&area, y, &xs);
@@ -875,8 +1205,8 @@ void draw_bits_from_surface(DrawCtx *dst, const Surface *src, Rect sr, Rect dr, 
                     if (!surf_inside(src, sx, sy)) continue;
                     raw = surf_get_raw(src, sx - src->bounds.left, sy - src->bounds.top);
                 }
-                if (src->depth == 1) ctx_put_bit(dst, x, y, (int)raw, m);
-                else ctx_put_rgb(dst, x, y, raw_to_rgb(src, raw), m);
+                if (src->depth == 1) ctx_put_bit(dst, x, y, (int)raw, mode);
+                else ctx_put_rgb(dst, x, y, raw_to_rgb(src, raw), mode);
             }
         }
     }
@@ -899,9 +1229,7 @@ void draw_mask_bits_mode(DrawCtx *dst, const Surface *src, const Surface *mask, 
     hr_sect_rect(&area, dst->s.bounds);
 
     uint32_t lut[256];
-    int m = mode & 0x7F;
-    if (m >= 64) m -= 64;
-    int fast = m == 0 && dst->s.depth == 32 && sw == dw && sh == dh && src->depth <= 8;
+    int fast = (mode & 0x7F) == 0 && dst->s.depth == 32 && sw == dw && sh == dh && src->depth <= 8;
     if (fast) {
         int n = 1 << src->depth;
         for (int i = 0; i < n; i++) lut[i] = src->depth == 1 ? (i ? dst->fg : dst->bk) : raw_to_rgb(src, i);
@@ -959,8 +1287,8 @@ void draw_mask_bits_mode(DrawCtx *dst, const Surface *src, const Surface *mask, 
                     continue;
                 }
                 uint32_t raw = surf_get_raw(src, sx - src->bounds.left, sy - src->bounds.top);
-                if (src->depth == 1) ctx_put_bit(dst, x, y, (int)raw, m);
-                else ctx_put_rgb(dst, x, y, raw_to_rgb(src, raw), m);
+                if (src->depth == 1) ctx_put_bit(dst, x, y, (int)raw, mode);
+                else ctx_put_rgb(dst, x, y, raw_to_rgb(src, raw), mode);
             }
         }
     }
@@ -1137,14 +1465,14 @@ static void dispose_pixpat(uint32_t pp) {
     mm_dispose_handle(pp);
 }
 
-/* ---- pictures ---------------------------------------------------------------------------- */
-static int unpack_bits(uint32_t *src, uint8_t *dst, int n) {
+static int unpack_bits_lim(uint32_t *src, uint32_t limit, uint8_t *dst, int n) {
     int o = 0;
-    while (o < n) {
+    while (o < n && *src < limit) {
         int8_t c = (int8_t)RD8((*src)++);
         if (c >= 0) {
-            for (int i = 0; i <= c && o < n; i++) dst[o++] = (uint8_t)RD8((*src)++);
+            for (int i = 0; i <= c && o < n && *src < limit; i++) dst[o++] = (uint8_t)RD8((*src)++);
         } else if (c != -128) {
+            if (*src >= limit) break;
             uint8_t v = (uint8_t)RD8((*src)++);
             for (int i = 0; i < 1 - c && o < n; i++) dst[o++] = v;
         }
@@ -1152,16 +1480,17 @@ static int unpack_bits(uint32_t *src, uint8_t *dst, int n) {
     return o;
 }
 
-static int unpack_bits16(uint32_t *src, uint8_t *dst, int n) {
+static int unpack_bits16_lim(uint32_t *src, uint32_t limit, uint8_t *dst, int n) {
     int o = 0;
-    while (o < n) {
+    while (o + 1 < n && *src < limit) {
         int8_t c = (int8_t)RD8((*src)++);
         if (c >= 0) {
-            for (int i = 0; i <= c && o + 1 < n; i++) {
+            for (int i = 0; i <= c && o + 1 < n && *src + 1 < limit; i++) {
                 dst[o++] = (uint8_t)RD8((*src)++);
                 dst[o++] = (uint8_t)RD8((*src)++);
             }
         } else if (c != -128) {
+            if (*src + 1 >= limit) break;
             uint8_t hi = (uint8_t)RD8((*src)++);
             uint8_t lo = (uint8_t)RD8((*src)++);
             for (int i = 0; i < 1 - c && o + 1 < n; i++) {
@@ -1225,29 +1554,279 @@ static void pict_scale_mask(HRgn *out, const HRgn *mask, Rect dr, Rect mapped) {
     out->start[mapped.bottom - mapped.top] = out->nxs;
 }
 
-static void pict_bits(DrawCtx *c, uint32_t *pp, int op, Rect picFrame, Rect dst) {
+static void pict_pat_clear(Pat *p) {
+    pat_free(p);
+    memset(p, 0, sizeof *p);
+    p->type = 0;
+    p->w = p->h = 8;
+}
+
+static void pict_pat_set_bits(Pat *p, uint32_t addr) {
+    pict_pat_clear(p);
+    for (int i = 0; i < 8; i++) p->bits[i] = (uint8_t)RD8(addr + (uint32_t)i);
+}
+
+/* Read BkPixPat/PnPixPat/FillPixPat data per Inside Macintosh Appendix A Listing A-1. */
+static int pict_read_pixpat(Pat *out, uint32_t p, uint32_t end, uint32_t *next) {
+    pict_pat_clear(out);
+    if (p + 2 > end) { *next = end; return 0; }
+    int type = (int16_t)RD16(p);
+    p += 2;
+    if (p + 8 > end) { *next = end; return 0; }
+    for (int i = 0; i < 8; i++) out->bits[i] = (uint8_t)RD8(p + (uint32_t)i);
+    p += 8;
+    if (type == 2) { /* ditherPat */
+        if (p + 6 > end) { *next = end; return 0; }
+        uint32_t rgb = rgb_from_mac(p);
+        p += 6;
+        out->type = 1;
+        out->w = out->h = 1;
+        out->rgb = (uint32_t *)malloc(sizeof(uint32_t));
+        if (!out->rgb) { *next = p; return 0; }
+        out->rgb[0] = rgb;
+        *next = p;
+        return 1;
+    }
+    /* patType 1: PixMap without baseAddr (46 bytes), then ColorTable, then PixData */
+    if (p + 46 > end) { *next = end; return 0; }
+    uint32_t pm = p;
+    int rb = RD16(pm) & 0x3FFF;
+    Rect bounds = rd_rect(pm + 2);
+    int packType = (int16_t)RD16(pm + 12);
+    int depth = (int16_t)RD16(pm + 28);
+    int cmpCount = (int16_t)RD16(pm + 30);
+    p += 46;
+    uint32_t ctab = 0;
+    if (p + 8 > end) { *next = end; return 0; }
+    int nent = (int16_t)RD16(p + 6) + 1;
+    if (nent < 0) nent = 0;
+    if (nent > 256) nent = 256;
+    uint32_t ctbytes = 8 + 8 * (uint32_t)nent;
+    if (p + ctbytes > end) { *next = end; return 0; }
+    if (nent > 0) ctab = mm_new_handle_from(mem + p, ctbytes);
+    p += ctbytes;
+    int w = bounds.right - bounds.left, h = bounds.bottom - bounds.top;
+    if (w <= 0 || h <= 0 || w > 256 || h > 256 || rb <= 0 || rb > 4096 || depth < 1 || depth > 32 ||
+        cmpCount < 1 || cmpCount > 4) {
+        if (ctab) mm_dispose_handle(ctab);
+        *next = end;
+        return 0;
+    }
+    size_t total = (size_t)rb * (size_t)h;
+    uint8_t *pix = (uint8_t *)calloc(total + 16, 1);
+    if (!pix) { if (ctab) mm_dispose_handle(ctab); *next = end; return 0; }
+    int pack = packType;
+    if (pack == 0) pack = depth == 32 ? 4 : depth == 16 ? 3 : 1;
+    int ok = 1;
+    if (rb < 8 || pack == 1) {
+        if (p + total > end) ok = 0;
+        else { memcpy(pix, mem + p, total); p += (uint32_t)total; }
+    } else if (pack == 2 && depth == 32) {
+        int b3 = (rb / 4) * 3;
+        size_t need = (size_t)b3 * (size_t)h;
+        if (p + need > end || b3 < 3) ok = 0;
+        else {
+            for (int y = 0; y < h; y++) {
+                const uint8_t *src = mem + p + (uint32_t)y * (uint32_t)b3;
+                uint8_t *dst = pix + (size_t)y * (size_t)rb;
+                for (int x = 0; x < w && x * 4 + 3 < rb; x++) {
+                    dst[x * 4 + 0] = 0;
+                    dst[x * 4 + 1] = src[x * 3 + 0];
+                    dst[x * 4 + 2] = src[x * 3 + 1];
+                    dst[x * 4 + 3] = src[x * 3 + 2];
+                }
+            }
+            p += (uint32_t)need;
+        }
+    } else {
+        uint8_t *row = (uint8_t *)malloc((size_t)rb * 2 + 64);
+        if (!row) ok = 0;
+        for (int y = 0; y < h && ok; y++) {
+            int bc;
+            if (rb > 250) {
+                if (p + 2 > end) { ok = 0; break; }
+                bc = (int16_t)RD16(p); p += 2;
+            } else {
+                if (p >= end) { ok = 0; break; }
+                bc = RD8(p); p += 1;
+            }
+            if (bc < 0 || p + (uint32_t)bc > end) { ok = 0; break; }
+            uint32_t q = p, qlim = p + (uint32_t)bc;
+            if (pack == 4 && depth == 32) {
+                int comps = cmpCount == 4 ? 4 : 3;
+                int rowlen = w * comps;
+                memset(row, 0, (size_t)rowlen + 16);
+                unpack_bits_lim(&q, qlim, row, rowlen);
+                uint8_t *dst = pix + (size_t)y * (size_t)rb;
+                int off = cmpCount == 4 ? w : 0;
+                for (int x = 0; x < w && x * 4 + 3 < rb; x++) {
+                    dst[x * 4 + 0] = 0;
+                    dst[x * 4 + 1] = row[off + x];
+                    dst[x * 4 + 2] = row[off + w + x];
+                    dst[x * 4 + 3] = row[off + 2 * w + x];
+                }
+            } else if (pack == 3 && depth == 16) {
+                unpack_bits16_lim(&q, qlim, pix + (size_t)y * (size_t)rb, rb);
+            } else {
+                unpack_bits_lim(&q, qlim, pix + (size_t)y * (size_t)rb, rb);
+            }
+            p += (uint32_t)bc;
+        }
+        free(row);
+    }
+    if (ok) {
+        uint32_t tmp = mm_new_handle((uint32_t)total);
+        if (tmp) {
+            memcpy(mem + deref(tmp), pix, total);
+            Surface s = {deref(tmp), rb, depth, mkrect(0, 0, h, w), ctab};
+            out->type = 1;
+            out->w = w;
+            out->h = h;
+            out->rgb = (uint32_t *)malloc(sizeof(uint32_t) * (size_t)w * (size_t)h);
+            if (out->rgb) {
+                for (int y = 0; y < h; y++)
+                    for (int x = 0; x < w; x++) out->rgb[y * w + x] = surf_get_rgb(&s, x, y);
+            } else ok = 0;
+            mm_dispose_handle(tmp);
+        } else ok = 0;
+    }
+    free(pix);
+    if (ctab) mm_dispose_handle(ctab);
+    if (!ok) { pict_pat_clear(out); *next = end; return 0; }
+    *next = p;
+    return 1;
+}
+
+/* ---- Picture Utilities survey state ------------------------------------------------- */
+typedef struct {
+    int16_t pict_id;
+    int16_t sys_id;
+    uint32_t size[4];
+    int style;
+    char name[64];
+    int have_name;
+} PUFontEntry;
+
+typedef struct {
+    int text, line, rect, rrect, oval, arc, poly, rgn, bitmap, pixmap, comment;
+    uint32_t hRes, vRes;
+    Rect sourceRect;
+    int depth;
+    uint32_t *col_in;      /* every observed colour, one entry per unit of weight */
+    size_t ncol, capcol;
+    int16_t *comment_ids;
+    int ncomment_ids, capcomment_ids;
+    PUFontEntry *fonts;
+    int nfonts, capfonts;
+    struct { int16_t id; char name[64]; } *font_names;
+    int nfont_names, capfont_names;
+} PUSurvey;
+
+static void pu_add_color(PUSurvey *s, uint32_t rgb) {
+    if (!s) return;
+    if (s->ncol == s->capcol) {
+        size_t cap = s->capcol ? s->capcol * 2 : 256;
+        uint32_t *n = (uint32_t *)realloc(s->col_in, cap * sizeof(uint32_t));
+        if (!n) return;
+        s->col_in = n;
+        s->capcol = cap;
+    }
+    s->col_in[s->ncol++] = rgb & 0xFFFFFFu;
+}
+
+static void pu_add_comment(PUSurvey *s, int16_t id) {
+    if (!s) return;
+    s->comment++;
+    if (s->ncomment_ids == s->capcomment_ids) {
+        int cap = s->capcomment_ids ? s->capcomment_ids * 2 : 8;
+        int16_t *n = (int16_t *)realloc(s->comment_ids, sizeof(int16_t) * (size_t)cap);
+        if (!n) return;
+        s->comment_ids = n;
+        s->capcomment_ids = cap;
+    }
+    s->comment_ids[s->ncomment_ids++] = id;
+}
+
+static PUFontEntry *pu_font(PUSurvey *s, int16_t id) {
+    for (int i = 0; i < s->nfonts; i++)
+        if (s->fonts[i].pict_id == id) return &s->fonts[i];
+    if (s->nfonts == s->capfonts) {
+        int cap = s->capfonts ? s->capfonts * 2 : 8;
+        PUFontEntry *n = (PUFontEntry *)realloc(s->fonts, sizeof(PUFontEntry) * (size_t)cap);
+        if (!n) return NULL;
+        s->fonts = n;
+        s->capfonts = cap;
+    }
+    PUFontEntry *f = &s->fonts[s->nfonts++];
+    memset(f, 0, sizeof *f);
+    f->pict_id = id;
+    f->sys_id = id;
+    for (int i = 0; i < s->nfont_names; i++)
+        if (s->font_names[i].id == id) {
+            memcpy(f->name, s->font_names[i].name, sizeof f->name);
+            f->have_name = 1;
+        }
+    return f;
+}
+
+static void pu_font_name(PUSurvey *s, int16_t id, const char *name, int len) {
+    if (len > 63) len = 63;
+    if (len < 0) len = 0;
+    if (s->nfont_names == s->capfont_names) {
+        int cap = s->capfont_names ? s->capfont_names * 2 : 8;
+        void *n = realloc(s->font_names, sizeof *s->font_names * (size_t)cap);
+        if (!n) return;
+        s->font_names = n;
+        s->capfont_names = cap;
+    }
+    s->font_names[s->nfont_names].id = id;
+    memset(s->font_names[s->nfont_names].name, 0, sizeof s->font_names[s->nfont_names].name);
+    memcpy(s->font_names[s->nfont_names].name, name, (size_t)len);
+    s->nfont_names++;
+    for (int i = 0; i < s->nfonts; i++)
+        if (s->fonts[i].pict_id == id) {
+            memset(s->fonts[i].name, 0, sizeof s->fonts[i].name);
+            memcpy(s->fonts[i].name, name, (size_t)len);
+            s->fonts[i].have_name = 1;
+        }
+}
+
+static int pict_bits(DrawCtx *c, uint32_t *pp, uint32_t end, int op, Rect picFrame, Rect dst, PUSurvey *ps) {
     uint32_t p = *pp;
-    if (op == 0x9A || op == 0x9B) p += 4;
+    if (op == 0x9A || op == 0x9B) {
+        if (p + 4 > end) return 0;
+        p += 4;
+    }
+    if (p + 2 > end) return 0;
     int rb = RD16(p);
-    int is_pm = (rb & 0x8000) != 0;
+    int is_pm = (rb & 0x8000) != 0 || op == 0x9A || op == 0x9B;
     rb &= 0x3FFF;
     Rect bounds = rd_rect(p + 2);
     int depth = 1, packType = 0, cmpCount = 1;
     uint32_t ctab = 0;
     if (is_pm) {
-        packType = RD16(p + 12);
-        depth = RD16(p + 28);
-        cmpCount = RD16(p + 30);
+        if (p + 46 > end) return 0;
+        bounds = rd_rect(p + 2);
+        packType = (int16_t)RD16(p + 12);
+        depth = (int16_t)RD16(p + 28);
+        cmpCount = (int16_t)RD16(p + 30);
         p += 46;
         if (op != 0x9A && op != 0x9B) {
+            if (p + 8 > end) return 0;
             int n = (int16_t)RD16(p + 6) + 1;
-            ctab = mm_new_handle(8 + 8 * n);
-            memcpy(mem + deref(ctab), mem + p, 8 + 8 * n);
-            p += 8 + 8 * n;
+            if (n < 0) n = 0;
+            if (n > 256) n = 256;
+            uint32_t ctbytes = 8 + 8 * (uint32_t)n;
+            if (p + ctbytes > end) return 0;
+            if (n > 0) ctab = mm_new_handle_from(mem + p, ctbytes);
+            p += ctbytes;
         }
     } else {
+        if (p + 10 > end) return 0;
+        bounds = rd_rect(p + 2);
         p += 10;
     }
+    if (p + 18 > end) { if (ctab) mm_dispose_handle(ctab); return 0; }
     Rect sr = rd_rect(p), dr = rd_rect(p + 8);
     int mode = RD16(p + 16);
     p += 18;
@@ -1255,47 +1834,135 @@ static void pict_bits(DrawCtx *c, uint32_t *pp, int op, Rect picFrame, Rect dst)
     hr_init(&mask);
     int have_mask = op == 0x91 || op == 0x99 || op == 0x9B;
     if (have_mask) {
-        int rgn_size = RD16(p);
-        uint32_t tmp_rgn = mm_new_handle_from(mem + p, (uint32_t)rgn_size);
-        hr_from_mac(&mask, tmp_rgn);
-        mm_dispose_handle(tmp_rgn);
-        p += rgn_size;
-    }
-    int h = bounds.bottom - bounds.top;
-    int rowlen = rb;
-    if (depth == 32 && packType == 4) rowlen = (bounds.right - bounds.left) * cmpCount;
-    uint8_t *pix = (uint8_t *)calloc((size_t)rb * h + 16, 1);
-    uint8_t *row = (uint8_t *)malloc((size_t)rowlen + 16);
-    for (int y = 0; y < h; y++) {
-        if (rb < 8 || op == 0x90 || op == 0x91) {
-            for (int i = 0; i < rb; i++) pix[y * rb + i] = (uint8_t)RD8(p++);
-            continue;
-        }
-        int bc = rb > 250 ? (int)RD16(p) : (int)RD8(p);
-        p += rb > 250 ? 2 : 1;
-        uint32_t q = p;
-        if (packType == 4 && depth == 32) {
-            unpack_bits(&q, row, rowlen);
-            int w = bounds.right - bounds.left, off = cmpCount == 4 ? w : 0;
-            for (int x = 0; x < w; x++) {
-                uint32_t o = (uint32_t)(y * rb + x * 4);
-                pix[o] = 0;
-                pix[o + 1] = row[off + x];
-                pix[o + 2] = row[off + w + x];
-                pix[o + 3] = row[off + 2 * w + x];
-            }
-        } else if (packType == 3 && depth == 16) {
-            unpack_bits16(&q, pix + y * rb, rb);
+        if (p + 2 > end) { if (ctab) mm_dispose_handle(ctab); hr_free(&mask); return 0; }
+        int rgn_size = (int16_t)RD16(p);
+        if (rgn_size < 10) {
+            hr_from_rect(&mask, mkrect(0, 0, 0, 0));
+            p += 2;
         } else {
-            unpack_bits(&q, pix + y * rb, rb);
+            if (p + (uint32_t)rgn_size > end) {
+                if (ctab) mm_dispose_handle(ctab);
+                hr_free(&mask);
+                return 0;
+            }
+            uint32_t tmp_rgn = mm_new_handle_from(mem + p, (uint32_t)rgn_size);
+            if (tmp_rgn) {
+                hr_from_mac(&mask, tmp_rgn);
+                mm_dispose_handle(tmp_rgn);
+            } else hr_from_rect(&mask, mkrect(0, 0, 0, 0));
+            p += (uint32_t)rgn_size;
         }
-        p += bc;
+    }
+    int w = bounds.right - bounds.left, h = bounds.bottom - bounds.top;
+    uint64_t alloc = (uint64_t)(rb > 0 ? rb : 0) * (uint64_t)(h > 0 ? h : 0);
+    if (w <= 0 || h <= 0 || rb <= 0 || depth < 1 || depth > 32 || cmpCount < 1 || cmpCount > 4 ||
+        alloc > 64u * 1024u * 1024u) {
+        if (ctab) mm_dispose_handle(ctab);
+        hr_free(&mask);
+        return 0;
+    }
+    int pack = packType;
+    if (!is_pm) pack = rb >= 8 ? 3 : 1; /* bitmap: PackBits scanlines once rowBytes >= 8 */
+    else if (pack == 0) pack = depth == 32 ? 4 : depth == 16 ? 3 : 1;
+    uint8_t *pix = (uint8_t *)calloc((size_t)alloc + 16, 1);
+    if (!pix) {
+        if (ctab) mm_dispose_handle(ctab);
+        hr_free(&mask);
+        return 0;
+    }
+    int ok = 1;
+    int raw = rb < 8 || pack == 1;
+    if (raw) {
+        if (p + (uint32_t)alloc > end) ok = 0;
+        else { memcpy(pix, mem + p, (size_t)alloc); p += (uint32_t)alloc; }
+    } else if (pack == 2 && depth == 32) {
+        int b3 = (rb / 4) * 3;
+        size_t need = (size_t)b3 * (size_t)h;
+        if (b3 < 3 || p + need > end) ok = 0;
+        else {
+            for (int y = 0; y < h; y++) {
+                const uint8_t *src = mem + p + (uint32_t)y * (uint32_t)b3;
+                uint8_t *dst = pix + (size_t)y * (size_t)rb;
+                for (int x = 0; x < w && x * 4 + 3 < rb; x++) {
+                    dst[x * 4 + 0] = 0;
+                    dst[x * 4 + 1] = src[x * 3 + 0];
+                    dst[x * 4 + 2] = src[x * 3 + 1];
+                    dst[x * 4 + 3] = src[x * 3 + 2];
+                }
+            }
+            p += (uint32_t)need;
+        }
+    } else {
+        uint8_t *row = NULL;
+        if (pack == 4 && depth == 32) {
+            int rowlen = w * (cmpCount == 4 ? 4 : 3);
+            row = (uint8_t *)malloc((size_t)rowlen + 16);
+            if (!row) ok = 0;
+        }
+        for (int y = 0; y < h && ok; y++) {
+            int bc;
+            if (rb > 250) {
+                if (p + 2 > end) { ok = 0; break; }
+                bc = (int16_t)RD16(p); p += 2;
+            } else {
+                if (p >= end) { ok = 0; break; }
+                bc = RD8(p); p += 1;
+            }
+            if (bc < 0 || p + (uint32_t)bc > end) { ok = 0; break; }
+            uint32_t q = p, qlim = p + (uint32_t)bc;
+            if (pack == 4 && depth == 32) {
+                int rowlen = w * (cmpCount == 4 ? 4 : 3);
+                memset(row, 0, (size_t)rowlen + 16);
+                unpack_bits_lim(&q, qlim, row, rowlen);
+                uint8_t *dst = pix + (size_t)y * (size_t)rb;
+                int off = cmpCount == 4 ? w : 0;
+                for (int x = 0; x < w && x * 4 + 3 < rb; x++) {
+                    dst[x * 4 + 0] = 0;
+                    dst[x * 4 + 1] = row[off + x];
+                    dst[x * 4 + 2] = row[off + w + x];
+                    dst[x * 4 + 3] = row[off + 2 * w + x];
+                }
+            } else if (pack == 3 && depth == 16) {
+                unpack_bits16_lim(&q, qlim, pix + (size_t)y * (size_t)rb, rb);
+            } else {
+                unpack_bits_lim(&q, qlim, pix + (size_t)y * (size_t)rb, rb);
+            }
+            p += (uint32_t)bc;
+        }
+        free(row);
+    }
+    if (!ok) {
+        free(pix);
+        if (ctab) mm_dispose_handle(ctab);
+        hr_free(&mask);
+        return 0;
     }
     *pp = p;
     /* stage the pixels in emulated memory so the generic surface code can read them */
-    uint32_t tmp = mm_new_handle((uint32_t)rb * h);
-    memcpy(mem + deref(tmp), pix, (size_t)rb * h);
+    uint32_t tmp = mm_new_handle((uint32_t)alloc);
+    if (!tmp) {
+        free(pix);
+        if (ctab) mm_dispose_handle(ctab);
+        hr_free(&mask);
+        return 0;
+    }
+    memcpy(mem + deref(tmp), pix, (size_t)alloc);
     Surface s = {deref(tmp), rb, depth, bounds, ctab};
+    if (ps) {
+        if (is_pm) {
+            ps->pixmap++;
+            if (depth > ps->depth) ps->depth = depth;
+        } else {
+            ps->bitmap++;
+        }
+        for (int yy = 0; yy < h; yy++)
+            for (int xx = 0; xx < w; xx++) pu_add_color(ps, surf_get_rgb(&s, xx, yy));
+        hr_free(&mask);
+        mm_dispose_handle(tmp);
+        if (ctab) mm_dispose_handle(ctab);
+        free(pix);
+        return 1;
+    }
     int pw = picFrame.right - picFrame.left, ph = picFrame.bottom - picFrame.top;
     int dw = dst.right - dst.left, dh = dst.bottom - dst.top;
     Rect mapped = dr;
@@ -1308,13 +1975,13 @@ static void pict_bits(DrawCtx *c, uint32_t *pp, int op, Rect picFrame, Rect dst)
     HRgn scaled_mask;
     hr_init(&scaled_mask);
     if (have_mask) pict_scale_mask(&scaled_mask, &mask, dr, mapped);
-    draw_bits_from_surface(c, &s, sr, mapped, mode & 7, have_mask ? &scaled_mask : NULL);
+    draw_bits_from_surface(c, &s, sr, mapped, mode, have_mask ? &scaled_mask : NULL);
     hr_free(&scaled_mask);
     hr_free(&mask);
     mm_dispose_handle(tmp);
     if (ctab) mm_dispose_handle(ctab);
     free(pix);
-    free(row);
+    return 1;
 }
 
 static int pict_map_h(Rect frame, Rect dst, int h) {
@@ -1339,16 +2006,6 @@ static Rect pict_map_rect(Rect frame, Rect dst, Rect r) {
 static void hr_polygon(HRgn *r, const Point *pts, int n);
 static void hr_arc(HRgn *out, Rect r, int startAngle, int arcAngle);
 static int arc_sample(Rect r, int startAngle, int arcAngle, Point *pts, int maxpts);
-
-static void pict_pat_const(Pat *p, int byte) {
-    memset(p, 0, sizeof *p);
-    p->type = 0;
-    p->w = p->h = 8;
-    if (byte) memset(p->bits, byte, 8);
-}
-static void pict_pat_load(Pat *p, uint32_t addr) {
-    for (int i = 0; i < 8; i++) p->bits[i] = (uint8_t)RD8(addr + (uint32_t)i);
-}
 
 static void pict_frame_rect(DrawCtx *c, Rect r, int pw, int ph, const Pat *p, int mode) {
     if (rect_empty(r)) return;
@@ -1499,20 +2156,6 @@ static void pict_rgn_act(DrawCtx *c, const HRgn *s, int kind, const Pat *penp, c
     else ctx_fill(c, s, fillp, 8);
 }
 
-static int pict_read_rgn(uint32_t p, HRgn *out) {
-    int size = RD16(p);
-    if (size < 10) {
-        hr_from_rect(out, mkrect(0, 0, 0, 0));
-        return 2;
-    }
-    uint32_t tmp = mm_new_handle_from(mem + p, (uint32_t)size);
-    if (tmp) {
-        hr_from_mac(out, tmp);
-        mm_dispose_handle(tmp);
-    }
-    return size;
-}
-
 static int pict_read_poly(uint32_t p, Rect frame, Rect dst, Point **out, int *out_n) {
     int size = RD16(p);
     *out = NULL;
@@ -1539,6 +2182,7 @@ void qd_draw_picture(uint32_t pich, Rect dst) {
     uint32_t base = deref(pich);
     if (!base) return;
     uint32_t size = mm_handle_size(pich);
+    if (size < 12) return;
     Rect frame = rd_rect(base + 2);
     uint32_t p = base + 10, end = base + size;
     DrawCtx c;
@@ -1547,55 +2191,130 @@ void qd_draw_picture(uint32_t pich, Rect dst) {
     int v2 = RD16(p) == 0x0011;
     if (!v1 && !v2) { rt_warn_once("pictv", "PICT has unknown version %04X", RD16(p)); ctx_free(&c); return; }
     if (v1) p += 2;
-    Pat penpat;
-    Pat bkpat;
-    Pat fillpat;
-    pict_pat_const(&penpat, 0xFF);
-    pict_pat_const(&bkpat, 0x00);
-    pict_pat_const(&fillpat, 0xFF);
+    Pat penpat = {0}, bkpat = {0}, fillpat = {0};
+    pict_pat_clear(&penpat);
+    pict_pat_clear(&bkpat);
+    pict_pat_clear(&fillpat);
+    memset(penpat.bits, 0xFF, 8);
+    memset(fillpat.bits, 0xFF, 8);
     int penw = 1, penh = 1, penmode = 8;
     int txfont = 0, txsize = 12, txface = 0, txmode = 1;
     int32_t spextra = 0;
+    int chExtra = 0;
     Point penloc = {0, 0};
+    int ov_v = 0, ov_h = 0; /* OvSize Point: vertical (height), horizontal (width) */
     Rect last_rect = mkrect(0, 0, 0, 0);
-    int last_ow = 0, last_oh = 0;
+    int last_start = 0, last_arc = 0;
+    Point *last_poly = NULL;
+    int last_poly_n = 0;
+    HRgn last_rgn;
+    hr_init(&last_rgn);
+    int have_last_rgn = 0;
     (void)spextra;
+    (void)chExtra;
     while (p < end) {
         int op;
         if (v1) {
             op = RD8(p++);
         } else {
-            if ((p - base) & 1) p++;
+            if ((p - base) & 1) {
+                if (p >= end) break;
+                p++;
+            }
             if (p + 2 > end) break;
-            op = RD16(p); p += 2;
+            op = RD16(p);
+            p += 2;
         }
         switch (op) {
         case 0x0000: break;
-        case 0x0011: p += v1 ? 0 : 2; break;
-        case 0x0C00: p += 24; break;
-        case 0x001E: break;
-        case 0x001D: p += 6; break;
-        case 0x001C: p += 2; break;
-        case 0x001F: p += 6; break;
-        case 0x0001: p += RD16(p); break;
-        case 0x0002: pict_pat_load(&bkpat, p); p += 8; break;
-        case 0x0003: txfont = (int16_t)RD16(p); p += 2; break;
-        case 0x0004: txface = RD8(p); p += 1; break;
-        case 0x0005: txmode = RD16(p); p += 2; break;
-        case 0x0006: spextra = (int32_t)RD32(p); p += 4; break;
-        case 0x0007: penh = (int16_t)RD16(p); penw = (int16_t)RD16(p + 2); p += 4; break;
-        case 0x0008: penmode = RD16(p); p += 2; break;
-        case 0x0009: pict_pat_load(&penpat, p); p += 8; break;
-        case 0x000A: pict_pat_load(&fillpat, p); p += 8; break;
-        case 0x000B: p += 4; break;
-        case 0x000C: p += 4; break;
-        case 0x000D: txsize = (int16_t)RD16(p); p += 2; break;
-        case 0x000E: c.fg = classic_color((int32_t)RD32(p)); p += 4; break;
-        case 0x000F: c.bk = classic_color((int32_t)RD32(p)); p += 4; break;
-        case 0x0010: p += 8; break;
-        case 0x001A: c.fg = rgb_from_mac(p); p += 6; break;
-        case 0x001B: c.bk = rgb_from_mac(p); p += 6; break;
+        case 0x0011: if (p + 2 > end) goto done; p += 2; break;
+        case 0x02FF: break;
+        case 0x0C00: if (p + 24 > end) goto done; p += 24; break;
+        case 0x001E:
+            c.hilite = hilite_rgb_default();
+            c.hilite_used = 0;
+            break;
+        case 0x001D: if (p + 6 > end) goto done; c.hilite = rgb_from_mac(p); p += 6; break;
+        case 0x001C: WR8(LM_HiliteMode, (uint8_t)(RD8(LM_HiliteMode) & ~1)); break;
+        case 0x001F:
+            if (p + 6 > end) goto done;
+            c.op[0] = (uint16_t)RD16(p);
+            c.op[1] = (uint16_t)RD16(p + 2);
+            c.op[2] = (uint16_t)RD16(p + 4);
+            p += 6;
+            break;
+        case 0x0001: { /* Clip region */
+            if (p + 2 > end) goto done;
+            int rsize = (int16_t)RD16(p);
+            if (rsize < 2) rsize = 2;
+            if (p + (uint32_t)rsize > end) goto done;
+            if (rsize >= 10) {
+                uint32_t tmp = mm_new_handle_from(mem + p, (uint32_t)rsize);
+                if (tmp) {
+                    HRgn in, mapped;
+                    hr_init(&in);
+                    hr_init(&mapped);
+                    hr_from_mac(&in, tmp);
+                    mm_dispose_handle(tmp);
+                    hr_map(&mapped, &in, frame, dst);
+                    hr_op(&c.clip, &c.clip, &mapped, HR_SECT);
+                    hr_free(&in);
+                    hr_free(&mapped);
+                }
+            }
+            p += (uint32_t)rsize;
+            break;
+        }
+        case 0x0002: if (p + 8 > end) goto done; pict_pat_set_bits(&bkpat, p); p += 8; break;
+        case 0x0003: if (p + 2 > end) goto done; txfont = (int16_t)RD16(p); p += 2; break;
+        case 0x0004: if (p + 1 > end) goto done; txface = RD8(p); p += 1; break;
+        case 0x0005: if (p + 2 > end) goto done; txmode = RD16(p); p += 2; break;
+        case 0x0006: if (p + 4 > end) goto done; spextra = (int32_t)RD32(p); p += 4; break;
+        case 0x0007:
+            if (p + 4 > end) goto done;
+            penh = (int16_t)RD16(p);
+            penw = (int16_t)RD16(p + 2);
+            p += 4;
+            break;
+        case 0x0008: if (p + 2 > end) goto done; penmode = RD16(p); p += 2; break;
+        case 0x0009: if (p + 8 > end) goto done; pict_pat_set_bits(&penpat, p); p += 8; break;
+        case 0x000A: if (p + 8 > end) goto done; pict_pat_set_bits(&fillpat, p); p += 8; break;
+        case 0x000B:
+            if (p + 4 > end) goto done;
+            ov_v = (int16_t)RD16(p);
+            ov_h = (int16_t)RD16(p + 2);
+            p += 4;
+            break;
+        case 0x000C: if (p + 4 > end) goto done; p += 4; break;
+        case 0x000D: if (p + 2 > end) goto done; txsize = (int16_t)RD16(p); p += 2; break;
+        case 0x000E: if (p + 4 > end) goto done; c.fg = classic_color((int32_t)RD32(p)); p += 4; break;
+        case 0x000F: if (p + 4 > end) goto done; c.bk = classic_color((int32_t)RD32(p)); p += 4; break;
+        case 0x0010: if (p + 8 > end) goto done; p += 8; break;
+        case 0x0012: {
+            uint32_t nxt = p;
+            if (!pict_read_pixpat(&bkpat, p, end, &nxt)) goto done;
+            p = nxt;
+            break;
+        }
+        case 0x0013: {
+            uint32_t nxt = p;
+            if (!pict_read_pixpat(&penpat, p, end, &nxt)) goto done;
+            p = nxt;
+            break;
+        }
+        case 0x0014: {
+            uint32_t nxt = p;
+            if (!pict_read_pixpat(&fillpat, p, end, &nxt)) goto done;
+            p = nxt;
+            break;
+        }
+        case 0x0015: if (p + 2 > end) goto done; p += 2; break; /* PnLocHFrac */
+        case 0x0016: if (p + 2 > end) goto done; chExtra = (int16_t)RD16(p); p += 2; break;
+        case 0x0017: case 0x0018: case 0x0019: goto done;
+        case 0x001A: if (p + 6 > end) goto done; c.fg = rgb_from_mac(p); p += 6; break;
+        case 0x001B: if (p + 6 > end) goto done; c.bk = rgb_from_mac(p); p += 6; break;
         case 0x0020: {
+            if (p + 8 > end) goto done;
             int v0 = (int16_t)RD16(p), h0 = (int16_t)RD16(p + 2);
             int v1p = (int16_t)RD16(p + 4), h1p = (int16_t)RD16(p + 6);
             p += 8;
@@ -1607,6 +2326,7 @@ void qd_draw_picture(uint32_t pich, Rect dst) {
             break;
         }
         case 0x0021: {
+            if (p + 4 > end) goto done;
             int v1p = (int16_t)RD16(p), h1p = (int16_t)RD16(p + 2);
             p += 4;
             ctx_line(&c, pict_map_h(frame, dst, penloc.h), pict_map_v(frame, dst, penloc.v),
@@ -1616,8 +2336,20 @@ void qd_draw_picture(uint32_t pich, Rect dst) {
             penloc.h = (int16_t)h1p;
             break;
         }
-        case 0x0022:
+        case 0x0022: {
+            if (p + 6 > end) goto done;
+            Point ps = {(int16_t)RD16(p), (int16_t)RD16(p + 2)};
+            int8_t dh = (int8_t)RD8(p + 4), dv = (int8_t)RD8(p + 5);
+            p += 6;
+            Point np = {(int16_t)(ps.v + dv), (int16_t)(ps.h + dh)};
+            ctx_line(&c, pict_map_h(frame, dst, ps.h), pict_map_v(frame, dst, ps.v),
+                     pict_map_h(frame, dst, np.h), pict_map_v(frame, dst, np.v),
+                     penw, penh, &penpat, penmode);
+            penloc = np;
+            break;
+        }
         case 0x0023: {
+            if (p + 2 > end) goto done;
             int8_t dh = (int8_t)RD8(p), dv = (int8_t)RD8(p + 1);
             p += 2;
             Point np = {(int16_t)(penloc.v + dv), (int16_t)(penloc.h + dh)};
@@ -1628,131 +2360,314 @@ void qd_draw_picture(uint32_t pich, Rect dst) {
             break;
         }
         case 0x0028: {
+            if (p + 5 > end) goto done;
             int16_t v0 = (int16_t)RD16(p), h0 = (int16_t)RD16(p + 2);
             int len = RD8(p + 4);
-            if (len > 0)
+            if (p + 5 + (uint32_t)len > end) goto done;
+            int adv = 0;
+            if (len > 0) {
                 ctx_draw_text(&c, pict_map_h(frame, dst, h0), pict_map_v(frame, dst, v0),
                               mem + p + 5, len, txfont, txsize, txface, txmode);
+                adv = text_width(txfont, txsize, txface, mem + p + 5, len);
+            }
             penloc.v = v0;
-            penloc.h = h0;
+            penloc.h = (int16_t)(h0 + adv);
             p += 5 + (uint32_t)len;
             break;
         }
         case 0x0029: {
+            if (p + 2 > end) goto done;
             int dh = RD8(p), len = RD8(p + 1);
-            if (len > 0)
-                ctx_draw_text(&c, pict_map_h(frame, dst, penloc.h + dh),
-                              pict_map_v(frame, dst, penloc.v), mem + p + 2, len, txfont, txsize,
-                              txface, txmode);
+            if (p + 2 + (uint32_t)len > end) goto done;
+            int h0 = penloc.h + dh, v0 = penloc.v, adv = 0;
+            if (len > 0) {
+                ctx_draw_text(&c, pict_map_h(frame, dst, h0), pict_map_v(frame, dst, v0),
+                              mem + p + 2, len, txfont, txsize, txface, txmode);
+                adv = text_width(txfont, txsize, txface, mem + p + 2, len);
+            }
+            penloc.h = (int16_t)(h0 + adv);
             p += 2 + (uint32_t)len;
             break;
         }
         case 0x002A: {
+            if (p + 2 > end) goto done;
             int dv = RD8(p), len = RD8(p + 1);
-            if (len > 0)
-                ctx_draw_text(&c, pict_map_h(frame, dst, penloc.h),
-                              pict_map_v(frame, dst, penloc.v + dv), mem + p + 2, len, txfont,
-                              txsize, txface, txmode);
+            if (p + 2 + (uint32_t)len > end) goto done;
+            int h0 = penloc.h, v0 = penloc.v + dv, adv = 0;
+            if (len > 0) {
+                ctx_draw_text(&c, pict_map_h(frame, dst, h0), pict_map_v(frame, dst, v0),
+                              mem + p + 2, len, txfont, txsize, txface, txmode);
+                adv = text_width(txfont, txsize, txface, mem + p + 2, len);
+            }
+            penloc.v = (int16_t)v0;
+            penloc.h = (int16_t)(h0 + adv);
             p += 2 + (uint32_t)len;
             break;
         }
         case 0x002B: {
+            if (p + 3 > end) goto done;
             int dh = RD8(p), dv = RD8(p + 1), len = RD8(p + 2);
-            if (len > 0)
-                ctx_draw_text(&c, pict_map_h(frame, dst, penloc.h + dh),
-                              pict_map_v(frame, dst, penloc.v + dv), mem + p + 3, len, txfont,
-                              txsize, txface, txmode);
+            if (p + 3 + (uint32_t)len > end) goto done;
+            int h0 = penloc.h + dh, v0 = penloc.v + dv, adv = 0;
+            if (len > 0) {
+                ctx_draw_text(&c, pict_map_h(frame, dst, h0), pict_map_v(frame, dst, v0),
+                              mem + p + 3, len, txfont, txsize, txface, txmode);
+                adv = text_width(txfont, txsize, txface, mem + p + 3, len);
+            }
+            penloc.v = (int16_t)v0;
+            penloc.h = (int16_t)(h0 + adv);
             p += 3 + (uint32_t)len;
             break;
         }
+        case 0x002C: {
+            if (p + 5 > end) goto done;
+            int dl = (int16_t)RD16(p);
+            if (dl >= 3 && p + 2 + (uint32_t)dl <= end) p += 2 + (uint32_t)dl;
+            else {
+                int nl = RD8(p + 4);
+                if (p + 5 + (uint32_t)nl > end) goto done;
+                p += 5 + (uint32_t)nl;
+            }
+            break;
+        }
+        case 0x002D: case 0x002E: case 0x0024: case 0x0025: case 0x0026: case 0x0027: case 0x002F: {
+            if (p + 2 > end) goto done;
+            int dl = (int16_t)RD16(p);
+            if (dl < 0 || p + 2 + (uint32_t)dl > end) goto done;
+            p += 2 + (uint32_t)dl;
+            break;
+        }
         case 0x0030: case 0x0031: case 0x0032: case 0x0033: case 0x0034: {
+            if (p + 8 > end) goto done;
             last_rect = rd_rect(p);
             p += 8;
             pict_rect_act(&c, pict_map_rect(frame, dst, last_rect), op - 0x0030, &penpat,
                           &bkpat, &fillpat, penw, penh, penmode);
             break;
         }
+        case 0x0035: case 0x0036: case 0x0037:
+            if (p + 8 > end) goto done;
+            p += 8;
+            break;
         case 0x0038: case 0x0039: case 0x003A: case 0x003B: case 0x003C:
             pict_rect_act(&c, pict_map_rect(frame, dst, last_rect), op - 0x0038, &penpat,
                           &bkpat, &fillpat, penw, penh, penmode);
             break;
+        case 0x003D: case 0x003E: case 0x003F: break;
         case 0x0040: case 0x0041: case 0x0042: case 0x0043: case 0x0044: {
+            if (p + 8 > end) goto done;
             last_rect = rd_rect(p);
-            last_ow = (int16_t)RD16(p + 8);
-            last_oh = (int16_t)RD16(p + 10);
-            p += 12;
-            pict_rrect_act(&c, pict_map_rect(frame, dst, last_rect), last_ow, last_oh,
+            p += 8;
+            pict_rrect_act(&c, pict_map_rect(frame, dst, last_rect), ov_h, ov_v,
                            op - 0x0040, &penpat, &bkpat, &fillpat, penw, penh, penmode);
             break;
         }
+        case 0x0045: case 0x0046: case 0x0047:
+            if (p + 8 > end) goto done;
+            p += 8;
+            break;
         case 0x0048: case 0x0049: case 0x004A: case 0x004B: case 0x004C:
-            pict_rrect_act(&c, pict_map_rect(frame, dst, last_rect), last_ow, last_oh,
+            pict_rrect_act(&c, pict_map_rect(frame, dst, last_rect), ov_h, ov_v,
                            op - 0x0048, &penpat, &bkpat, &fillpat, penw, penh, penmode);
             break;
+        case 0x004D: case 0x004E: case 0x004F: break;
         case 0x0050: case 0x0051: case 0x0052: case 0x0053: case 0x0054: {
+            if (p + 8 > end) goto done;
             last_rect = rd_rect(p);
             p += 8;
             pict_oval_act(&c, pict_map_rect(frame, dst, last_rect), op - 0x0050, &penpat,
                           &bkpat, &fillpat, penw, penh, penmode);
             break;
         }
+        case 0x0055: case 0x0056: case 0x0057:
+            if (p + 8 > end) goto done;
+            p += 8;
+            break;
         case 0x0058: case 0x0059: case 0x005A: case 0x005B: case 0x005C:
             pict_oval_act(&c, pict_map_rect(frame, dst, last_rect), op - 0x0058, &penpat,
                           &bkpat, &fillpat, penw, penh, penmode);
             break;
+        case 0x005D: case 0x005E: case 0x005F: break;
         case 0x0060: case 0x0061: case 0x0062: case 0x0063: case 0x0064: {
+            if (p + 12 > end) goto done;
             last_rect = rd_rect(p);
-            int start = (int16_t)RD16(p + 8), arc = (int16_t)RD16(p + 10);
+            last_start = (int16_t)RD16(p + 8);
+            last_arc = (int16_t)RD16(p + 10);
             p += 12;
-            pict_arc_act(&c, pict_map_rect(frame, dst, last_rect), start, arc, op - 0x0060,
-                         &penpat, &bkpat, &fillpat, penw, penh, penmode);
+            pict_arc_act(&c, pict_map_rect(frame, dst, last_rect), last_start, last_arc,
+                         op - 0x0060, &penpat, &bkpat, &fillpat, penw, penh, penmode);
             break;
         }
+        case 0x0065: case 0x0066: case 0x0067:
+            if (p + 12 > end) goto done;
+            p += 12;
+            break;
         case 0x0068: case 0x0069: case 0x006A: case 0x006B: case 0x006C: {
-            int start = (int16_t)RD16(p), arc = (int16_t)RD16(p + 2);
+            if (p + 4 > end) goto done;
+            last_start = (int16_t)RD16(p);
+            last_arc = (int16_t)RD16(p + 2);
             p += 4;
-            pict_arc_act(&c, pict_map_rect(frame, dst, last_rect), start, arc, op - 0x0068,
-                         &penpat, &bkpat, &fillpat, penw, penh, penmode);
+            pict_arc_act(&c, pict_map_rect(frame, dst, last_rect), last_start, last_arc,
+                         op - 0x0068, &penpat, &bkpat, &fillpat, penw, penh, penmode);
             break;
         }
+        case 0x006D: case 0x006E: case 0x006F:
+            if (p + 4 > end) goto done;
+            p += 4;
+            break;
         case 0x0070: case 0x0071: case 0x0072: case 0x0073: case 0x0074: {
+            if (p + 2 > end) goto done;
+            int psize = (int16_t)RD16(p);
+            if (psize < 2) psize = 2;
+            if (p + (uint32_t)psize > end) goto done;
             Point *pts = NULL;
             int n = 0;
-            int psize = pict_read_poly(p, frame, dst, &pts, &n);
+            if (psize >= 10) {
+                int got = pict_read_poly(p, frame, dst, &pts, &n);
+                (void)got;
+                free(last_poly);
+                last_poly = pts;
+                last_poly_n = n;
+                pts = NULL;
+            } else {
+                free(last_poly);
+                last_poly = NULL;
+                last_poly_n = 0;
+            }
+            if (last_poly && last_poly_n >= 2) {
+                /* reusable copy is passed to the action; the action only reads it */
+                pict_poly_act(&c, last_poly, last_poly_n, op - 0x0070, &penpat, &bkpat,
+                              &fillpat, penw, penh, penmode);
+            }
             p += (uint32_t)psize;
-            pict_poly_act(&c, pts, n, op - 0x0070, &penpat, &bkpat, &fillpat, penw, penh,
-                          penmode);
-            free(pts);
             break;
         }
+        case 0x0075: case 0x0076: case 0x0077: {
+            if (p + 2 > end) goto done;
+            int psize = (int16_t)RD16(p);
+            if (psize < 2) psize = 2;
+            if (p + (uint32_t)psize > end) goto done;
+            p += (uint32_t)psize;
+            break;
+        }
+        case 0x0078: case 0x0079: case 0x007A: case 0x007B: case 0x007C:
+            if (last_poly && last_poly_n >= 2)
+                pict_poly_act(&c, last_poly, last_poly_n, op - 0x0078, &penpat, &bkpat,
+                              &fillpat, penw, penh, penmode);
+            break;
+        case 0x007D: case 0x007E: case 0x007F: break;
         case 0x0080: case 0x0081: case 0x0082: case 0x0083: case 0x0084: {
+            if (p + 2 > end) goto done;
+            int rsize = (int16_t)RD16(p);
+            if (rsize < 10) rsize = rsize < 2 ? 2 : rsize;
+            if (p + (uint32_t)rsize > end) goto done;
             HRgn in, mapped;
             hr_init(&in);
             hr_init(&mapped);
-            int rsize = pict_read_rgn(p, &in);
-            p += (uint32_t)rsize;
-            hr_map(&mapped, &in, frame, dst);
-            pict_rgn_act(&c, &mapped, op - 0x0080, &penpat, &bkpat, &fillpat, penw, penh,
-                         penmode);
+            if (rsize >= 10) {
+                uint32_t tmp = mm_new_handle_from(mem + p, (uint32_t)rsize);
+                if (tmp) {
+                    hr_from_mac(&in, tmp);
+                    mm_dispose_handle(tmp);
+                } else hr_from_rect(&in, mkrect(0, 0, 0, 0));
+                hr_map(&mapped, &in, frame, dst);
+                hr_copy(&last_rgn, &mapped);
+                have_last_rgn = 1;
+                pict_rgn_act(&c, &mapped, op - 0x0080, &penpat, &bkpat, &fillpat, penw, penh,
+                             penmode);
+            }
             hr_free(&in);
             hr_free(&mapped);
+            p += (uint32_t)rsize;
             break;
         }
-        case 0x0090: case 0x0091: case 0x0098: case 0x0099: case 0x009A: case 0x009B:
-            pict_bits(&c, &p, op, frame, dst);
+        case 0x0085: case 0x0086: case 0x0087: {
+            if (p + 2 > end) goto done;
+            int rsize = (int16_t)RD16(p);
+            if (rsize < 2) rsize = 2;
+            if (p + (uint32_t)rsize > end) goto done;
+            p += (uint32_t)rsize;
             break;
-        case 0x00A0: p += 2; break;
-        case 0x00A1: p += 2; p += 2 + RD16(p); break;
-        case 0x00FF: ctx_free(&c); return;
+        }
+        case 0x0088: case 0x0089: case 0x008A: case 0x008B: case 0x008C:
+            if (have_last_rgn)
+                pict_rgn_act(&c, &last_rgn, op - 0x0088, &penpat, &bkpat, &fillpat, penw, penh,
+                             penmode);
+            break;
+        case 0x008D: case 0x008E: case 0x008F: break;
+        case 0x0090: case 0x0091: case 0x0098: case 0x0099: case 0x009A: case 0x009B:
+            if (!pict_bits(&c, &p, end, op, frame, dst, NULL)) goto done;
+            break;
+        case 0x0092: case 0x0093: case 0x0094: case 0x0095: case 0x0096: case 0x0097:
+        case 0x009C: case 0x009D: case 0x009E: case 0x009F: {
+            if (p + 2 > end) goto done;
+            int dl = (int16_t)RD16(p);
+            if (dl < 0 || p + 2 + (uint32_t)dl > end) goto done;
+            p += 2 + (uint32_t)dl;
+            break;
+        }
+        case 0x00A0: if (p + 2 > end) goto done; p += 2; break;
+        case 0x00A1: {
+            if (p + 4 > end) goto done;
+            int sz = (int16_t)RD16(p + 2);
+            if (sz < 0 || p + 4 + (uint32_t)sz > end) goto done;
+            p += 4 + (uint32_t)sz;
+            break;
+        }
+        case 0x00A2: case 0x00A3: case 0x00A4: case 0x00A5: case 0x00A6: case 0x00A7:
+        case 0x00A8: case 0x00A9: case 0x00AA: case 0x00AB: case 0x00AC: case 0x00AD:
+        case 0x00AE: case 0x00AF: {
+            if (p + 2 > end) goto done;
+            int dl = (int16_t)RD16(p);
+            if (dl < 0 || p + 2 + (uint32_t)dl > end) goto done;
+            p += 2 + (uint32_t)dl;
+            break;
+        }
+        case 0x00FF: goto done;
         default:
+            if (op >= 0x00B0 && op <= 0x00CF) break;
+            if (op >= 0x00D0 && op <= 0x00FE) {
+                if (p + 4 > end) goto done;
+                uint32_t dl = RD32(p);
+                if (dl > end - p - 4) goto done;
+                p += 4 + dl;
+                break;
+            }
+            if (op >= 0x0100 && op <= 0x7FFF) {
+                uint32_t dl = (uint32_t)(op >> 8) * 2u;
+                if (dl > end - p) goto done;
+                p += dl;
+                break;
+            }
+            if (op >= 0x8000 && op <= 0x80FF) break;
+            if (op >= 0x8100) {
+                if (p + 4 > end) goto done;
+                uint32_t dl = RD32(p);
+                if (dl > end - p - 4) goto done;
+                p += 4 + dl;
+                break;
+            }
             if (rt_trace_traps) rt_log("  unsupported PICT opcode %04X at offset %u", op, p - base - (v1 ? 1 : 2));
             rt_warn_once("pictop", "unsupported PICT opcode %04X", op);
-            ctx_free(&c);
-            return;
+            goto done;
+        }
+        if (op == 0x001C) {
+            /* armed by the HiliteMode opcode; the next drawing operation consumes it */
+        } else if ((RD8(LM_HiliteMode) & 1) == 0) {
+            /* a drawing operation consumed the armed highlight mode */
+            WR8(LM_HiliteMode, (uint8_t)(RD8(LM_HiliteMode) | 1));
+            c.hilite_used = 0;
         }
     }
+done:
+    free(last_poly);
+    hr_free(&last_rgn);
+    pat_free(&penpat);
+    pat_free(&bkpat);
+    pat_free(&fillpat);
     ctx_free(&c);
 }
+
 
 /* ---- open region capture (OpenRgn / CloseRgn) --------------------------------------- */
 static int rgn_open_flag;
@@ -1879,13 +2794,18 @@ static void port_fill_shape(const HRgn *shape, int kind) {
 
 static int picrec_active;
 static void picrec_rect(int op, Rect r);
+static void picrec_pattern_state(int mono_op, int pix_op, uint32_t port, int which);
+static void frame_rect_port(Rect r);
 
 static void rect_shape(Rect r, int kind) {
-    static const int ops[3] = {0x0031, 0x0032, 0x0033};
+    /* kind: 0 paint, 1 erase, 2 invert, 3 fill, 4 frame */
+    static const int ops[5] = {0x0031, 0x0032, 0x0033, 0x0034, 0x0030};
+    if (kind < 0 || kind > 4) return;
     if (picrec_active) {
-        picrec_rect(ops[kind == 0 ? 0 : kind == 1 ? 1 : 2], r);
-        return;
+        if (kind == 3) picrec_pattern_state(0x000A, 0x0014, qd_port(), 2);
+        picrec_rect(ops[kind], r);
     }
+    if (kind == 4) { frame_rect_port(r); return; }
     HRgn s;
     hr_init(&s);
     hr_from_rect(&s, r);
@@ -1938,7 +2858,7 @@ static int poly_read(uint32_t polyh, Point **out_pts, int *out_n) {
 static void poly_write_points(uint32_t polyh, const Point *pts, int n) {
     if (!polyh) return;
     uint32_t size = 10 + 4 * (uint32_t)n;
-    if (!mm_set_handle_size(polyh, size)) return;
+    if (mm_set_handle_size(polyh, size) != noErr) return;
     uint32_t p = deref(polyh);
     if (!p) return;
     WR16(p, (uint16_t)size);
@@ -2066,26 +2986,12 @@ static uint8_t *bm_read_grid(uint32_t base, int rowBytes, int x0, int y0, int w,
     return g;
 }
 
-/* local-coordinate grid of RGB values from a bitmap/pixmap surface */
-static uint32_t *surface_rgb_grid(const Surface *s, Rect rc, int *out_w, int *out_h) {
-    int w = rc.right - rc.left, h = rc.bottom - rc.top;
-    *out_w = w < 0 ? 0 : w;
-    *out_h = h < 0 ? 0 : h;
-    if (w <= 0 || h <= 0) return NULL;
-    uint32_t *g = (uint32_t *)malloc(sizeof(uint32_t) * (size_t)w * (size_t)h);
-    if (!g) return NULL;
-    for (int y = 0; y < h; y++)
-        for (int x = 0; x < w; x++) {
-            int sx = rc.left + x, sy = rc.top + y;
-            g[y * w + x] = surf_inside(s, sx, sy) ? surf_get_rgb(s, sx - s->bounds.left, sy - s->bounds.top) : 0xFFFFFF;
-        }
-    return g;
-}
-
+/* SeedFill fills the connected region of white (0) pixels containing the seed. */
 static void seed_fill_region(const uint8_t *src, int w, int h, int sx, int sy, uint8_t *out) {
     memset(out, 0, (size_t)w * (size_t)h);
     if (sx < 0 || sx >= w || sy < 0 || sy >= h) return;
-    uint8_t target = src[sy * w + sx];
+    if (src[sy * w + sx] != 0) return;
+    const uint8_t target = 0;
     int *queue = (int *)malloc(sizeof(int) * (size_t)w * (size_t)h);
     if (!queue) return;
     int head = 0, tail = 0;
@@ -2135,6 +3041,7 @@ static void calc_mask_grid(const uint8_t *src, int w, int h, uint8_t *out) {
 static uint32_t picrec_handle;
 static uint8_t *picrec_buf;
 static size_t picrec_len, picrec_cap;
+static size_t picrec_readpos;
 
 static void picrec_reserve(size_t extra) {
     if (picrec_len + extra <= picrec_cap) return;
@@ -2174,11 +3081,19 @@ static void picrec_rect_data(Rect r) {
 }
 static void picrec_rect(int op, Rect r) { picrec_op(op); picrec_rect_data(r); }
 static void picrec_rrect(int op, Rect r, int ow, int oh) {
-    picrec_op(op); picrec_rect_data(r); picrec_u16((uint16_t)ow); picrec_u16((uint16_t)oh);
+    /* RRect opcodes carry only a Rect; the oval size comes from the OvSize state opcode. */
+    picrec_op(0x000B);
+    picrec_u16((uint16_t)oh);
+    picrec_u16((uint16_t)ow);
+    picrec_op(op);
+    picrec_rect_data(r);
 }
 static void picrec_oval(int op, Rect r) { picrec_op(op); picrec_rect_data(r); }
 static void picrec_arc(int op, Rect r, int startAngle, int arcAngle) {
-    picrec_op(op); picrec_rect_data(r); picrec_u16((uint16_t)startAngle); picrec_u16((uint16_t)arcAngle);
+    picrec_op(op);
+    picrec_rect_data(r);
+    picrec_u16((uint16_t)startAngle);
+    picrec_u16((uint16_t)arcAngle);
 }
 static void picrec_handle_data(int op, uint32_t h) {
     picrec_op(op);
@@ -2218,6 +3133,78 @@ static void port_pattern_bits(uint32_t port, int which, uint8_t bits[8]) {
     for (int i = 0; i < 8; i++) bits[i] = RD8(a + (uint32_t)i);
 }
 
+static uint32_t port_pattern_pixpat(uint32_t port, int which) {
+    if (!port_is_color(port)) return 0;
+    return RD32(port + (which == 0 ? CPORT_PNPIXPAT : which == 1 ? CPORT_BKPIXPAT : CPORT_FILLPIXPAT));
+}
+
+/* Serialize a PixPat as a PICT pixel-pattern opcode (Listing A-1). Monochrome
+ * patterns fall back to the matching old-style pattern opcode. */
+static void picrec_pixpat_op(int mono_op, int pix_op, uint32_t pp) {
+    uint32_t r = pp ? deref(pp) : 0;
+    int type = r ? (int16_t)RD16(r) : 0;
+    if (r && type == 1) {
+        uint32_t pmh = RD32(r + 2), datah = RD32(r + 6);
+        uint32_t pm = pmh ? deref(pmh) : 0;
+        uint32_t datap = datah ? deref(datah) : 0;
+        int rb = pm ? (RD16(pm + 4) & 0x3FFF) : 0;
+        Rect bounds = pm ? rd_rect(pm + 6) : mkrect(0, 0, 0, 0);
+        int w = bounds.right - bounds.left, h = bounds.bottom - bounds.top;
+        if (pm && datap && mm_is_handle(datah) && rb > 0 && w > 0 && h > 0 && w <= 256 && h <= 256 &&
+            (uint64_t)rb * (uint64_t)h <= mm_handle_size(datah)) {
+            uint8_t pmi[46];
+            memcpy(pmi, mem + pm + 4, 46);
+            pmi[12] = 0; pmi[13] = 1;             /* packType 1: no packing */
+            pmi[14] = pmi[15] = pmi[16] = pmi[17] = 0; /* packSize */
+            pmi[38] = pmi[39] = pmi[40] = pmi[41] = 0; /* pmTable follows as a ColorTable */
+            picrec_op(pix_op);
+            picrec_u16(1);
+            for (int i = 0; i < 8; i++) picrec_u8(RD8(r + 20 + (uint32_t)i));
+            picrec_bytes(pmi, 46);
+            uint32_t cth = RD32(pm + 42);
+            uint32_t ctp = cth ? deref(cth) : 0;
+            uint32_t csz = cth ? mm_handle_size(cth) : 0;
+            uint8_t ct[8 + 8 * 256];
+            memset(ct, 0, sizeof ct);
+            ct[6] = ct[7] = 0xFF; /* empty ColorTable: size field -1 */
+            uint32_t ctwrite = 8;
+            if (ctp && csz >= 8) {
+                int n = (int16_t)RD16(ctp + 6);
+                if (n >= 0 && n < 256 && csz >= 8 + 8u * (uint32_t)(n + 1)) {
+                    ctwrite = 8 + 8u * (uint32_t)(n + 1);
+                    memcpy(ct, mem + ctp, ctwrite);
+                }
+            }
+            picrec_bytes(ct, ctwrite);
+            size_t total = (size_t)rb * (size_t)h;
+            picrec_bytes(mem + datap, total);
+            return;
+        }
+    } else if (r && type == 2) {
+        uint32_t maph = RD32(r + 2);
+        uint32_t map = maph ? deref(maph) : 0;
+        picrec_op(pix_op);
+        picrec_u16(2);
+        for (int i = 0; i < 8; i++) picrec_u8(RD8(r + 20 + (uint32_t)i));
+        if (map) for (int i = 0; i < 6; i++) picrec_u8(RD8(map + (uint32_t)i));
+        else for (int i = 0; i < 6; i++) picrec_u8(0);
+        return;
+    }
+    picrec_op(mono_op);
+    for (int i = 0; i < 8; i++) picrec_u8(r ? RD8(r + 20 + (uint32_t)i) : 0);
+}
+
+static void picrec_pattern_state(int mono_op, int pix_op, uint32_t port, int which) {
+    if (port_is_color(port)) {
+        picrec_pixpat_op(mono_op, pix_op, port_pattern_pixpat(port, which));
+    } else {
+        uint8_t bits[8];
+        port_pattern_bits(port, which, bits);
+        picrec_op(mono_op);
+        picrec_bytes(bits, 8);
+    }
+}
+
 static void rgb_mac_bytes(uint32_t rgb, uint8_t out[6]) {
     out[0] = out[1] = (uint8_t)(rgb >> 16);
     out[2] = out[3] = (uint8_t)(rgb >> 8);
@@ -2227,13 +3214,13 @@ static void rgb_mac_bytes(uint32_t rgb, uint8_t out[6]) {
 static void picrec_emit_initial_state(void) {
     uint32_t port = qd_port();
     if (!port) return;
-    uint8_t bits[8], rgb[6];
+    uint8_t rgb[6];
     picrec_op(0x0007);
     picrec_u16(RD16(port + PORT_PNSIZE)); picrec_u16(RD16(port + PORT_PNSIZE + 2));
     picrec_word(0x0008, RD16(port + PORT_PNMODE));
-    port_pattern_bits(port, 0, bits); picrec_op(0x0009); picrec_bytes(bits, 8);
-    port_pattern_bits(port, 1, bits); picrec_op(0x0002); picrec_bytes(bits, 8);
-    port_pattern_bits(port, 2, bits); picrec_op(0x000A); picrec_bytes(bits, 8);
+    picrec_pattern_state(0x0009, 0x0013, port, 0);
+    picrec_pattern_state(0x0002, 0x0012, port, 1);
+    picrec_pattern_state(0x000A, 0x0014, port, 2);
     rgb_mac_bytes(port_fg(port), rgb); picrec_op(0x001A); picrec_bytes(rgb, 6);
     rgb_mac_bytes(port_bk(port), rgb); picrec_op(0x001B); picrec_bytes(rgb, 6);
     picrec_word(0x0003, RD16(port + PORT_TXFONT));
@@ -2241,12 +3228,40 @@ static void picrec_emit_initial_state(void) {
     picrec_word(0x000D, RD16(port + PORT_TXSIZE));
     picrec_word(0x0005, RD16(port + PORT_TXMODE));
     picrec_long(0x0006, RD32(port + PORT_SPEXTRA));
+    picrec_word(0x0015, port_is_color(port) ? RD16(port + CPORT_PNLOCFRAC) : 0x8000);
+    picrec_word(0x0016, port_is_color(port) ? RD16(port + CPORT_CHEXTRA) : 0);
+    /* HiliteColor */
+    picrec_op(0x001D);
+    int have_hilite = 0;
+    if (port_is_color(port)) {
+        uint32_t gv = deref(RD32(port + 8));
+        if (gv && (RD16(gv + 6) | RD16(gv + 8) | RD16(gv + 10))) {
+            for (int i = 0; i < 6; i++) picrec_u8(RD8(gv + 6 + (uint32_t)i));
+            have_hilite = 1;
+        }
+    }
+    if (!have_hilite) {
+        rgb_mac_bytes(hilite_rgb_default(), rgb);
+        picrec_bytes(rgb, 6);
+    }
+    /* OpColor */
+    picrec_op(0x001F);
+    int have_op = 0;
+    if (port_is_color(port)) {
+        uint32_t gv = deref(RD32(port + 8));
+        if (gv) {
+            for (int i = 0; i < 6; i++) picrec_u8(RD8(gv + (uint32_t)i));
+            have_op = 1;
+        }
+    }
+    if (!have_op) for (int i = 0; i < 6; i++) picrec_u8(0);
 }
 
 static uint32_t picrec_begin(Rect frame, int extended, uint32_t hRes, uint32_t vRes) {
     free(picrec_buf);
     picrec_buf = NULL;
     picrec_len = picrec_cap = 0;
+    picrec_readpos = 0;
     picrec_reserve(4096);
     memset(picrec_buf, 0, 10);
     picrec_len = 10;
@@ -2262,8 +3277,16 @@ static uint32_t picrec_begin(Rect frame, int extended, uint32_t hRes, uint32_t v
     picrec_op(0x0C00);
     picrec_u16(extended ? 0xFFFE : 0xFFFF);
     picrec_u16(0);
-    picrec_u32(hRes); picrec_u32(vRes);
-    picrec_bytes(fb, 8);
+    if (extended) {
+        picrec_u32(hRes); picrec_u32(vRes);
+        picrec_bytes(fb, 8);
+    } else {
+        /* version 2 header: fixed-point bounding box at 72 dpi */
+        picrec_u32((uint32_t)(uint16_t)frame.top << 16);
+        picrec_u32((uint32_t)(uint16_t)frame.left << 16);
+        picrec_u32((uint32_t)(uint16_t)frame.bottom << 16);
+        picrec_u32((uint32_t)(uint16_t)frame.right << 16);
+    }
     picrec_u32(0);
     picrec_op(0x001E); /* DefHilite */
     picrec_emit_initial_state();
@@ -2273,7 +3296,7 @@ static uint32_t picrec_begin(Rect frame, int extended, uint32_t hRes, uint32_t v
 static void picrec_end(void) {
     if (!picrec_active) return;
     picrec_op(0x00FF);
-    if (mm_set_handle_size(picrec_handle, (uint32_t)picrec_len)) {
+    if (mm_set_handle_size(picrec_handle, (uint32_t)picrec_len) == noErr) {
         uint32_t p = deref(picrec_handle);
         if (p) {
             memcpy(mem + p, picrec_buf, picrec_len);
@@ -2309,6 +3332,13 @@ void t_InitGraf(uint32_t op) {
         {0x77, 0xDD, 0x77, 0xDD, 0x77, 0xDD, 0x77, 0xDD}};
     for (int k = 0; k < 5; k++)
         for (int i = 0; i < 8; i++) WR8(g - 8 * (k + 1) + i, pats[k][i]);
+    qd_init_lowmem_colors();
+    if (!(RD16(LM_HiliteRGB) | RD16(LM_HiliteRGB + 2) | RD16(LM_HiliteRGB + 4))) {
+        WR16(LM_HiliteRGB, 0xFFFF);
+        WR16(LM_HiliteRGB + 2, 0xFFFF);
+        WR16(LM_HiliteRGB + 4, 0x0000);
+    }
+    WR8(LM_HiliteMode, 0xFF);
     /* arrow cursor at g-108 (68 bytes) left zero except hotspot */
     qd_write_screen_bits(g);
     WR32(g - 126, 1);
@@ -2367,8 +3397,53 @@ void t_SetOrigin(uint32_t op) {
     rgn_offset(RD32(port + PORT_VIS), dh, dv);
 }
 
-void t_ClipRect(uint32_t op) { (void)op; rgn_set_rect(RD32(cur_port_checked() + PORT_CLIP), rd_rect(pop_l())); }
-void t_SetClip(uint32_t op) { (void)op; rgn_copy(pop_l(), RD32(cur_port_checked() + PORT_CLIP)); }
+/* SetPortBits(bm: BitMap): copy a caller's BitMap record into the current port. */
+void t_SetPortBits(uint32_t op) {
+    (void)op;
+    uint32_t bm = pop_l();
+    uint32_t port = cur_port_checked();
+    if (!bm) return;
+    uint32_t bp = bm & ADDR_MASK;
+    if (port_is_color(port)) {
+        uint32_t pm = deref(RD32(port + CPORT_PIXMAP));
+        if (pm) memcpy(mem + (pm & ADDR_MASK), mem + bp, 14);
+    } else {
+        memcpy(mem + ((port + 2) & ADDR_MASK), mem + bp, 14);
+    }
+}
+
+/* PortSize(width, height): resize the current port rectangle keeping its top-left corner. */
+void t_PortSize(uint32_t op) {
+    (void)op;
+    int16_t height = pop_w(), width = pop_w();
+    uint32_t port = cur_port_checked();
+    Rect pr = port_rect(port);
+    wr_rect(port + PORT_RECT, mkrect(pr.top, pr.left, (int16_t)(pr.top + height), (int16_t)(pr.left + width)));
+}
+
+static void picrec_rgn_data(uint32_t rgnh) {
+    uint32_t p = rgnh ? deref(rgnh) : 0;
+    if (p) {
+        int size = RD16(p);
+        if (size < 10) size = 10;
+        picrec_bytes(mem + p, (size_t)size);
+    } else {
+        uint8_t empty[10] = {0, 10, 0, 0, 0, 0, 0, 0, 0, 0};
+        picrec_bytes(empty, 10);
+    }
+}
+void t_ClipRect(uint32_t op) {
+    (void)op;
+    uint32_t p = cur_port_checked();
+    rgn_set_rect(RD32(p + PORT_CLIP), rd_rect(pop_l()));
+    if (picrec_active) { picrec_op(0x0001); picrec_rgn_data(RD32(p + PORT_CLIP)); }
+}
+void t_SetClip(uint32_t op) {
+    (void)op;
+    uint32_t p = cur_port_checked();
+    rgn_copy(pop_l(), RD32(p + PORT_CLIP));
+    if (picrec_active) { picrec_op(0x0001); picrec_rgn_data(RD32(p + PORT_CLIP)); }
+}
 void t_GetClip(uint32_t op) { (void)op; rgn_copy(RD32(cur_port_checked() + PORT_CLIP), pop_l()); }
 
 void t_ForeColor(uint32_t op) {
@@ -2431,11 +3506,12 @@ void t_PenPixPat(uint32_t op) {
     (void)op;
     uint32_t pp = pop_l(), p = cur_port_checked();
     if (port_is_color(p)) WR32(p + CPORT_PNPIXPAT, pp);
-    if (picrec_active && deref(pp)) {
-        uint32_t r = deref(pp);
-        picrec_op(0x0009);
-        for (int i = 0; i < 8; i++) picrec_u8(RD8(r + 20 + (uint32_t)i));
+    else {
+        Pat x = pat_from_pixpat(pp);
+        for (int i = 0; i < 8; i++) WR8(p + PORT_PNPAT + i, x.bits[i]);
+        pat_free(&x);
     }
+    if (picrec_active) picrec_pixpat_op(0x0009, 0x0013, pp);
 }
 void t_BackPixPat(uint32_t op) {
     (void)op;
@@ -2446,11 +3522,7 @@ void t_BackPixPat(uint32_t op) {
         for (int i = 0; i < 8; i++) WR8(p + PORT_BKPAT + i, x.bits[i]);
         pat_free(&x);
     }
-    if (picrec_active && deref(pp)) {
-        uint32_t r = deref(pp);
-        picrec_op(0x0002);
-        for (int i = 0; i < 8; i++) picrec_u8(RD8(r + 20 + (uint32_t)i));
-    }
+    if (picrec_active) picrec_pixpat_op(0x0002, 0x0012, pp);
 }
 void t_PenMode(uint32_t op) {
     (void)op;
@@ -2545,7 +3617,6 @@ static void line_to(int h, int v) {
         picrec_u16((uint16_t)v); picrec_u16((uint16_t)h);
         WR16(p + PORT_PNLOC, (uint16_t)v);
         WR16(p + PORT_PNLOC + 2, (uint16_t)h);
-        return;
     }
     if ((int16_t)RD16(p + PORT_PNVIS) >= 0) {
         DrawCtx c;
@@ -2664,11 +3735,19 @@ void t_SubPt(uint32_t op) {
     wr_pt(d, p);
 }
 
+/* DeltaPoint(ptA, ptB) returns ptA - ptB packed as a Point (vertical high word, horizontal low word). */
+void t_DeltaPoint(uint32_t op) {
+    (void)op;
+    Point b = pt_from_l(pop_l()), a = pt_from_l(pop_l());
+    Point d = {(int16_t)(a.v - b.v), (int16_t)(a.h - b.h)};
+    ret_l(pt_to_l(d));
+}
+
 /* shapes */
 void t_FrameRect(uint32_t op) {
     (void)op;
     Rect r = rd_rect(pop_l());
-    if (picrec_active) { picrec_rect(0x0030, r); return; }
+    if (picrec_active) { picrec_rect(0x0030, r); }
     if (rgn_open_flag) {
         HRgn s; hr_init(&s); hr_from_rect(&s, r); rgn_open_add(&s); hr_free(&s);
         return;
@@ -2686,7 +3765,6 @@ void t_FillRect(uint32_t op) {
         picrec_op(0x000A);
         for (int i = 0; i < 8; i++) picrec_u8(RD8(pat + (uint32_t)i));
         picrec_rect(0x0034, r);
-        return;
     }
     uint32_t port = cur_port_checked();
     DrawCtx c;
@@ -2699,40 +3777,18 @@ void t_FillCRect(uint32_t op) {
     (void)op;
     uint32_t pp = pop_l();
     Rect r = rd_rect(pop_l());
-    Pat p = pat_from_pixpat(pp);
     if (picrec_active) {
-        picrec_op(0x000A);
-        picrec_bytes(p.bits, 8);
+        picrec_pixpat_op(0x000A, 0x0014, pp);
         picrec_rect(0x0034, r);
-        pat_free(&p);
-        return;
     }
+    Pat p = pat_from_pixpat(pp);
     DrawCtx c;
     ctx_from_port(&c, cur_port_checked());
     ctx_fill_rect(&c, r, &p, 8);
     pat_free(&p);
     ctx_free(&c);
 }
-static void oval_shape(Rect r, int kind) {
-    static const int ops[3] = {0x0051, 0x0052, 0x0053};
-    if (picrec_active) {
-        picrec_oval(ops[kind == 0 ? 0 : kind == 1 ? 1 : 2], r);
-        return;
-    }
-    HRgn s;
-    hr_init(&s);
-    hr_oval(&s, r);
-    port_fill_shape(&s, kind);
-    hr_free(&s);
-}
-void t_FrameOval(uint32_t op) {
-    (void)op;
-    Rect r = rd_rect(pop_l());
-    if (picrec_active) { picrec_oval(0x0050, r); return; }
-    if (rgn_open_flag) {
-        HRgn s; hr_init(&s); hr_oval(&s, r); rgn_open_add(&s); hr_free(&s);
-        return;
-    }
+static void frame_oval_port(Rect r) {
     uint32_t p = cur_port_checked();
     int pw = (int16_t)RD16(p + PORT_PNSIZE + 2);
     HRgn o, i;
@@ -2745,16 +3801,37 @@ void t_FrameOval(uint32_t op) {
     hr_free(&o);
     hr_free(&i);
 }
+static void oval_shape(Rect r, int kind) {
+    static const int ops[5] = {0x0051, 0x0052, 0x0053, 0x0054, 0x0050};
+    if (kind < 0 || kind > 4) return;
+    if (picrec_active) {
+        if (kind == 3) picrec_pattern_state(0x000A, 0x0014, qd_port(), 2);
+        picrec_oval(ops[kind], r);
+    }
+    if (kind == 4) {
+        if (rgn_open_flag) {
+            HRgn s; hr_init(&s); hr_oval(&s, r); rgn_open_add(&s); hr_free(&s);
+            return;
+        }
+        frame_oval_port(r);
+        return;
+    }
+    HRgn s;
+    hr_init(&s);
+    hr_oval(&s, r);
+    port_fill_shape(&s, kind);
+    hr_free(&s);
+}
+void t_FrameOval(uint32_t op) { (void)op; oval_shape(rd_rect(pop_l()), 4); }
 void t_PaintOval(uint32_t op) { (void)op; oval_shape(rd_rect(pop_l()), 0); }
 void t_EraseOval(uint32_t op) { (void)op; oval_shape(rd_rect(pop_l()), 1); }
 void t_InvertOval(uint32_t op) { (void)op; oval_shape(rd_rect(pop_l()), 2); }
-static void rrect_shape(int kind) {
-    int16_t oh = pop_w(), ow = pop_w();
-    Rect r = rd_rect(pop_l());
+static void rrect_apply(Rect r, int ow, int oh, int kind) {
+    if (kind < 0 || kind > 4) return;
     if (picrec_active) {
-        int op = kind == 4 ? 0x0040 : kind == 0 ? 0x0041 : kind == 1 ? 0x0042 : 0x0043;
-        picrec_rrect(op, r, ow, oh);
-        return;
+        static const int ops[5] = {0x0041, 0x0042, 0x0043, 0x0044, 0x0040};
+        if (kind == 3) picrec_pattern_state(0x000A, 0x0014, qd_port(), 2);
+        picrec_rrect(ops[kind], r, ow, oh);
     }
     if (rgn_open_flag && kind == 4) {
         HRgn s; hr_init(&s); hr_round_rect(&s, r, ow, oh); rgn_open_add(&s); hr_free(&s);
@@ -2762,30 +3839,56 @@ static void rrect_shape(int kind) {
     }
     HRgn s;
     hr_init(&s);
+    hr_round_rect(&s, r, ow, oh);
     if (kind == 4) {
         uint32_t p = cur_port_checked();
         int pw = (int16_t)RD16(p + PORT_PNSIZE + 2);
         HRgn i;
         hr_init(&i);
-        hr_round_rect(&s, r, ow, oh);
         hr_round_rect(&i, mkrect(r.top + pw, r.left + pw, r.bottom - pw, r.right - pw), ow - 2 * pw, oh - 2 * pw);
         hr_op(&s, &s, &i, HR_DIFF);
         hr_free(&i);
-        kind = 0;
+        port_fill_shape(&s, 0);
     } else {
-        hr_round_rect(&s, r, ow, oh);
+        port_fill_shape(&s, kind);
     }
-    port_fill_shape(&s, kind);
     hr_free(&s);
+}
+static void rrect_shape(int kind) {
+    int16_t oh = pop_w(), ow = pop_w();
+    Rect r = rd_rect(pop_l());
+    rrect_apply(r, ow, oh, kind);
 }
 void t_FrameRoundRect(uint32_t op) { (void)op; rrect_shape(4); }
 void t_PaintRoundRect(uint32_t op) { (void)op; rrect_shape(0); }
 void t_EraseRoundRect(uint32_t op) { (void)op; rrect_shape(1); }
 void t_InvertRoundRect(uint32_t op) { (void)op; rrect_shape(2); }
-static void rgn_shape(int kind) {
-    uint32_t h = pop_l();
+static void rgn_apply(uint32_t h, int kind) {
+    if (kind < 0 || kind > 4) return;
     if (picrec_active) {
-        picrec_handle_data(kind == 0 ? 0x0081 : kind == 1 ? 0x0082 : 0x0083, h);
+        static const int ops[5] = {0x0081, 0x0082, 0x0083, 0x0084, 0x0080};
+        if (kind == 3) picrec_pattern_state(0x000A, 0x0014, qd_port(), 2);
+        picrec_handle_data(ops[kind], h);
+    }
+    if (kind == 4) {
+        /* frame region: extract the shape and drop the 1-pixel border */
+        HRgn s, i, t;
+        hr_init(&s);
+        hr_init(&i);
+        hr_init(&t);
+        hr_from_mac(&s, h);
+        hr_copy(&i, &s);
+        int d[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+        for (int k = 0; k < 4; k++) {
+            hr_copy(&t, &s);
+            hr_offset(&t, d[k][0], d[k][1]);
+            hr_op(&i, &i, &t, HR_SECT);
+        }
+        hr_op(&s, &s, &i, HR_DIFF);
+        port_fill_shape(&s, 0);
+        hr_free(&s);
+        hr_free(&i);
+        hr_free(&t);
         return;
     }
     HRgn s;
@@ -2793,6 +3896,10 @@ static void rgn_shape(int kind) {
     hr_from_mac(&s, h);
     port_fill_shape(&s, kind);
     hr_free(&s);
+}
+static void rgn_shape(int kind) {
+    uint32_t h = pop_l();
+    rgn_apply(h, kind);
 }
 void t_PaintRgn(uint32_t op) { (void)op; rgn_shape(0); }
 void t_EraseRgn(uint32_t op) { (void)op; rgn_shape(1); }
@@ -2804,7 +3911,6 @@ void t_FillRgn(uint32_t op) {
         picrec_op(0x000A);
         for (int i = 0; i < 8; i++) picrec_u8(RD8(pat + (uint32_t)i));
         picrec_handle_data(0x0084, h);
-        return;
     }
     HRgn s;
     hr_init(&s);
@@ -2818,27 +3924,52 @@ void t_FillRgn(uint32_t op) {
 }
 void t_FrameRgn(uint32_t op) {
     (void)op;
-    uint32_t h = pop_l();
-    if (picrec_active) { picrec_handle_data(0x0080, h); return; }
-    HRgn s, i;
-    hr_init(&s);
-    hr_init(&i);
-    hr_from_mac(&s, h);
-    hr_copy(&i, &s);
-    /* inner = s shrunk by 1 pixel: intersection of 4 one-pixel shifts */
-    HRgn t;
-    hr_init(&t);
-    int d[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
-    for (int k = 0; k < 4; k++) {
-        hr_copy(&t, &s);
-        hr_offset(&t, d[k][0], d[k][1]);
-        hr_op(&i, &i, &t, HR_SECT);
+    rgn_shape(4);
+}
+
+static int graf_verb_kind(int16_t verb) {
+    switch (verb) {
+    case 0: return 4; /* frame */
+    case 1: return 0; /* paint */
+    case 2: return 1; /* erase */
+    case 3: return 2; /* invert */
+    case 4: return 3; /* fill */
+    default: return -1;
     }
-    hr_op(&s, &s, &i, HR_DIFF);
-    port_fill_shape(&s, 0);
-    hr_free(&s);
-    hr_free(&i);
-    hr_free(&t);
+}
+void t_StdLine(uint32_t op) {
+    (void)op;
+    Point p = pt_from_l(pop_l());
+    line_to(p.h, p.v);
+}
+void t_StdRect(uint32_t op) {
+    (void)op;
+    Rect r = rd_rect(pop_l());
+    int verb = pop_w();
+    int k = graf_verb_kind((int16_t)verb);
+    if (k >= 0) rect_shape(r, k);
+}
+void t_StdRRect(uint32_t op) {
+    (void)op;
+    int16_t oh = pop_w(), ow = pop_w();
+    Rect r = rd_rect(pop_l());
+    int verb = pop_w();
+    int k = graf_verb_kind((int16_t)verb);
+    if (k >= 0) rrect_apply(r, ow, oh, k);
+}
+void t_StdOval(uint32_t op) {
+    (void)op;
+    Rect r = rd_rect(pop_l());
+    int verb = pop_w();
+    int k = graf_verb_kind((int16_t)verb);
+    if (k >= 0) oval_shape(r, k);
+}
+void t_StdRgn(uint32_t op) {
+    (void)op;
+    uint32_t h = pop_l();
+    int verb = pop_w();
+    int k = graf_verb_kind((int16_t)verb);
+    if (k >= 0) rgn_apply(h, k);
 }
 
 /* regions */
@@ -2899,12 +4030,45 @@ void t_EqualRgn(uint32_t op) {
     hr_free(&y);
 }
 
-/* bits */
-void t_CopyBits(uint32_t op) {
+/* BitMapToRegion(region, bMap): convert the 1-bits of a BitMap (or 1-bit PixMap) to a region. */
+int qd_bitmap_to_region(uint32_t rgnh, uint32_t bm) {
+    if (!rgnh || !deref(rgnh) || !bm) return paramErr;
+    uint32_t rec = bm;
+    uint32_t rb = RD16(rec + 4);
+    if ((rb & 0xC000) == 0xC000) {
+        rec = deref(RD32(rec));
+        if (!rec) return paramErr;
+        rb = RD16(rec + 4);
+    }
+    if (rb & 0x8000) {
+        if ((int16_t)RD16(rec + 32) != 1) return pixMapTooDeepErr;
+        rb &= 0x3FFF;
+    } else {
+        rb &= 0x3FFF;
+    }
+    uint32_t base = RD32(rec);
+    base = (base >= LAYOUT_PIXELS_START && base < LAYOUT_PIXELS_END) ? base : (base & ADDR_MASK);
+    Rect bounds = rd_rect(rec + 6);
+    HRgn hr;
+    hr_init(&hr);
+    hr_from_bitmap(&hr, base, (int)rb, bounds);
+    if (!hr_to_mac_checked(&hr, rgnh)) {
+        hr_free(&hr);
+        return rgnTooBigErr;
+    }
+    hr_free(&hr);
+    return 0;
+}
+
+void t_BitMapToRegion(uint32_t op) {
     (void)op;
-    uint32_t maskRgn = pop_l();
-    int16_t mode = pop_w();
-    uint32_t dstR = pop_l(), srcR = pop_l(), dstBits = pop_l(), srcBits = pop_l();
+    uint32_t bmap = pop_l(), rgn = pop_l();
+    ret_w((uint16_t)qd_bitmap_to_region(rgn, bmap));
+}
+
+/* bits */
+static void copy_bits_common(uint32_t srcBits, uint32_t srcR, uint32_t dstBits, uint32_t dstR,
+                             int mode, uint32_t maskRgn) {
     Surface src = surface_from_bits(srcBits);
     uint32_t port = cur_port_checked();
     DrawCtx c;
@@ -2923,6 +4087,24 @@ void t_CopyBits(uint32_t op) {
     draw_bits_from_surface(&c, &src, rd_rect(srcR), rd_rect(dstR), mode, maskRgn ? &mask : NULL);
     hr_free(&mask);
     ctx_free(&c);
+}
+
+void t_CopyBits(uint32_t op) {
+    (void)op;
+    uint32_t maskRgn = pop_l();
+    int16_t mode = pop_w();
+    uint32_t dstR = pop_l(), srcR = pop_l(), dstBits = pop_l(), srcBits = pop_l();
+    copy_bits_common(srcBits, srcR, dstBits, dstR, mode, maskRgn);
+}
+
+void t_StdBits(uint32_t op) {
+    (void)op;
+    uint32_t maskRgn = pop_l();
+    int16_t mode = pop_w();
+    uint32_t dstR = pop_l(), srcR = pop_l(), srcBits = pop_l();
+    uint32_t port = cur_port_checked();
+    uint32_t dstBits = port_is_color(port) ? deref(RD32(port + CPORT_PIXMAP)) : port + 2;
+    copy_bits_common(srcBits, srcR, dstBits, dstR, mode, maskRgn);
 }
 
 void t_CopyMask(uint32_t op) {
@@ -2954,7 +4136,39 @@ void t_ScrollRect(uint32_t op) {
     ctx_from_port(&c, port);
     hr_sect_rect(&c.clip, r);
     Surface s = c.s;
-    draw_bits_from_surface(&c, &s, r, rect_offset(r, dh, dv), 0, NULL);
+    /* Shift raw pixels directly: scrolling preserves colours regardless of fg/bk. */
+    Rect sr = rect_sect(r, s.bounds);
+    int sw = sr.right - sr.left, sh = sr.bottom - sr.top;
+    uint32_t *snap = NULL;
+    if (sw > 0 && sh > 0) {
+        snap = (uint32_t *)malloc(sizeof(uint32_t) * (size_t)sw * (size_t)sh);
+        if (snap)
+            for (int y = 0; y < sh; y++)
+                for (int x = 0; x < sw; x++)
+                    snap[y * sw + x] = surf_get_raw(&s, sr.left + x - s.bounds.left, sr.top + y - s.bounds.top);
+    }
+    Rect dr = rect_offset(r, dh, dv);
+    HRgn area;
+    hr_init(&area);
+    hr_from_rect(&area, dr);
+    hr_op(&area, &area, &c.clip, HR_SECT);
+    hr_sect_rect(&area, s.bounds);
+    if (snap) {
+        for (int y = area.top; y < area.bottom; y++) {
+            const int16_t *xs;
+            int n = hr_row(&area, y, &xs);
+            int sy = y - dv;
+            for (int i = 0; i + 1 < n; i += 2)
+                for (int x = xs[i]; x < xs[i + 1]; x++) {
+                    int sx = x - dh;
+                    if (sx < sr.left || sx >= sr.right || sy < sr.top || sy >= sr.bottom) continue;
+                    surf_put_raw(&s, x - s.bounds.left, y - s.bounds.top,
+                                 snap[(sy - sr.top) * sw + (sx - sr.left)]);
+                }
+        }
+    }
+    free(snap);
+    hr_free(&area);
     /* exposed area */
     HRgn a, b;
     hr_init(&a);
@@ -3042,8 +4256,7 @@ void t_GetPixPat(uint32_t op) { (void)op; int16_t id = pop_w(); ret_l(qd_get_pix
 void t_DisposePixPat(uint32_t op) { (void)op; dispose_pixpat(pop_l()); }
 void t_NewPixPat(uint32_t op) {
     (void)op;
-    static const uint8_t black[8] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
-    ret_l(new_pixpat_bw(black));
+    ret_l(new_pixpat_color());
 }
 void t_GetPattern(uint32_t op) { (void)op; int16_t id = pop_w(); ret_l(rsrc_get(FOURCC('P', 'A', 'T', ' '), id)); }
 
@@ -3078,6 +4291,271 @@ uint32_t qd_get_max_device(uint32_t rectp) {
         }
     }
     return best ? best : g_main_gdevice_h;
+}
+
+/* ---- device colour helpers, GetGray and DeviceLoop ------------------------------------ */
+
+static uint16_t expand5(int v) {
+    v &= 31;
+    return (uint16_t)((v << 11) | (v << 6) | (v << 1) | (v >> 4));
+}
+
+static int nearest5_16(int v) {
+    int best = 0, bd = 1 << 30;
+    for (int k = 0; k < 32; k++) {
+        int d = abs((int)expand5(k) - v);
+        if (d < bd) { bd = d; best = k; if (!d) break; }
+    }
+    return best;
+}
+
+static int nearest8_16(int v) {
+    int q = (v * 255 + 32767) / 65535;
+    if (q < 0) q = 0;
+    if (q > 255) q = 255;
+    return q;
+}
+
+static uint32_t gray_device_info(uint32_t gdh, int *depth, uint32_t *ctab) {
+    qd_init_screen();
+    if (!gdh) gdh = g_cur_gdevice_h ? g_cur_gdevice_h : g_main_gdevice_h;
+    uint32_t gd = gdh ? deref(gdh) : 0;
+    uint32_t pm = gd ? deref(RD32(gd + 22)) : 0;
+    int d = pm ? (int)RD16(pm + 32) : 32;
+    if (d != 1 && d != 2 && d != 4 && d != 8 && d != 16 && d != 32) d = 32;
+    *depth = d;
+    *ctab = pm ? RD32(pm + 42) : 0;
+    return gd;
+}
+
+int qd_get_gray(uint32_t gdh, uint32_t bg_ptr, uint32_t fg_ptr) {
+    if (!fg_ptr) return 0;
+    uint16_t bg[3], fg[3], tgt[3];
+    for (int i = 0; i < 3; i++) {
+        bg[i] = bg_ptr ? (uint16_t)RD16(bg_ptr + (uint32_t)i * 2u) : 0;
+        fg[i] = (uint16_t)RD16(fg_ptr + (uint32_t)i * 2u);
+        tgt[i] = (uint16_t)(((uint32_t)bg[i] + fg[i]) / 2u);
+    }
+    int depth;
+    uint32_t ctab;
+    gray_device_info(gdh, &depth, &ctab);
+    uint16_t best[3] = {0, 0, 0};
+    int found = 0;
+    if (depth <= 8) {
+        if (!ctab || !deref(ctab)) {
+            if (!g_default_ctab[depth]) g_default_ctab[depth] = make_ctab(depth);
+            ctab = g_default_ctab[depth];
+        }
+        uint32_t p = ctab ? deref(ctab) : 0;
+        int n = p ? (int16_t)RD16(p + 6) + 1 : 0;
+        if (n > 256) n = 256;
+        if (n > 0) {
+            int device = (RD16(p + 4) & 0x8000) != 0;
+            uint16_t rgb[256][3];
+            for (int i = 0; i < n; i++) {
+                uint32_t entry = p + 8 + (uint32_t)i * 8;
+                if (!device) {
+                    int matched = 0;
+                    for (int e = 0; e < n; e++) {
+                        if ((RD16(p + 8 + (uint32_t)e * 8) & 0xFF) == i) {
+                            entry = p + 8 + (uint32_t)e * 8;
+                            matched = 1;
+                            break;
+                        }
+                    }
+                    if (!matched) entry = p + 8 + (uint32_t)i * 8;
+                }
+                rgb[i][0] = (uint16_t)RD16(entry + 2);
+                rgb[i][1] = (uint16_t)RD16(entry + 4);
+                rgb[i][2] = (uint16_t)RD16(entry + 6);
+            }
+            /* Map the background and foreground to the table entries they appear as on this device. */
+            long long bd = -1, fd = -1;
+            int bi = 0, fi = 0;
+            for (int i = 0; i < n; i++) {
+                long long d1 = 0, d2 = 0;
+                for (int c = 0; c < 3; c++) {
+                    long long x = (long long)rgb[i][c] - bg[c];
+                    long long y = (long long)rgb[i][c] - fg[c];
+                    d1 += x * x;
+                    d2 += y * y;
+                }
+                if (bd < 0 || d1 < bd) { bd = d1; bi = i; }
+                if (fd < 0 || d2 < fd) { fd = d2; fi = i; }
+            }
+            long long bestd = -1;
+            for (int i = 0; i < n; i++) {
+                if (i == bi || i == fi) continue;
+                long long d = 0;
+                for (int c = 0; c < 3; c++) {
+                    long long x = (long long)rgb[i][c] - tgt[c];
+                    d += x * x;
+                }
+                if (bestd < 0 || d < bestd) {
+                    bestd = d;
+                    for (int c = 0; c < 3; c++) best[c] = rgb[i][c];
+                    found = 1;
+                }
+            }
+        }
+    } else if (depth == 16) {
+        int bg5[3], fg5[3];
+        for (int c = 0; c < 3; c++) { bg5[c] = nearest5_16(bg[c]); fg5[c] = nearest5_16(fg[c]); }
+        long long bestd = -1;
+        for (int r = 0; r < 32; r++) {
+            for (int g = 0; g < 32; g++) {
+                for (int b = 0; b < 32; b++) {
+                    if ((r == bg5[0] && g == bg5[1] && b == bg5[2]) ||
+                        (r == fg5[0] && g == fg5[1] && b == fg5[2]))
+                        continue;
+                    uint16_t cand[3] = {expand5(r), expand5(g), expand5(b)};
+                    long long d = 0;
+                    for (int c = 0; c < 3; c++) {
+                        long long x = (long long)cand[c] - tgt[c];
+                        d += x * x;
+                    }
+                    if (bestd < 0 || d < bestd) {
+                        bestd = d;
+                        for (int c = 0; c < 3; c++) best[c] = cand[c];
+                        found = 1;
+                    }
+                }
+            }
+        }
+    } else {
+        int bg8[3], fg8[3], base8[3];
+        for (int c = 0; c < 3; c++) {
+            bg8[c] = nearest8_16(bg[c]);
+            fg8[c] = nearest8_16(fg[c]);
+            base8[c] = nearest8_16(tgt[c]);
+        }
+        long long bestd = -1;
+        for (int dr = -1; dr <= 1; dr++) {
+            for (int dg = -1; dg <= 1; dg++) {
+                for (int db = -1; db <= 1; db++) {
+                    int c8[3] = {base8[0] + dr, base8[1] + dg, base8[2] + db};
+                    for (int c = 0; c < 3; c++) {
+                        if (c8[c] < 0) c8[c] = 0;
+                        if (c8[c] > 255) c8[c] = 255;
+                    }
+                    if ((c8[0] == bg8[0] && c8[1] == bg8[1] && c8[2] == bg8[2]) ||
+                        (c8[0] == fg8[0] && c8[1] == fg8[1] && c8[2] == fg8[2]))
+                        continue;
+                    long long d = 0;
+                    for (int c = 0; c < 3; c++) {
+                        long long x = (long long)(c8[c] * 0x101) - tgt[c];
+                        d += x * x;
+                    }
+                    if (bestd < 0 || d < bestd) {
+                        bestd = d;
+                        for (int c = 0; c < 3; c++) best[c] = (uint16_t)(c8[c] * 0x101);
+                        found = 1;
+                    }
+                }
+            }
+        }
+    }
+    if (!found) return 0;
+    for (int c = 0; c < 3; c++) WR16(fg_ptr + (uint32_t)c * 2u, best[c]);
+    return 1;
+}
+
+/* DeviceLoop(drawingRgn, drawingProc, userData, flags) */
+void qd_device_loop(uint32_t drawing_rgn, uint32_t proc, uint32_t user_data, uint32_t flags) {
+    if (!proc) return;
+    qd_init_screen();
+    int single = (flags & 1u) != 0;
+    int dont_match = (flags & 2u) != 0;
+    int all = (flags & 4u) != 0;
+    Rect want = mkrect(0, 0, 0, 0);
+    int have_want = all;
+    if (!all && drawing_rgn) {
+        HRgn hr;
+        hr_init(&hr);
+        hr_from_mac(&hr, drawing_rgn);
+        want = hr_bbox(&hr);
+        hr_free(&hr);
+        Point o = port_origin(qd_port());
+        want = rect_offset(want, -o.h, -o.v);
+        have_want = !rect_empty(want);
+    }
+    if (!have_want) return;
+    struct { int depth, gd_type; uint32_t seed; } groups[64];
+    int ngroups = 0;
+    for (uint32_t gdh = qd_get_device_list(); gdh; gdh = qd_get_next_device(gdh)) {
+        uint32_t gd = deref(gdh);
+        if (!gd) continue;
+        Rect gr = rd_rect(gd + 34);
+        if (!all) {
+            Rect s = rect_sect(gr, want);
+            if (rect_empty(s)) continue;
+        }
+        uint32_t pmh = RD32(gd + 22);
+        uint32_t pm = pmh ? deref(pmh) : 0;
+        int depth = pm ? (int)RD16(pm + 32) : 1;
+        int gd_type = (int)RD16(gd + 4);
+        uint32_t ctab = pm ? RD32(pm + 42) : 0;
+        uint32_t ctp = ctab ? deref(ctab) : 0;
+        uint32_t seed = dont_match ? 0u : (ctp ? RD32(ctp) : 0u);
+        if (!single) {
+            int seen = 0;
+            for (int i = 0; i < ngroups; i++) {
+                if (groups[i].depth == depth && groups[i].gd_type == gd_type &&
+                    (dont_match || groups[i].seed == seed)) {
+                    seen = 1;
+                    break;
+                }
+            }
+            if (seen) continue;
+            if (ngroups < 64) {
+                groups[ngroups].depth = depth;
+                groups[ngroups].gd_type = gd_type;
+                groups[ngroups].seed = seed;
+                ngroups++;
+            }
+        }
+        uint32_t gd_flags = RD16(gd + 20);
+        guest_call(proc, 'V', "WWLL", (uint32_t)(uint16_t)depth, gd_flags, gdh, user_data);
+    }
+}
+
+void t_DeviceLoop(uint32_t op) {
+    (void)op;
+    uint32_t flags = pop_l(), user_data = pop_l(), proc = pop_l(), drawing_rgn = pop_l();
+    qd_device_loop(drawing_rgn, proc, user_data, flags);
+}
+
+/* Colour QuickDraw data-structure change notifications. */
+void qd_ctab_changed(uint32_t ctab) {
+    for (int i = 0; i < 16; i++) {
+        if (!ctab || ctcache[i].h == ctab) {
+            ctcache[i].h = 0;
+            ctcache[i].seed = 0;
+        }
+    }
+}
+
+void qd_pixpat_changed(uint32_t pixpat) {
+    /* Pixel patterns are read from their handles at drawing time; nothing is cached. */
+    (void)pixpat;
+}
+
+void qd_port_changed(uint32_t port) {
+    /* Port surfaces are derived from the current port/PixMap records on each draw. */
+    (void)port;
+}
+
+void qd_gdevice_changed(uint32_t gdh) {
+    qd_init_screen();
+    uint32_t gd = gdh ? deref(gdh) : 0;
+    if (!gd) return;
+    uint32_t pm = deref(RD32(gd + 22));
+    uint32_t ct = pm ? RD32(pm + 42) : 0;
+    if (ct) qd_ctab_changed(ct);
+    if (gdh == g_main_gdevice_h && ct) {
+        g_device_ctab_h = ct;
+        if (g_screen_pixmap_h && deref(g_screen_pixmap_h)) WR32(deref(g_screen_pixmap_h) + 42, ct);
+    }
 }
 
 int qd_test_device_attribute(uint32_t gdh, int attribute) {
@@ -3279,7 +4757,7 @@ void qd_init_gdevice(uint32_t gdh, int16_t ref_num, uint32_t mode) {
     if (!gd) {
         if (!mm_is_handle(gdh)) return;
         /* an empty handle: allocate a record if the handle has room */
-        if (mm_set_handle_size(gdh, 62)) gd = deref(gdh);
+        if (mm_set_handle_size(gdh, 62) == noErr) gd = deref(gdh);
         if (!gd) return;
     }
     if (gdh == g_main_gdevice_h) {
@@ -3394,58 +4872,6 @@ void t_DisposeCTable(uint32_t op) { (void)op; mm_dispose_handle(pop_l()); }
 
 /* ---- extended QuickDraw / Color QuickDraw traps ---------------------------------------- */
 
-static void colour_seed_region(const uint32_t *src, int w, int h, int sx, int sy, uint8_t *out) {
-    memset(out, 0, (size_t)w * (size_t)h);
-    if (sx < 0 || sx >= w || sy < 0 || sy >= h) return;
-    uint32_t target = src[sy * w + sx];
-    int *queue = (int *)malloc(sizeof(int) * (size_t)w * (size_t)h);
-    if (!queue) return;
-    int head = 0, tail = 0;
-    queue[tail++] = sy * w + sx;
-    out[sy * w + sx] = 1;
-    while (head < tail) {
-        int idx = queue[head++];
-        int x = idx % w, y = idx / w;
-        static const int dx[4] = {1, -1, 0, 0}, dy[4] = {0, 0, 1, -1};
-        for (int k = 0; k < 4; k++) {
-            int nx = x + dx[k], ny = y + dy[k];
-            if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
-            int ni = ny * w + nx;
-            if (out[ni] || src[ni] != target) continue;
-            out[ni] = 1;
-            queue[tail++] = ni;
-        }
-    }
-    free(queue);
-}
-
-static void colour_calc_mask_grid(const uint32_t *src, int w, int h, uint32_t target, uint8_t *out) {
-    uint8_t *reach = (uint8_t *)calloc((size_t)w * (size_t)h, 1);
-    int *queue = (int *)malloc(sizeof(int) * (size_t)w * (size_t)h);
-    if (!reach || !queue) {
-        free(reach);
-        free(queue);
-        for (int i = 0; i < w * h; i++) out[i] = 1;
-        return;
-    }
-    int head = 0, tail = 0;
-#define CPUSH(ix, iy) do { int _i = (iy) * w + (ix); if (!reach[_i] && src[_i] != target) { reach[_i] = 1; queue[tail++] = _i; } } while (0)
-    for (int x = 0; x < w; x++) { CPUSH(x, 0); CPUSH(x, h - 1); }
-    for (int y = 0; y < h; y++) { CPUSH(0, y); CPUSH(w - 1, y); }
-    while (head < tail) {
-        int idx = queue[head++];
-        int x = idx % w, y = idx / w;
-        if (x + 1 < w) CPUSH(x + 1, y);
-        if (x > 0) CPUSH(x - 1, y);
-        if (y + 1 < h) CPUSH(x, y + 1);
-        if (y > 0) CPUSH(x, y - 1);
-    }
-#undef CPUSH
-    for (int i = 0; i < w * h; i++) out[i] = reach[i] ? 0 : 1;
-    free(reach);
-    free(queue);
-}
-
 static void write_mask_surface(const Surface *dst, Rect dr, int w, int h, const uint8_t *mask) {
     for (int y = 0; y < h; y++)
         for (int x = 0; x < w; x++) {
@@ -3454,13 +4880,6 @@ static void write_mask_surface(const Surface *dst, Rect dr, int w, int h, const 
             if (!surf_inside(dst, dx, dy)) continue;
             surf_put_raw(dst, dx - dst->bounds.left, dy - dst->bounds.top, mask[y * w + x] ? 1u : 0u);
         }
-}
-
-static void picrec_pixpat_state(uint32_t pp) {
-    Pat p = pat_from_pixpat(pp);
-    picrec_op(0x000A);
-    picrec_bytes(p.bits, 8);
-    pat_free(&p);
 }
 
 /* arc traps */
@@ -3473,7 +4892,6 @@ void t_FillRoundRect(uint32_t op) {
         picrec_op(0x000A);
         for (int i = 0; i < 8; i++) picrec_u8(RD8(pat + (uint32_t)i));
         picrec_rrect(0x0044, r, ow, oh);
-        return;
     }
     HRgn s;
     hr_init(&s);
@@ -3490,7 +4908,6 @@ void t_FillOval(uint32_t op) {
         picrec_op(0x000A);
         for (int i = 0; i < 8; i++) picrec_u8(RD8(pat + (uint32_t)i));
         picrec_oval(0x0054, r);
-        return;
     }
     HRgn s;
     hr_init(&s);
@@ -3505,29 +4922,33 @@ static void arc_args(Rect *r, int *start, int *arc) {
     *r = rd_rect(pop_l());
 }
 
+static void arc_apply(Rect r, int start, int arc, int kind) {
+    if (kind < 0 || kind > 4) return;
+    if (picrec_active) {
+        static const int ops[5] = {0x0061, 0x0062, 0x0063, 0x0064, 0x0060};
+        if (kind == 3) picrec_pattern_state(0x000A, 0x0014, qd_port(), 2);
+        picrec_arc(ops[kind], r, start, arc);
+    }
+    if (kind == 4) { frame_arc_port(r, start, arc); return; }
+    HRgn s;
+    hr_init(&s);
+    hr_arc(&s, r, start, arc);
+    port_fill_shape(&s, kind);
+    hr_free(&s);
+}
 void t_FrameArc(uint32_t op) {
     (void)op;
     Rect r;
     int start, arc;
     arc_args(&r, &start, &arc);
-    if (picrec_active) { picrec_arc(0x0060, r, start, arc); return; }
-    frame_arc_port(r, start, arc);
+    arc_apply(r, start, arc, 4);
 }
 
 static void arc_fill_shape(int kind) {
     Rect r;
     int start, arc;
     arc_args(&r, &start, &arc);
-    if (picrec_active) {
-        static const int ops[3] = {0x0061, 0x0062, 0x0063};
-        picrec_arc(ops[kind == 0 ? 0 : kind == 1 ? 1 : 2], r, start, arc);
-        return;
-    }
-    HRgn s;
-    hr_init(&s);
-    hr_arc(&s, r, start, arc);
-    port_fill_shape(&s, kind);
-    hr_free(&s);
+    arc_apply(r, start, arc, kind);
 }
 void t_PaintArc(uint32_t op) { (void)op; arc_fill_shape(0); }
 void t_EraseArc(uint32_t op) { (void)op; arc_fill_shape(1); }
@@ -3542,7 +4963,6 @@ void t_FillArc(uint32_t op) {
         picrec_op(0x000A);
         for (int i = 0; i < 8; i++) picrec_u8(RD8(pat + (uint32_t)i));
         picrec_arc(0x0064, r, start, arc);
-        return;
     }
     HRgn s;
     hr_init(&s);
@@ -3556,12 +4976,21 @@ void t_FillCArc(uint32_t op) {
     uint32_t pp = pop_l();
     int arc = pop_w(), start = pop_w();
     Rect r = rd_rect(pop_l());
-    if (picrec_active) { picrec_pixpat_state(pp); picrec_arc(0x0064, r, start, arc); return; }
+    if (picrec_active) { picrec_pixpat_op(0x000A, 0x0014, pp); picrec_arc(0x0064, r, start, arc); }
     HRgn s;
     hr_init(&s);
     hr_arc(&s, r, start, arc);
     shape_fill_pixpat(&s, pp);
     hr_free(&s);
+}
+
+void t_StdArc(uint32_t op) {
+    (void)op;
+    int arc = pop_w(), start = pop_w();
+    Rect r = rd_rect(pop_l());
+    int verb = pop_w();
+    int k = graf_verb_kind((int16_t)verb);
+    if (k >= 0) arc_apply(r, start, arc, k);
 }
 
 void t_PtToAngle(uint32_t op) {
@@ -3650,10 +5079,7 @@ static int poly_region_of(uint32_t h, HRgn *out) {
     return 1;
 }
 
-void t_FramePoly(uint32_t op) {
-    (void)op;
-    uint32_t h = pop_l();
-    if (picrec_active) { picrec_handle_data(0x0070, h); return; }
+static void frame_poly_port(uint32_t h) {
     Point *pts;
     int n = poly_read(h, &pts, &n);
     if (n < 2) { free(pts); return; }
@@ -3670,19 +5096,35 @@ void t_FramePoly(uint32_t op) {
     }
     free(pts);
 }
+void t_FramePoly(uint32_t op) {
+    (void)op;
+    frame_poly_port(pop_l());
+}
 
-static void poly_shape(int kind) {
-    uint32_t h = pop_l();
+static void poly_apply(uint32_t h, int kind) {
+    if (kind < 0 || kind > 4) return;
     if (picrec_active) {
-        static const int ops[3] = {0x0071, 0x0072, 0x0073};
-        picrec_handle_data(ops[kind == 0 ? 0 : kind == 1 ? 1 : 2], h);
-        return;
+        static const int ops[5] = {0x0071, 0x0072, 0x0073, 0x0074, 0x0070};
+        if (kind == 3) picrec_pattern_state(0x000A, 0x0014, qd_port(), 2);
+        picrec_handle_data(ops[kind], h);
     }
+    if (kind == 4) { frame_poly_port(h); return; }
     HRgn s;
     hr_init(&s);
     if (!poly_region_of(h, &s)) { hr_free(&s); return; }
     port_fill_shape(&s, kind);
     hr_free(&s);
+}
+static void poly_shape(int kind) {
+    uint32_t h = pop_l();
+    poly_apply(h, kind);
+}
+void t_StdPoly(uint32_t op) {
+    (void)op;
+    uint32_t h = pop_l();
+    int verb = pop_w();
+    int k = graf_verb_kind((int16_t)verb);
+    if (k >= 0) poly_apply(h, k);
 }
 void t_PaintPoly(uint32_t op) { (void)op; poly_shape(0); }
 void t_ErasePoly(uint32_t op) { (void)op; poly_shape(1); }
@@ -3695,7 +5137,6 @@ void t_FillPoly(uint32_t op) {
         picrec_op(0x000A);
         for (int i = 0; i < 8; i++) picrec_u8(RD8(pat + (uint32_t)i));
         picrec_handle_data(0x0074, h);
-        return;
     }
     HRgn s;
     hr_init(&s);
@@ -3707,7 +5148,7 @@ void t_FillPoly(uint32_t op) {
 void t_FillCPoly(uint32_t op) {
     (void)op;
     uint32_t pp = pop_l(), h = pop_l();
-    if (picrec_active) { picrec_pixpat_state(pp); picrec_handle_data(0x0074, h); return; }
+    if (picrec_active) { picrec_pixpat_op(0x000A, 0x0014, pp); picrec_handle_data(0x0074, h); }
     HRgn s;
     hr_init(&s);
     if (!poly_region_of(h, &s)) { hr_free(&s); return; }
@@ -3818,26 +5259,169 @@ void t_GetMaskTable(uint32_t op) {
 void t_ColorBit(uint32_t op) { (void)op; pop_w(); }
 
 /* colour seed fills / masks */
+typedef struct {
+    uint32_t key;
+    uint8_t bit;
+} SeedCacheEntry;
+
+static uint32_t seed_default_port_colour(int h, int v) {
+    uint32_t port = qd_port();
+    if (!port) return 0xFFFFFF;
+    Surface s = port_surface(port);
+    if (surf_inside(&s, h, v)) return surf_get_rgb(&s, h - s.bounds.left, v - s.bounds.top);
+    return 0xFFFFFF;
+}
+
+static uint32_t *seed_rgb_grid(const Surface *src, Rect sr, Rect dr, int w, int h) {
+    int sw = sr.right - sr.left, sh = sr.bottom - sr.top;
+    int dw = dr.right - dr.left, dh = dr.bottom - dr.top;
+    if (w <= 0 || h <= 0 || sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return NULL;
+    uint32_t *g = (uint32_t *)malloc(sizeof(uint32_t) * (size_t)w * (size_t)h);
+    if (!g) return NULL;
+    for (int y = 0; y < h; y++) {
+        int sy = sr.top + (y * sh) / dh;
+        for (int x = 0; x < w; x++) {
+            int sx = sr.left + (x * sw) / dw;
+            g[y * w + x] = surf_inside(src, sx, sy)
+                               ? surf_get_rgb(src, sx - src->bounds.left, sy - src->bounds.top)
+                               : 0xFFFFFF;
+        }
+    }
+    return g;
+}
+
+static uint8_t seed_default_bit(uint32_t rgb, uint32_t seed_rgb, int seed_fill) {
+    int same = rgb == seed_rgb;
+    return (uint8_t)(seed_fill ? (same ? 0 : 1) : (same ? 1 : 0));
+}
+
+static uint8_t seed_call_search(uint32_t proc, uint32_t rgb, uint32_t rgb_buf, uint32_t res_buf,
+                                uint32_t seed_rgb, int seed_fill) {
+    if (!proc) return seed_default_bit(rgb, seed_rgb, seed_fill);
+    uint32_t r = (rgb >> 16) & 0xFF, g = (rgb >> 8) & 0xFF, b = rgb & 0xFF;
+    WR16(rgb_buf, (uint16_t)(r * 0x101));
+    WR16(rgb_buf + 2, (uint16_t)(g * 0x101));
+    WR16(rgb_buf + 4, (uint16_t)(b * 0x101));
+    WR32(res_buf, 0);
+    uint32_t handled = guest_call(proc, 'B', "LL", rgb_buf, res_buf);
+    if (handled) return RD32(res_buf) ? 1 : 0;
+    uint32_t mod = ((uint32_t)(RD16(rgb_buf) >> 8) << 16) |
+                   ((uint32_t)(RD16(rgb_buf + 2) >> 8) << 8) |
+                   (uint32_t)(RD16(rgb_buf + 4) >> 8);
+    if ((mod & 0xFFFFFFu) != rgb) return seed_default_bit(mod, seed_rgb, seed_fill);
+    return seed_default_bit(rgb, seed_rgb, seed_fill);
+}
+
+static void colour_mask_common(uint32_t srcBits, uint32_t dstBits, uint32_t srcrp, uint32_t dstrp,
+                               int seedH, int seedV, int seed_fill, uint32_t seedRGBp,
+                               uint32_t matchProc, uint32_t matchData) {
+    Surface src = surface_from_bits(srcBits), dst = surface_from_bits(dstBits);
+    Rect sr = rd_rect(srcrp), dr = rd_rect(dstrp);
+    int dw = dr.right - dr.left, dh = dr.bottom - dr.top;
+    if (dw <= 0 || dh <= 0) return;
+    /* QD515: the temporary bitmap width is rounded down to a whole number of words. */
+    int w = (dw / 16) * 16;
+    int h = dh;
+    if (w <= 0) return;
+    uint32_t *rgb = seed_rgb_grid(&src, sr, dr, w, h);
+    if (!rgb) return;
+    uint32_t seed_rgb;
+    uint16_t seed16[3];
+    if (seed_fill) {
+        seed_rgb = seed_default_port_colour(seedH, seedV);
+        seed16[0] = (uint16_t)(((seed_rgb >> 16) & 0xFF) * 0x101);
+        seed16[1] = (uint16_t)(((seed_rgb >> 8) & 0xFF) * 0x101);
+        seed16[2] = (uint16_t)((seed_rgb & 0xFF) * 0x101);
+    } else {
+        seed16[0] = seedRGBp ? (uint16_t)RD16(seedRGBp) : 0;
+        seed16[1] = seedRGBp ? (uint16_t)RD16(seedRGBp + 2) : 0;
+        seed16[2] = seedRGBp ? (uint16_t)RD16(seedRGBp + 4) : 0;
+        seed_rgb = ((uint32_t)(seed16[0] >> 8) << 16) | ((uint32_t)(seed16[1] >> 8) << 8) |
+                   (uint32_t)(seed16[2] >> 8);
+    }
+    uint8_t *tmp = (uint8_t *)malloc((size_t)w * (size_t)h);
+    if (!tmp) { free(rgb); return; }
+    uint32_t gdh = RD32(LM_TheGDevice);
+    if (!gdh) gdh = g_cur_gdevice_h ? g_cur_gdevice_h : g_main_gdevice_h;
+    uint32_t gd = deref(gdh);
+    uint32_t old_ref = gd ? RD32(gd + 26) : 0;
+    uint32_t rec = 0, rgb_buf = 0, res_buf = 0;
+    if (matchProc) {
+        rec = mm_new_ptr(10);
+        if (rec) {
+            WR16(rec, seed16[0]);
+            WR16(rec + 2, seed16[1]);
+            WR16(rec + 4, seed16[2]);
+            WR32(rec + 6, matchData);
+            if (gd) WR32(gd + 26, rec);
+        }
+        rgb_buf = mm_new_ptr(6);
+        res_buf = mm_new_ptr(4);
+    }
+    int cap = 64;
+    while (cap < w * h * 2 && cap < (1 << 20)) cap <<= 1;
+    SeedCacheEntry *cache = (SeedCacheEntry *)malloc(sizeof(SeedCacheEntry) * (size_t)cap);
+    if (cache) {
+        for (int i = 0; i < cap; i++) cache[i].key = 0xFFFFFFFFu;
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                uint32_t c = rgb[y * w + x] & 0xFFFFFFu;
+                uint32_t slot = (c * 2654435761u) & (uint32_t)(cap - 1);
+                uint8_t bit;
+                int found = 0;
+                for (int probe = 0; probe < cap; probe++) {
+                    SeedCacheEntry *e = &cache[slot];
+                    if (e->key == c) { bit = e->bit; found = 1; break; }
+                    if (e->key == 0xFFFFFFFFu) {
+                        bit = (matchProc && rgb_buf && res_buf)
+                                  ? seed_call_search(matchProc, c, rgb_buf, res_buf, seed_rgb, seed_fill)
+                                  : seed_default_bit(c, seed_rgb, seed_fill);
+                        e->key = c;
+                        e->bit = bit;
+                        found = 1;
+                        break;
+                    }
+                    slot = (slot + 1) & (uint32_t)(cap - 1);
+                }
+                if (!found)
+                    bit = (matchProc && rgb_buf && res_buf)
+                              ? seed_call_search(matchProc, c, rgb_buf, res_buf, seed_rgb, seed_fill)
+                              : seed_default_bit(c, seed_rgb, seed_fill);
+                tmp[y * w + x] = bit;
+            }
+        }
+    } else {
+        for (int i = 0; i < w * h; i++)
+            tmp[i] = (matchProc && rgb_buf && res_buf)
+                         ? seed_call_search(matchProc, rgb[i], rgb_buf, res_buf, seed_rgb, seed_fill)
+                         : seed_default_bit(rgb[i], seed_rgb, seed_fill);
+    }
+    if (matchProc) {
+        if (gd) WR32(gd + 26, old_ref);
+        if (rec) mm_dispose_ptr(rec);
+        if (rgb_buf) mm_dispose_ptr(rgb_buf);
+        if (res_buf) mm_dispose_ptr(res_buf);
+    }
+    free(cache);
+    free(rgb);
+    uint8_t *mask = (uint8_t *)malloc((size_t)w * (size_t)h);
+    if (!mask) { free(tmp); return; }
+    if (seed_fill)
+        seed_fill_region(tmp, w, h, seedH - dr.left, seedV - dr.top, mask);
+    else
+        calc_mask_grid(tmp, w, h, mask);
+    write_mask_surface(&dst, dr, w, h, mask);
+    free(mask);
+    free(tmp);
+}
+
 void t_SeedCFill(uint32_t op) {
     (void)op;
     uint32_t matchData = pop_l(), matchProc = pop_l();
     int16_t seedV = pop_w(), seedH = pop_w();
     uint32_t dstr = pop_l(), srcr = pop_l();
     uint32_t dstBits = pop_l(), srcBits = pop_l();
-    (void)matchProc;
-    (void)matchData;
-    Surface src = surface_from_bits(srcBits), dst = surface_from_bits(dstBits);
-    Rect sr = rd_rect(srcr), dr = rd_rect(dstr);
-    int w = 0, h = 0;
-    uint32_t *rgb = surface_rgb_grid(&src, sr, &w, &h);
-    if (!rgb) return;
-    uint8_t *mask = (uint8_t *)malloc((size_t)w * (size_t)h);
-    if (mask) {
-        colour_seed_region(rgb, w, h, seedH - sr.left, seedV - sr.top, mask);
-        write_mask_surface(&dst, dr, w, h, mask);
-        free(mask);
-    }
-    free(rgb);
+    colour_mask_common(srcBits, dstBits, srcr, dstr, seedH, seedV, 1, 0, matchProc, matchData);
 }
 
 void t_CalcCMask(uint32_t op) {
@@ -3846,22 +5430,9 @@ void t_CalcCMask(uint32_t op) {
     uint32_t seedRGBp = pop_l();
     uint32_t dstr = pop_l(), srcr = pop_l();
     uint32_t dstBits = pop_l(), srcBits = pop_l();
-    (void)matchProc;
-    (void)matchData;
-    uint32_t seedRGB = seedRGBp ? rgb_from_mac(seedRGBp) : 0x000000;
-    Surface src = surface_from_bits(srcBits), dst = surface_from_bits(dstBits);
-    Rect sr = rd_rect(srcr), dr = rd_rect(dstr);
-    int w = 0, h = 0;
-    uint32_t *rgb = surface_rgb_grid(&src, sr, &w, &h);
-    if (!rgb) return;
-    uint8_t *mask = (uint8_t *)malloc((size_t)w * (size_t)h);
-    if (mask) {
-        colour_calc_mask_grid(rgb, w, h, seedRGB, mask);
-        write_mask_surface(&dst, dr, w, h, mask);
-        free(mask);
-    }
-    free(rgb);
+    colour_mask_common(srcBits, dstBits, srcr, dstr, 0, 0, 0, seedRGBp, matchProc, matchData);
 }
+
 
 void t_CopyDeepMask(uint32_t op) {
     (void)op;
@@ -3914,10 +5485,7 @@ void t_OpenCPicture(uint32_t op) {
 
 void t_ClosePicture(uint32_t op) { (void)op; picrec_end(); }
 
-void t_PicComment(uint32_t op) {
-    (void)op;
-    uint32_t handle = pop_l();
-    int16_t dataSize = pop_w(), kind = pop_w();
+static void picrec_comment(int kind, int dataSize, uint32_t handle) {
     if (!picrec_active) return;
     if (dataSize > 0 && handle && deref(handle)) {
         picrec_op(0x00A1);
@@ -3929,6 +5497,74 @@ void t_PicComment(uint32_t op) {
         picrec_op(0x00A0);
         picrec_u16((uint16_t)kind);
     }
+}
+
+void t_PicComment(uint32_t op) {
+    (void)op;
+    uint32_t handle = pop_l();
+    int16_t dataSize = pop_w(), kind = pop_w();
+    picrec_comment(kind, dataSize, handle);
+}
+
+void t_StdComment(uint32_t op) {
+    (void)op;
+    uint32_t handle = pop_l();
+    int16_t dataSize = pop_w(), kind = pop_w();
+    picrec_comment(kind, dataSize, handle);
+}
+
+/* StdGetPic reads sequentially from the definition of the currently open picture. */
+void t_StdGetPic(uint32_t op) {
+    (void)op;
+    int16_t byteCount = pop_w();
+    uint32_t dataPtr = pop_l();
+    if (!dataPtr) return;
+    for (int i = 0; i < (int)byteCount; i++) {
+        uint8_t v = 0;
+        if (picrec_active && picrec_readpos < picrec_len) v = picrec_buf[picrec_readpos++];
+        WR8(dataPtr + (uint32_t)i, v);
+    }
+}
+
+/* StdPutPic appends raw picture definition bytes to the currently open picture. */
+void t_StdPutPic(uint32_t op) {
+    (void)op;
+    int16_t byteCount = pop_w();
+    uint32_t dataPtr = pop_l();
+    if (!picrec_active || byteCount <= 0 || !dataPtr) return;
+    for (int i = 0; i < (int)byteCount; i++) picrec_u8((uint8_t)RD8(dataPtr + (uint32_t)i));
+}
+
+void t_StdTxMeas(uint32_t op) {
+    (void)op;
+    uint32_t info = pop_l(), denomp = pop_l(), numerp = pop_l(), textp = pop_l();
+    int16_t byteCount = (int16_t)pop_w();
+    uint32_t port = cur_port_checked();
+    int family = (int16_t)RD16(port + PORT_TXFONT);
+    int size = (int16_t)RD16(port + PORT_TXSIZE);
+    int face = RD8(port + PORT_TXFACE);
+    Point numer = numerp ? rd_pt(numerp) : (Point){1, 1};
+    Point denom = denomp ? rd_pt(denomp) : (Point){1, 1};
+    int num_h = numer.h ? numer.h : 1, den_h = denom.h ? denom.h : 1;
+    int num_v = numer.v ? numer.v : 1, den_v = denom.v ? denom.v : 1;
+    int width = 0;
+    if (byteCount > 0 && textp) {
+        width = text_width(family, size, face, mem + (textp & 0xFFFFFFu), byteCount);
+    }
+    width = width * num_h / den_h;
+    int ascent = 0, descent = 0, widMax = 0, leading = 0;
+    font_info(family, size, face, &ascent, &descent, &widMax, &leading);
+    ascent = ascent * num_v / den_v;
+    descent = descent * num_v / den_v;
+    widMax = widMax * num_v / den_v;
+    leading = leading * num_v / den_v;
+    if (info) {
+        WR16(info + 0, (uint16_t)(int16_t)ascent);
+        WR16(info + 2, (uint16_t)(int16_t)descent);
+        WR16(info + 4, (uint16_t)(int16_t)widMax);
+        WR16(info + 6, (uint16_t)(int16_t)leading);
+    }
+    ret_w((uint16_t)(int16_t)width);
 }
 
 /* colour ports / pixmaps / patterns */
@@ -4053,7 +5689,7 @@ void t_FillCOval(uint32_t op) {
     (void)op;
     uint32_t pp = pop_l();
     Rect r = rd_rect(pop_l());
-    if (picrec_active) { picrec_pixpat_state(pp); picrec_oval(0x0054, r); return; }
+    if (picrec_active) { picrec_pixpat_op(0x000A, 0x0014, pp); picrec_oval(0x0054, r); }
     HRgn s;
     hr_init(&s);
     hr_oval(&s, r);
@@ -4065,7 +5701,7 @@ void t_FillCRoundRect(uint32_t op) {
     uint32_t pp = pop_l();
     int16_t oh = pop_w(), ow = pop_w();
     Rect r = rd_rect(pop_l());
-    if (picrec_active) { picrec_pixpat_state(pp); picrec_rrect(0x0044, r, ow, oh); return; }
+    if (picrec_active) { picrec_pixpat_op(0x000A, 0x0014, pp); picrec_rrect(0x0044, r, ow, oh); }
     HRgn s;
     hr_init(&s);
     hr_round_rect(&s, r, ow, oh);
@@ -4075,7 +5711,7 @@ void t_FillCRoundRect(uint32_t op) {
 void t_FillCRgn(uint32_t op) {
     (void)op;
     uint32_t pp = pop_l(), h = pop_l();
-    if (picrec_active) { picrec_pixpat_state(pp); picrec_handle_data(0x0084, h); return; }
+    if (picrec_active) { picrec_pixpat_op(0x000A, 0x0014, pp); picrec_handle_data(0x0084, h); }
     HRgn s;
     hr_init(&s);
     hr_from_mac(&s, h);
@@ -4102,8 +5738,41 @@ void t_GetCPixel(uint32_t op) {
     if (cpix) rgb_to_mac(rgb, cpix);
 }
 
-void t_OpColor(uint32_t op) { (void)op; pop_l(); }
-void t_HiliteColor(uint32_t op) { (void)op; pop_l(); }
+void t_OpColor(uint32_t op) {
+    (void)op;
+    uint32_t cp = pop_l();
+    uint32_t port = cur_port_checked();
+    if (cp && port_is_color(port)) {
+        uint32_t gvh = RD32(port + 8);
+        uint32_t gv = gvh ? deref(gvh) : 0;
+        if (gv) {
+            WR16(gv, RD16(cp));
+            WR16(gv + 2, RD16(cp + 2));
+            WR16(gv + 4, RD16(cp + 4));
+        }
+    }
+    if (picrec_active && cp) {
+        picrec_op(0x001F);
+        for (int i = 0; i < 6; i++) picrec_u8(RD8(cp + (uint32_t)i));
+    }
+}
+
+void t_HiliteColor(uint32_t op) {
+    (void)op;
+    uint32_t cp = pop_l();
+    uint32_t port = cur_port_checked();
+    if (cp && port_is_color(port)) {
+        uint32_t gvh = RD32(port + 8);
+        uint32_t gv = gvh ? deref(gvh) : 0;
+        if (gv) {
+            for (int i = 0; i < 6; i++) WR8(gv + 6 + (uint32_t)i, RD8(cp + (uint32_t)i));
+        }
+    }
+    if (picrec_active && cp) {
+        picrec_op(0x001D);
+        for (int i = 0; i < 6; i++) picrec_u8(RD8(cp + (uint32_t)i));
+    }
+}
 
 void t_GetCTSeed(uint32_t op) {
     (void)op;
@@ -4246,19 +5915,6 @@ void t_SetStdCProcs(uint32_t op) {
 }
 
 /* ---- offscreen GWorlds (QDExtensions) --------------------------------------------------- */
-enum {
-    GW_PURGEABLE = 1u << 6,
-    GW_LOCKED = 1u << 7,
-    GW_MAP_PIX = 1u << 16,
-    GW_NEW_DEPTH = 1u << 17,
-    GW_ALIGN_PIX = 1u << 18,
-    GW_NEW_ROWBYTES = 1u << 19,
-    GW_REALLOC_PIX = 1u << 20,
-    GW_CLIP_PIX = 1u << 28,
-    GW_STRETCH_PIX = 1u << 29,
-    GW_DITHER_PIX = 1u << 30,
-    GW_FLAG_ERR = 1u << 31
-};
 
 typedef struct GWorldInfo {
     uint32_t port;
@@ -4381,7 +6037,8 @@ static int gworld_build(int depth, Rect r, uint32_t ctab_src, uint32_t gdev, uin
     gi->pixels = pixels;
     gi->ctab_owned = ct;
     gi->gdev = RD32(port + PORT_SIZE);
-    gi->state = state & (GW_PURGEABLE | GW_LOCKED);
+    gi->state = ((state & (GW_PURGEABLE | GW_PIXPURGE)) ? GW_PURGEABLE : 0u) |
+                ((state & GW_LOCKED) ? GW_LOCKED : 0u);
     gi->next = gworld_list;
     gworld_list = gi;
     *out_port = port;
@@ -4406,15 +6063,29 @@ int16_t qd_new_gworld(uint32_t out, int depth, uint32_t bounds, uint32_t ctab, u
     return 0;
 }
 
+static int ctab_equal(uint32_t a, uint32_t b) {
+    if (a == b) return a != 0;
+    if (!a || !b || !deref(a) || !deref(b)) return 0;
+    uint32_t pa = deref(a), pb = deref(b);
+    int na = (int16_t)RD16(pa + 6) + 1, nb = (int16_t)RD16(pb + 6) + 1;
+    if (na != nb || na < 1) return 0;
+    for (int i = 0; i < na; i++) {
+        if (RD16(pa + 8 + (uint32_t)i * 8) != RD16(pb + 8 + (uint32_t)i * 8)) return 0;
+        if (rgb_from_mac(pa + 8 + (uint32_t)i * 8 + 2) != rgb_from_mac(pb + 8 + (uint32_t)i * 8 + 2))
+            return 0;
+    }
+    return 1;
+}
+
 uint32_t qd_update_gworld(uint32_t out, int depth, uint32_t bounds, uint32_t ctab, uint32_t gdev,
                           uint32_t flags) {
     if (!out) return GW_FLAG_ERR;
+    qd_init_screen();
     uint32_t oldport = RD32(out);
     if (!oldport) {
         int e = qd_new_gworld(out, depth, bounds, ctab, gdev, flags);
         return e ? GW_FLAG_ERR : 0u;
     }
-    qd_init_screen();
     uint32_t old_pm = RD32(oldport + CPORT_PIXMAP);
     uint32_t oldpmp = old_pm ? deref(old_pm) : 0;
     if (!oldpmp) return GW_FLAG_ERR;
@@ -4430,29 +6101,44 @@ uint32_t qd_update_gworld(uint32_t out, int depth, uint32_t bounds, uint32_t cta
     uint32_t newrb = gworld_rowbytes(nw, depth);
     GWorldInfo *gi = gworld_find_port(oldport);
     uint32_t old_ct = RD32(oldpmp + 42);
+    int old_ct_valid = old_ct && mm_is_handle(old_ct) && deref(old_ct) != 0;
     int depth_changed = depth != olddepth;
     int size_changed = nw != ow || nh != oh;
     int rb_changed = (int)newrb != oldrb;
+    int same_size_move = !size_changed && (new_r.left != old_r.left || new_r.top != old_r.top ||
+                                           new_r.right != old_r.right || new_r.bottom != old_r.bottom);
     int reallocpix = depth_changed || size_changed || rb_changed;
-    int stretch = (flags & GW_STRETCH_PIX) != 0;
     uint32_t new_ct = old_ct;
     int new_ct_fresh = 0;
+    int ctab_changed = 0;
     if (depth > 8) {
-        if (depth_changed || !old_ct || !mm_is_handle(old_ct)) {
+        if (depth_changed || !old_ct_valid || olddepth <= 8) {
             new_ct = make_empty_ctab();
             new_ct_fresh = 1;
+            ctab_changed = 1;
         }
     } else if (ctab && deref(ctab)) {
-        new_ct = ctab_clone(ctab, depth);
-        new_ct_fresh = 1;
-    } else if (depth_changed || !old_ct || !mm_is_handle(old_ct)) {
+        if (olddepth <= 8 && old_ct_valid && ctab_equal(old_ct, ctab)) {
+            new_ct = old_ct;
+        } else {
+            new_ct = ctab_clone(ctab, depth);
+            new_ct_fresh = 1;
+            ctab_changed = !old_ct_valid || !ctab_equal(old_ct, new_ct);
+        }
+    } else if (depth_changed || !old_ct_valid || olddepth > 8) {
         new_ct = make_ctab(depth);
         new_ct_fresh = 1;
+        ctab_changed = !old_ct_valid || !ctab_equal(old_ct, new_ct);
     }
     if (!new_ct) return GW_FLAG_ERR;
+    if (old_ct_valid && !ctab_equal(old_ct, new_ct)) ctab_changed = 1;
+
     uint32_t old_pixels = RD32(oldpmp);
     uint32_t new_pixels = old_pixels;
     uint32_t result = 0;
+    int old_gdev = gi ? gi->gdev : RD32(oldport + PORT_SIZE);
+    uint32_t new_gdev = gdev ? gdev : old_gdev;
+
     if (reallocpix) {
         long long bytes = (long long)newrb * nh;
         if (bytes > 64LL * 1024 * 1024) {
@@ -4464,16 +6150,15 @@ uint32_t qd_update_gworld(uint32_t out, int depth, uint32_t bounds, uint32_t cta
             if (new_ct_fresh && new_ct != old_ct) mm_dispose_handle(new_ct);
             return GW_FLAG_ERR;
         }
-        oldpmp = deref(old_pm);
-        old_r = rd_rect(oldpmp + 6);
-        Surface os = { RD32(oldpmp), oldrb, olddepth, old_r, old_ct };
+        Surface os = { old_pixels, oldrb, olddepth, old_r, old_ct };
         Surface ns = { new_pixels, (int)newrb, depth, new_r, new_ct };
         surface_clear_raw(&ns, rgb_to_raw(&ns, 0xFFFFFF));
-        if (stretch) {
+        int stretch = (flags & GW_STRETCH_PIX) != 0;
+        if (stretch && size_changed) {
             for (int y = 0; y < nh; y++) {
-                int sy = oh > 0 ? (int)(((long long)y * oh) / nh) : 0;
+                int sy = (int)(((long long)y * oh) / nh);
                 for (int x = 0; x < nw; x++) {
-                    int sx = ow > 0 ? (int)(((long long)x * ow) / nw) : 0;
+                    int sx = (int)(((long long)x * ow) / nw);
                     if (sx >= ow || sy >= oh) continue;
                     uint32_t rgb = surf_inside(&os, old_r.left + sx, old_r.top + sy)
                                        ? surf_get_rgb(&os, sx, sy) : 0xFFFFFF;
@@ -4494,21 +6179,22 @@ uint32_t qd_update_gworld(uint32_t out, int depth, uint32_t bounds, uint32_t cta
                 }
             }
         }
-        result |= GW_REALLOC_PIX | GW_MAP_PIX;
-        if (depth_changed) result |= GW_NEW_DEPTH;
-        if (rb_changed) result |= GW_NEW_ROWBYTES;
-        if (size_changed) result |= stretch ? GW_STRETCH_PIX : GW_CLIP_PIX;
+    } else if (ctab_changed && old_ct_valid && new_ct != old_ct) {
+        /* Remap the existing pixels in place to the new colour table. */
+        Surface os = { old_pixels, oldrb, olddepth, old_r, old_ct };
+        Surface ns = { old_pixels, oldrb, depth, new_r, new_ct };
+        for (int y = 0; y < oh; y++) {
+            for (int x = 0; x < ow; x++) {
+                uint32_t rgb = surf_get_rgb(&os, x, y);
+                surf_put_raw(&ns, x, y, rgb_to_raw(&ns, rgb));
+            }
+        }
     }
-    uint32_t old_gdev = RD32(oldport + PORT_SIZE);
-    if (gi) old_gdev = gi->gdev;
-    uint32_t new_gdev = gdev ? gdev : old_gdev;
-    if (old_ct != new_ct) result |= GW_MAP_PIX;
-    if (new_r.top != old_r.top || new_r.left != old_r.left || new_r.bottom != old_r.bottom ||
-        new_r.right != old_r.right)
-        result |= GW_MAP_PIX;
+
+    /* Commit to the existing PixMap and port records. */
     oldpmp = deref(old_pm);
     if (!oldpmp) {
-        if (reallocpix) mm_dispose_ptr(new_pixels);
+        if (reallocpix && new_pixels != old_pixels) mm_dispose_ptr(new_pixels);
         if (new_ct_fresh && new_ct != old_ct) mm_dispose_handle(new_ct);
         return GW_FLAG_ERR;
     }
@@ -4516,17 +6202,32 @@ uint32_t qd_update_gworld(uint32_t out, int depth, uint32_t bounds, uint32_t cta
     wr_rect(oldport + PORT_RECT, new_r);
     rgn_set_rect(RD32(oldport + PORT_VIS), new_r);
     WR32(oldport + PORT_SIZE, new_gdev);
+
     if (reallocpix && old_pixels && old_pixels != new_pixels) mm_dispose_ptr(old_pixels);
-    if (new_ct != old_ct && gi && gi->ctab_owned == old_ct && old_ct && mm_is_handle(old_ct))
-        mm_dispose_handle(old_ct);
+    if (new_ct != old_ct) {
+        if (gi && gi->ctab_owned == old_ct && old_ct && mm_is_handle(old_ct))
+            mm_dispose_handle(old_ct);
+        else if (!gi && old_ct && mm_is_handle(old_ct))
+            mm_dispose_handle(old_ct);
+    }
     if (gi) {
         gi->pm = RD32(oldport + CPORT_PIXMAP);
         gi->pixels = new_pixels;
         if (new_ct != old_ct || new_ct_fresh) gi->ctab_owned = new_ct;
         gi->gdev = new_gdev;
-        if (flags & GW_PURGEABLE) gi->state |= GW_PURGEABLE;
+        if (flags & (GW_PURGEABLE | GW_PIXPURGE)) gi->state |= GW_PURGEABLE;
         if (flags & GW_LOCKED) gi->state |= GW_LOCKED;
     }
+
+    if (reallocpix) result |= GW_REALLOC_PIX;
+    if (depth_changed) result |= GW_NEW_DEPTH;
+    if (rb_changed) result |= GW_NEW_ROWBYTES;
+    if (ctab_changed) result |= GW_MAP_PIX;
+    if (size_changed) {
+        if (flags & GW_STRETCH_PIX) result |= GW_STRETCH_PIX;
+        else result |= GW_CLIP_PIX;
+    }
+    if (same_size_move) result |= GW_ALIGN_PIX;
     return result;
 }
 
@@ -4696,12 +6397,10 @@ void t_QDExtensions(uint32_t op) {
         if (gdh) qd_set_gdevice(gdh);
         break;
     }
-    case 0x07: /* CTabChanged */
-    case 0x08: /* PixPatChanged */
-    case 0x09: /* PortChanged */
-    case 0x0A: /* GDeviceChanged */
-        pop_l();
-        break;
+    case 0x07: { uint32_t ct = pop_l(); qd_ctab_changed(ct); break; }          /* CTabChanged */
+    case 0x08: { uint32_t pp = pop_l(); qd_pixpat_changed(pp); break; }      /* PixPatChanged */
+    case 0x09: { uint32_t port = pop_l(); qd_port_changed(port); break; }    /* PortChanged */
+    case 0x0A: { uint32_t gdh = pop_l(); qd_gdevice_changed(gdh); break; }   /* GDeviceChanged */
     case 0x0B: { /* AllowPurgePixels(pm) */
         uint32_t pm = pop_l();
         GWorldInfo *gi = gworld_find_pm(pm);
@@ -4730,9 +6429,968 @@ void t_QDExtensions(uint32_t op) {
     }
     case 0x11: { uint32_t pm = pop_l(); qd_dispose_screen_buffer(pm); break; }   /* DisposeScreenBuffer */
     case 0x12: { uint32_t port = pop_l(); ret_l(qd_gworld_device(port)); break; }/* GetGWorldDevice */
+    case 0x13: { pop_l(); ret_bool(1); break; }                               /* QDDone */
     case 0x16: { uint32_t pm = pop_l(); ret_bool(qd_pixmap_32bit(pm)); break; }  /* PixMap32Bit */
     case 0x17: { uint32_t port = pop_l(); ret_l(qd_gworld_pixmap(port)); break; }/* GetGWorldPixMap */
     default: rt_fatal("unsupported QDExtensions selector %X", D(0));
+    }
+}
+
+/* ---- Picture Utilities (Pack15, trap 0xA831) ----------------------------------------- */
+
+static void pu_init(PUSurvey *s, Rect frame) {
+    memset(s, 0, sizeof *s);
+    s->hRes = 0x00480000u;
+    s->vRes = 0x00480000u;
+    s->sourceRect = frame;
+    s->depth = 1;
+}
+
+static void pu_free(PUSurvey *s) {
+    if (!s) return;
+    free(s->col_in);
+    free(s->comment_ids);
+    free(s->fonts);
+    free(s->font_names);
+    memset(s, 0, sizeof *s);
+}
+
+static const char *pu_family_name(int id) {
+    switch (id) {
+    case 0: return "Chicago";
+    case 1: case 3: return "Geneva";
+    case 2: return "New York";
+    case 4: return "Monaco";
+    case 5: return "Venice";
+    case 6: return "London";
+    case 7: return "Athens";
+    case 8: return "San Francisco";
+    case 9: return "Toronto";
+    case 11: return "Cairo";
+    case 12: return "Los Angeles";
+    case 20: return "Times";
+    case 21: return "Helvetica";
+    case 22: return "Courier";
+    case 23: return "Symbol";
+    default: return "";
+    }
+}
+
+static void pu_note_shape(PUSurvey *s, uint32_t fg, uint32_t bk) {
+    pu_add_color(s, fg);
+    pu_add_color(s, bk);
+}
+
+static void pu_note_font(PUSurvey *s, int txfont, int txsize, int txface) {
+    PUFontEntry *f = pu_font(s, (int16_t)txfont);
+    if (!f) return;
+    if (txsize >= 1 && txsize <= 127) f->size[txsize >> 5] |= 1u << (txsize & 31);
+    else f->size[0] |= 1u;
+    f->style |= (txface & 0xFF);
+}
+
+static int pu_note_pixpat(PUSurvey *s, uint32_t p, uint32_t end, uint32_t *next, uint32_t fg,
+                          uint32_t bk) {
+    Pat pat;
+    memset(&pat, 0, sizeof pat);
+    uint32_t nxt = p;
+    if (!pict_read_pixpat(&pat, p, end, &nxt)) return 0;
+    if (pat.type == 1 && pat.rgb) {
+        for (int i = 0; i < pat.w * pat.h; i++) pu_add_color(s, pat.rgb[i]);
+    } else {
+        pu_note_shape(s, fg, bk);
+    }
+    pat_free(&pat);
+    *next = nxt;
+    return 1;
+}
+
+/* Scan a PICT definition (version 1, 2 or extended version 2) into a survey. */
+static int pu_scan_pict(PUSurvey *s, uint32_t base, uint32_t size) {
+    if (!base || size < 12) return 0;
+    Rect frame = rd_rect(base + 2);
+    pu_init(s, frame);
+    uint32_t p = base + 10, end = base + size;
+    int v1 = RD16(p) == 0x1101;
+    int v2 = RD16(p) == 0x0011;
+    if (!v1 && !v2) return 0;
+    if (v1) p += 2;
+    uint32_t fg = 0x000000u, bk = 0xFFFFFFu;
+    int txfont = 0, txsize = 12, txface = 0;
+    int found_end = 0;
+    while (p < end) {
+        int op;
+        if (v1) {
+            op = RD8(p++);
+        } else {
+            if ((p - base) & 1) {
+                if (p >= end) break;
+                p++;
+            }
+            if (p + 2 > end) break;
+            op = RD16(p);
+            p += 2;
+        }
+        if (op == 0x00FF) { found_end = 1; break; }
+        switch (op) {
+        case 0x0000: break;
+        case 0x0011:
+            if (p + 2 > end) goto fail;
+            p += 2;
+            break;
+        case 0x02FF: break;
+        case 0x0C00: {
+            if (p + 24 > end) goto fail;
+            int pv = (int16_t)RD16(p);
+            if (pv == (int16_t)0xFFFE) {
+                s->hRes = RD32(p + 4);
+                s->vRes = RD32(p + 8);
+                s->sourceRect = rd_rect(p + 12);
+            } else if (pv == (int16_t)0xFFFF) {
+                Rect r;
+                r.top = (int16_t)(RD32(p + 4) >> 16);
+                r.left = (int16_t)(RD32(p + 8) >> 16);
+                r.bottom = (int16_t)(RD32(p + 12) >> 16);
+                r.right = (int16_t)(RD32(p + 16) >> 16);
+                s->sourceRect = r;
+            } else {
+                s->hRes = RD32(p + 4);
+                s->vRes = RD32(p + 8);
+                s->sourceRect = rd_rect(p + 12);
+            }
+            p += 24;
+            break;
+        }
+        case 0x001C: break;
+        case 0x001D: case 0x001F:
+            if (p + 6 > end) goto fail;
+            p += 6;
+            break;
+        case 0x001E: break;
+        case 0x0001: {
+            if (p + 2 > end) goto fail;
+            int rsize = (int16_t)RD16(p);
+            if (rsize < 2) rsize = 2;
+            if (p + (uint32_t)rsize > end) goto fail;
+            p += (uint32_t)rsize;
+            break;
+        }
+        case 0x0002: case 0x0009: case 0x000A:
+        case 0x0010: /* TxRatio */
+            if (op == 0x0010) {
+                if (p + 8 > end) goto fail;
+                p += 8;
+            } else {
+                if (p + 8 > end) goto fail;
+                p += 8;
+            }
+            break;
+        case 0x0003:
+            if (p + 2 > end) goto fail;
+            txfont = (int16_t)RD16(p);
+            p += 2;
+            break;
+        case 0x0004:
+            if (p + 1 > end) goto fail;
+            txface = RD8(p);
+            p += 1;
+            break;
+        case 0x0005: case 0x0008: case 0x000D:
+            if (p + 2 > end) goto fail;
+            if (op == 0x000D) txsize = (int16_t)RD16(p);
+            p += 2;
+            break;
+        case 0x0006: case 0x000B: case 0x000C:
+            if (p + 4 > end) goto fail;
+            p += 4;
+            break;
+        case 0x0007:
+            if (p + 4 > end) goto fail;
+            p += 4;
+            break;
+        case 0x000E:
+            if (p + 4 > end) goto fail;
+            fg = classic_color((int32_t)RD32(p));
+            p += 4;
+            break;
+        case 0x000F:
+            if (p + 4 > end) goto fail;
+            bk = classic_color((int32_t)RD32(p));
+            p += 4;
+            break;
+        case 0x0012: case 0x0013: case 0x0014: {
+            uint32_t nxt = p;
+            if (!pu_note_pixpat(s, p, end, &nxt, fg, bk)) goto fail;
+            p = nxt;
+            break;
+        }
+        case 0x0015: case 0x0016:
+            if (p + 2 > end) goto fail;
+            p += 2;
+            break;
+        case 0x0017: case 0x0018: case 0x0019: goto fail;
+        case 0x001A:
+            if (p + 6 > end) goto fail;
+            fg = rgb_from_mac(p);
+            p += 6;
+            break;
+        case 0x001B:
+            if (p + 6 > end) goto fail;
+            bk = rgb_from_mac(p);
+            p += 6;
+            break;
+        case 0x0020: case 0x0021: {
+            int dln = op == 0x0020 ? 8 : 4;
+            if (p + (uint32_t)dln > end) goto fail;
+            p += (uint32_t)dln;
+            s->line++;
+            pu_note_shape(s, fg, bk);
+            break;
+        }
+        case 0x0022:
+            if (p + 6 > end) goto fail;
+            p += 6;
+            s->line++;
+            pu_note_shape(s, fg, bk);
+            break;
+        case 0x0023:
+            if (p + 2 > end) goto fail;
+            p += 2;
+            s->line++;
+            pu_note_shape(s, fg, bk);
+            break;
+        case 0x0024: case 0x0025: case 0x0026: case 0x0027:
+        case 0x002D: case 0x002E: case 0x002F: {
+            if (p + 2 > end) goto fail;
+            int dl = (int16_t)RD16(p);
+            if (dl < 0 || p + 2 + (uint32_t)dl > end) goto fail;
+            p += 2 + (uint32_t)dl;
+            break;
+        }
+        case 0x0028: {
+            if (p + 5 > end) goto fail;
+            int len = RD8(p + 4);
+            if (p + 5 + (uint32_t)len > end) goto fail;
+            p += 5 + (uint32_t)len;
+            s->text++;
+            pu_note_font(s, txfont, txsize, txface);
+            pu_note_shape(s, fg, bk);
+            break;
+        }
+        case 0x0029: case 0x002A: {
+            if (p + 2 > end) goto fail;
+            int len = RD8(p + 1);
+            if (p + 2 + (uint32_t)len > end) goto fail;
+            p += 2 + (uint32_t)len;
+            s->text++;
+            pu_note_font(s, txfont, txsize, txface);
+            pu_note_shape(s, fg, bk);
+            break;
+        }
+        case 0x002B: {
+            if (p + 3 > end) goto fail;
+            int len = RD8(p + 2);
+            if (p + 3 + (uint32_t)len > end) goto fail;
+            p += 3 + (uint32_t)len;
+            s->text++;
+            pu_note_font(s, txfont, txsize, txface);
+            pu_note_shape(s, fg, bk);
+            break;
+        }
+        case 0x002C: {
+            if (p + 5 > end) goto fail;
+            int dl = (int16_t)RD16(p);
+            int nl = RD8(p + 4);
+            int adv;
+            if (dl >= 3 && p + 2 + (uint32_t)dl <= end) adv = 2 + dl;
+            else {
+                if (p + 5 + (uint32_t)nl > end) goto fail;
+                adv = 5 + nl;
+            }
+            int nlen = nl;
+            if (nlen > adv - 5) nlen = adv - 5;
+            if (nlen < 0) nlen = 0;
+            char name[64];
+            memset(name, 0, sizeof name);
+            for (int i = 0; i < nlen && i < 63; i++) name[i] = (char)RD8(p + 5 + (uint32_t)i);
+            pu_font_name(s, (int16_t)RD16(p + 2), name, nlen < 63 ? nlen : 63);
+            p += (uint32_t)adv;
+            break;
+        }
+        case 0x0030: case 0x0031: case 0x0032: case 0x0033: case 0x0034:
+            if (p + 8 > end) goto fail;
+            p += 8;
+            s->rect++;
+            pu_note_shape(s, fg, bk);
+            break;
+        case 0x0035: case 0x0036: case 0x0037:
+            if (p + 8 > end) goto fail;
+            p += 8;
+            break;
+        case 0x0038: case 0x0039: case 0x003A: case 0x003B: case 0x003C:
+            s->rect++;
+            pu_note_shape(s, fg, bk);
+            break;
+        case 0x003D: case 0x003E: case 0x003F: break;
+        case 0x0040: case 0x0041: case 0x0042: case 0x0043: case 0x0044:
+            if (p + 8 > end) goto fail;
+            p += 8;
+            s->rrect++;
+            pu_note_shape(s, fg, bk);
+            break;
+        case 0x0045: case 0x0046: case 0x0047:
+            if (p + 8 > end) goto fail;
+            p += 8;
+            break;
+        case 0x0048: case 0x0049: case 0x004A: case 0x004B: case 0x004C:
+            s->rrect++;
+            pu_note_shape(s, fg, bk);
+            break;
+        case 0x004D: case 0x004E: case 0x004F: break;
+        case 0x0050: case 0x0051: case 0x0052: case 0x0053: case 0x0054:
+            if (p + 8 > end) goto fail;
+            p += 8;
+            s->oval++;
+            pu_note_shape(s, fg, bk);
+            break;
+        case 0x0055: case 0x0056: case 0x0057:
+            if (p + 8 > end) goto fail;
+            p += 8;
+            break;
+        case 0x0058: case 0x0059: case 0x005A: case 0x005B: case 0x005C:
+            s->oval++;
+            pu_note_shape(s, fg, bk);
+            break;
+        case 0x005D: case 0x005E: case 0x005F: break;
+        case 0x0060: case 0x0061: case 0x0062: case 0x0063: case 0x0064:
+            if (p + 12 > end) goto fail;
+            p += 12;
+            s->arc++;
+            pu_note_shape(s, fg, bk);
+            break;
+        case 0x0065: case 0x0066: case 0x0067:
+            if (p + 12 > end) goto fail;
+            p += 12;
+            break;
+        case 0x0068: case 0x0069: case 0x006A: case 0x006B: case 0x006C:
+            if (p + 4 > end) goto fail;
+            p += 4;
+            s->arc++;
+            pu_note_shape(s, fg, bk);
+            break;
+        case 0x006D: case 0x006E: case 0x006F:
+            if (p + 4 > end) goto fail;
+            p += 4;
+            break;
+        case 0x0070: case 0x0071: case 0x0072: case 0x0073: case 0x0074: {
+            if (p + 2 > end) goto fail;
+            int psize = (int16_t)RD16(p);
+            if (psize < 2) psize = 2;
+            if (p + (uint32_t)psize > end) goto fail;
+            p += (uint32_t)psize;
+            s->poly++;
+            pu_note_shape(s, fg, bk);
+            break;
+        }
+        case 0x0075: case 0x0076: case 0x0077: {
+            if (p + 2 > end) goto fail;
+            int psize = (int16_t)RD16(p);
+            if (psize < 2) psize = 2;
+            if (p + (uint32_t)psize > end) goto fail;
+            p += (uint32_t)psize;
+            break;
+        }
+        case 0x0078: case 0x0079: case 0x007A: case 0x007B: case 0x007C:
+            s->poly++;
+            pu_note_shape(s, fg, bk);
+            break;
+        case 0x007D: case 0x007E: case 0x007F: break;
+        case 0x0080: case 0x0081: case 0x0082: case 0x0083: case 0x0084: {
+            if (p + 2 > end) goto fail;
+            int rsize = (int16_t)RD16(p);
+            if (rsize < 2) rsize = 2;
+            if (p + (uint32_t)rsize > end) goto fail;
+            p += (uint32_t)rsize;
+            s->rgn++;
+            pu_note_shape(s, fg, bk);
+            break;
+        }
+        case 0x0085: case 0x0086: case 0x0087: {
+            if (p + 2 > end) goto fail;
+            int rsize = (int16_t)RD16(p);
+            if (rsize < 2) rsize = 2;
+            if (p + (uint32_t)rsize > end) goto fail;
+            p += (uint32_t)rsize;
+            break;
+        }
+        case 0x0088: case 0x0089: case 0x008A: case 0x008B: case 0x008C:
+            s->rgn++;
+            pu_note_shape(s, fg, bk);
+            break;
+        case 0x008D: case 0x008E: case 0x008F: break;
+        case 0x0090: case 0x0091: case 0x0098: case 0x0099: case 0x009A: case 0x009B:
+            if (!pict_bits(NULL, &p, end, op, frame, frame, s)) goto fail;
+            break;
+        case 0x0092: case 0x0093: case 0x0094: case 0x0095: case 0x0096: case 0x0097:
+        case 0x009C: case 0x009D: case 0x009E: case 0x009F:
+        case 0x00A2: case 0x00A3: case 0x00A4: case 0x00A5: case 0x00A6: case 0x00A7:
+        case 0x00A8: case 0x00A9: case 0x00AA: case 0x00AB: case 0x00AC: case 0x00AD:
+        case 0x00AE: case 0x00AF: {
+            if (p + 2 > end) goto fail;
+            int dl = (int16_t)RD16(p);
+            if (dl < 0 || p + 2 + (uint32_t)dl > end) goto fail;
+            p += 2 + (uint32_t)dl;
+            break;
+        }
+        case 0x00A0:
+            if (p + 2 > end) goto fail;
+            pu_add_comment(s, (int16_t)RD16(p));
+            p += 2;
+            break;
+        case 0x00A1: {
+            if (p + 4 > end) goto fail;
+            int16_t kind = (int16_t)RD16(p);
+            int sz = (int16_t)RD16(p + 2);
+            if (sz < 0 || p + 4 + (uint32_t)sz > end) goto fail;
+            pu_add_comment(s, kind);
+            p += 4 + (uint32_t)sz;
+            break;
+        }
+        default:
+            if (op >= 0x00B0 && op <= 0x00CF) break;
+            if (op >= 0x00D0 && op <= 0x00FE) {
+                if (p + 4 > end) goto fail;
+                uint32_t dl = RD32(p);
+                if (dl > end - p - 4) goto fail;
+                p += 4 + dl;
+                break;
+            }
+            if (op >= 0x0100 && op <= 0x7FFF) {
+                uint32_t dl = (uint32_t)(op >> 8) * 2u;
+                if (dl > end - p) goto fail;
+                p += dl;
+                break;
+            }
+            if (op >= 0x8000 && op <= 0x80FF) break;
+            if (op >= 0x8100) {
+                if (p + 4 > end) goto fail;
+                uint32_t dl = RD32(p);
+                if (dl > end - p - 4) goto fail;
+                p += 4 + dl;
+                break;
+            }
+            goto fail;
+        }
+    }
+    if (!found_end) return 0;
+    return 1;
+fail:
+    return 0;
+}
+
+static int pu_scan_pixmap(PUSurvey *s, uint32_t pmh) {
+    uint32_t pmp = pmh ? deref(pmh) : 0;
+    if (!pmp) return 0;
+    Surface surf = surface_from_bits(pmp);
+    Rect b = rd_rect(pmp + 6);
+    int w = b.right - b.left, h = b.bottom - b.top;
+    memset(s, 0, sizeof *s);
+    s->hRes = RD32(pmp + 22);
+    s->vRes = RD32(pmp + 26);
+    s->depth = (int16_t)RD16(pmp + 32);
+    s->sourceRect = b;
+    s->pixmap = 1;
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) pu_add_color(s, surf_get_rgb(&surf, x, y));
+    return 1;
+}
+
+typedef struct { uint32_t rgb; uint32_t count; } PUColorCount;
+
+static int pu_cmp_u32(const void *a, const void *b) {
+    uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+    return x < y ? -1 : x > y ? 1 : 0;
+}
+
+static int pu_cmp_i16(const void *a, const void *b) {
+    int x = *(const int16_t *)a, y = *(const int16_t *)b;
+    return x < y ? -1 : x > y ? 1 : 0;
+}
+
+static PUColorCount *pu_color_counts(const PUSurvey *s, int *out_n) {
+    *out_n = 0;
+    if (!s || s->ncol == 0) return NULL;
+    uint32_t *v = (uint32_t *)malloc(s->ncol * sizeof(uint32_t));
+    if (!v) return NULL;
+    memcpy(v, s->col_in, s->ncol * sizeof(uint32_t));
+    qsort(v, s->ncol, sizeof(uint32_t), pu_cmp_u32);
+    size_t cap = 16, n = 0;
+    PUColorCount *out = (PUColorCount *)malloc(cap * sizeof *out);
+    if (!out) { free(v); return NULL; }
+    size_t i = 0;
+    while (i < s->ncol) {
+        size_t j = i;
+        while (j < s->ncol && v[j] == v[i]) j++;
+        if (n == cap) {
+            cap *= 2;
+            PUColorCount *nn = (PUColorCount *)realloc(out, cap * sizeof *out);
+            if (!nn) { free(out); free(v); return NULL; }
+            out = nn;
+        }
+        out[n].rgb = v[i];
+        out[n].count = (uint32_t)(j - i);
+        n++;
+        i = j;
+    }
+    free(v);
+    *out_n = (int)n;
+    return out;
+}
+
+static int pu_cmp_popular(const void *a, const void *b) {
+    const PUColorCount *x = (const PUColorCount *)a, *y = (const PUColorCount *)b;
+    if (x->count != y->count) return x->count > y->count ? -1 : 1;
+    return x->rgb < y->rgb ? -1 : x->rgb > y->rgb ? 1 : 0;
+}
+
+static uint32_t pu_luma(uint32_t rgb) {
+    uint32_t r = (rgb >> 16) & 0xFFu, g = (rgb >> 8) & 0xFFu, b = rgb & 0xFFu;
+    return r * 3u + g * 6u + b;
+}
+
+static int pu_cmp_median(const void *a, const void *b) {
+    const PUColorCount *x = (const PUColorCount *)a, *y = (const PUColorCount *)b;
+    uint32_t lx = pu_luma(x->rgb), ly = pu_luma(y->rgb);
+    if (lx != ly) return lx < ly ? -1 : 1;
+    return x->rgb < y->rgb ? -1 : x->rgb > y->rgb ? 1 : 0;
+}
+
+static int pu_is_bw(uint32_t rgb) { return rgb == 0x000000u || rgb == 0xFFFFFFu; }
+
+static int pu_select_colors(const PUSurvey *s, int suppress_bw, int pick, int requested,
+                            uint32_t *chosen) {
+    int n = 0;
+    PUColorCount *all = pu_color_counts(s, &n);
+    if (!all) return 0;
+    PUColorCount *cand = (PUColorCount *)malloc(sizeof(PUColorCount) * (size_t)(n > 0 ? n : 1));
+    if (!cand) { free(all); return 0; }
+    int nc = 0;
+    for (int i = 0; i < n; i++)
+        if (!(suppress_bw && pu_is_bw(all[i].rgb))) cand[nc++] = all[i];
+    free(all);
+    int want = requested;
+    if (want > nc) want = nc;
+    if (want < 0) want = 0;
+    if (want > 0) {
+        int median = pick == 2;
+        qsort(cand, (size_t)nc, sizeof *cand, median ? pu_cmp_median : pu_cmp_popular);
+        if (!median || nc <= want) {
+            for (int i = 0; i < want; i++) chosen[i] = cand[i].rgb;
+        } else {
+            uint64_t total = 0;
+            for (int i = 0; i < nc; i++) total += cand[i].count;
+            if (total == 0) {
+                for (int i = 0; i < want; i++) chosen[i] = cand[i].rgb;
+            } else {
+                int j = 0;
+                uint64_t cum = 0;
+                for (int k = 0; k < want && j < nc; k++) {
+                    uint64_t target = ((uint64_t)(2 * k + 1) * total) / (uint64_t)(2 * want);
+                    while (j + 1 < nc && cum + cand[j].count <= target) {
+                        cum += cand[j].count;
+                        j++;
+                    }
+                    chosen[k] = cand[j].rgb;
+                    cum += cand[j].count;
+                    j++;
+                }
+            }
+        }
+    }
+    free(cand);
+    return want;
+}
+
+static int pu_check_params(int version, int verb, int colors_req, int pick, int is_pixmap) {
+    if (version != 0) return pictInfoVersionErr;
+    int allowed = is_pixmap ? 0x13 : 0x1F;
+    if (verb & ~allowed) return pictInfoVerbErr;
+    if (verb & 3) {
+        if (colors_req < 1 || colors_req > 256) return colorsRequestedErr;
+    } else if (colors_req < 0 || colors_req > 256) {
+        return colorsRequestedErr;
+    }
+    if (pick < 0) return cantLoadPickMethodErr;
+    if (pick > 2) {
+        if (pick < 128) return cantLoadPickMethodErr;
+        uint32_t len = 0;
+        if (!rsrc_raw(FOURCC('c', 'p', 'm', 't'), (int16_t)pick, &len)) return cantLoadPickMethodErr;
+    }
+    return 0;
+}
+
+static const char *pu_font_display_name(const PUFontEntry *f) {
+    if (f->have_name) return f->name;
+    return pu_family_name(f->pict_id);
+}
+
+static int pu_build_info(const PUSurvey *s, uint32_t info, int verb, int colors_req, int pick) {
+    if (!info) return paramErr;
+    int nall = 0;
+    PUColorCount *all = pu_color_counts(s, &nall);
+    free(all);
+    uint32_t chosen[256];
+    int ns = 0;
+    if (verb & 3) ns = pu_select_colors(s, (verb & 16) != 0, pick, colors_req, chosen);
+    for (int i = 0; i < 104; i++) WR8(info + (uint32_t)i, 0);
+    WR16(info + 0, 0);
+    WR32(info + 2, (uint32_t)nall);
+    if (verb & 1) {
+        uint32_t cth = mm_new_handle(8u + 8u * (uint32_t)colors_req);
+        if (!cth) return memFullErr;
+        uint32_t p = deref(cth);
+        memset(mem + p, 0, 8 + 8 * (size_t)colors_req);
+        WR32(p, 0);
+        WR16(p + 4, 0x8000);
+        WR16(p + 6, (uint16_t)(colors_req - 1));
+        for (int i = 0; i < colors_req; i++) {
+            uint32_t e = p + 8 + (uint32_t)i * 8;
+            WR16(e, (uint16_t)i);
+            rgb_to_mac(i < ns ? chosen[i] : 0u, e + 2);
+        }
+        WR32(info + 10, cth);
+    }
+    if (verb & 2) {
+        uint32_t pal[256];
+        int np = ns;
+        for (int i = 0; i < ns; i++) pal[i] = chosen[i];
+        if (!(verb & 16)) {
+            static const uint32_t bw[2] = {0x000000u, 0xFFFFFFu};
+            for (int k = 0; k < 2; k++) {
+                int have = 0;
+                for (int i = 0; i < np; i++)
+                    if (pal[i] == bw[k]) { have = 1; break; }
+                if (!have && np < colors_req) pal[np++] = bw[k];
+            }
+        }
+        uint32_t ph = mm_new_handle(16u + 16u * (uint32_t)np);
+        if (!ph) return memFullErr;
+        uint32_t pp = deref(ph);
+        memset(mem + pp, 0, 16 + 16 * (size_t)np);
+        WR16(pp, (uint16_t)np);
+        for (int i = 0; i < np; i++) {
+            uint32_t e = pp + 16 + (uint32_t)i * 16;
+            rgb_to_mac(pal[i], e);
+            WR16(e + 6, 0);
+            WR16(e + 8, 0);
+        }
+        WR32(info + 6, ph);
+    }
+    WR32(info + 14, s->hRes);
+    WR32(info + 18, s->vRes);
+    WR16(info + 22, (uint16_t)(int16_t)s->depth);
+    wr_rect(info + 24, s->sourceRect);
+    WR32(info + 32, (uint32_t)s->text);
+    WR32(info + 36, (uint32_t)s->line);
+    WR32(info + 40, (uint32_t)s->rect);
+    WR32(info + 44, (uint32_t)s->rrect);
+    WR32(info + 48, (uint32_t)s->oval);
+    WR32(info + 52, (uint32_t)s->arc);
+    WR32(info + 56, (uint32_t)s->poly);
+    WR32(info + 60, (uint32_t)s->rgn);
+    WR32(info + 64, (uint32_t)s->bitmap);
+    WR32(info + 68, (uint32_t)s->pixmap);
+    if (verb & 4) {
+        WR32(info + 72, (uint32_t)s->comment);
+        if (s->ncomment_ids > 0) {
+            int n = s->ncomment_ids;
+            int16_t *ids = (int16_t *)malloc(sizeof(int16_t) * (size_t)n);
+            if (!ids) return memFullErr;
+            memcpy(ids, s->comment_ids, sizeof(int16_t) * (size_t)n);
+            qsort(ids, (size_t)n, sizeof(int16_t), pu_cmp_i16);
+            int uniq = 0;
+            for (int i = 0; i < n; ) {
+                int j = i;
+                while (j < n && ids[j] == ids[i]) j++;
+                uniq++;
+                i = j;
+            }
+            uint32_t ch = mm_new_handle(4u * (uint32_t)uniq);
+            if (!ch) { free(ids); return memFullErr; }
+            uint32_t cp = deref(ch);
+            memset(mem + cp, 0, 4 * (size_t)uniq);
+            int out_i = 0;
+            for (int i = 0; i < n; ) {
+                int j = i;
+                while (j < n && ids[j] == ids[i]) j++;
+                WR16(cp + (uint32_t)out_i * 4u, (uint16_t)(j - i));
+                WR16(cp + (uint32_t)out_i * 4u + 2u, (uint16_t)ids[i]);
+                out_i++;
+                i = j;
+            }
+            free(ids);
+            WR32(info + 76, (uint32_t)uniq);
+            WR32(info + 80, ch);
+        }
+    }
+    if (verb & 8) {
+        WR32(info + 84, (uint32_t)s->nfonts);
+        if (s->nfonts > 0) {
+            size_t nameslen = 0;
+            for (int i = 0; i < s->nfonts; i++) {
+                const char *nm = pu_font_display_name(&s->fonts[i]);
+                size_t l = strlen(nm);
+                if (l > 63) l = 63;
+                nameslen += 1 + l;
+            }
+            uint32_t nh = mm_new_handle((uint32_t)nameslen);
+            uint32_t fh = mm_new_handle(26u * (uint32_t)s->nfonts);
+            if (!nh || !fh) {
+                if (nh) mm_dispose_handle(nh);
+                if (fh) mm_dispose_handle(fh);
+                return memFullErr;
+            }
+            uint32_t np = deref(nh), fp = deref(fh);
+            memset(mem + np, 0, nameslen);
+            memset(mem + fp, 0, 26 * (size_t)s->nfonts);
+            uint32_t nameoff = 0;
+            for (int i = 0; i < s->nfonts; i++) {
+                const PUFontEntry *f = &s->fonts[i];
+                const char *nm = pu_font_display_name(f);
+                size_t l = strlen(nm);
+                if (l > 63) l = 63;
+                WR8(np + nameoff, (uint32_t)l);
+                for (size_t k = 0; k < l; k++) WR8(np + nameoff + 1u + (uint32_t)k, (uint8_t)nm[k]);
+                uint32_t sp = fp + (uint32_t)i * 26u;
+                int sys = font_family_from_name(nm);
+                if (sys < 0) sys = f->pict_id;
+                WR16(sp + 0, (uint16_t)f->pict_id);
+                WR16(sp + 2, (uint16_t)sys);
+                for (int k = 0; k < 4; k++) WR32(sp + 4u + (uint32_t)k * 4u, f->size[k]);
+                WR16(sp + 20, (uint16_t)f->style);
+                WR32(sp + 22, nameoff);
+                nameoff += 1u + (uint32_t)l;
+            }
+            WR32(info + 88, fh);
+            WR32(info + 92, nh);
+        }
+    }
+    return 0;
+}
+
+static void pu_merge(PUSurvey *dst, PUSurvey *src) {
+    int empty = dst->ncol == 0 && dst->text == 0 && dst->line == 0 && dst->rect == 0 &&
+                dst->rrect == 0 && dst->oval == 0 && dst->arc == 0 && dst->poly == 0 &&
+                dst->rgn == 0 && dst->bitmap == 0 && dst->pixmap == 0;
+    if (empty) {
+        dst->hRes = src->hRes;
+        dst->vRes = src->vRes;
+        dst->sourceRect = src->sourceRect;
+        dst->depth = src->depth;
+    } else {
+        if (src->hRes > dst->hRes) dst->hRes = src->hRes;
+        if (src->vRes > dst->vRes) dst->vRes = src->vRes;
+        if (src->depth > dst->depth) dst->depth = src->depth;
+        Rect a = dst->sourceRect, b = src->sourceRect;
+        dst->sourceRect = mkrect(a.top < b.top ? a.top : b.top, a.left < b.left ? a.left : b.left,
+                                 a.bottom > b.bottom ? a.bottom : b.bottom,
+                                 a.right > b.right ? a.right : b.right);
+    }
+    dst->text += src->text;
+    dst->line += src->line;
+    dst->rect += src->rect;
+    dst->rrect += src->rrect;
+    dst->oval += src->oval;
+    dst->arc += src->arc;
+    dst->poly += src->poly;
+    dst->rgn += src->rgn;
+    dst->bitmap += src->bitmap;
+    dst->pixmap += src->pixmap;
+    dst->comment += src->comment;
+    if (src->ncol > 0) {
+        if (dst->ncol + src->ncol > dst->capcol) {
+            size_t cap = dst->capcol ? dst->capcol : 256;
+            while (cap < dst->ncol + src->ncol) cap *= 2;
+            uint32_t *n = (uint32_t *)realloc(dst->col_in, cap * sizeof(uint32_t));
+            if (n) { dst->col_in = n; dst->capcol = cap; }
+        }
+        if (dst->ncol + src->ncol <= dst->capcol) {
+            memcpy(dst->col_in + dst->ncol, src->col_in, src->ncol * sizeof(uint32_t));
+            dst->ncol += src->ncol;
+        }
+    }
+    for (int i = 0; i < src->ncomment_ids; i++) pu_add_comment(dst, src->comment_ids[i]);
+    /* pu_add_comment also increments comment; undo the duplicate total */
+    dst->comment -= src->comment;
+    if (dst->comment < 0) dst->comment = 0;
+    for (int i = 0; i < src->nfont_names; i++)
+        pu_font_name(dst, src->font_names[i].id, src->font_names[i].name,
+                     (int)strlen(src->font_names[i].name));
+    for (int i = 0; i < src->nfonts; i++) {
+        const PUFontEntry *sf = &src->fonts[i];
+        PUFontEntry *df = pu_font(dst, sf->pict_id);
+        if (!df) continue;
+        for (int k = 0; k < 4; k++) df->size[k] |= sf->size[k];
+        df->style |= sf->style;
+        if (sf->have_name) {
+            memset(df->name, 0, sizeof df->name);
+            memcpy(df->name, sf->name, sizeof df->name);
+            df->have_name = 1;
+        }
+    }
+}
+
+#define MAX_PICT_INFO_IDS 8
+typedef struct {
+    int in_use;
+    uint32_t id;
+    int verb, colors_req, pick;
+    PUSurvey survey;
+} PictInfoSlot;
+
+static PictInfoSlot pict_info_slots[MAX_PICT_INFO_IDS];
+static uint32_t pict_info_next_id = 1;
+
+static PictInfoSlot *pict_info_find(uint32_t id) {
+    if (!id) return NULL;
+    for (int i = 0; i < MAX_PICT_INFO_IDS; i++)
+        if (pict_info_slots[i].in_use && pict_info_slots[i].id == id) return &pict_info_slots[i];
+    return NULL;
+}
+
+int qd_get_pict_info(uint32_t pich, uint32_t info, int verb, int colors_req, int pick, int version) {
+    int err = pu_check_params(version, verb, colors_req, pick, 0);
+    if (err) return err;
+    if (!info) return paramErr;
+    uint32_t base = pich ? deref(pich) : 0;
+    if (!base) return pictureDataErr;
+    PUSurvey sv;
+    if (!pu_scan_pict(&sv, base, mm_handle_size(pich))) { pu_free(&sv); return pictureDataErr; }
+    err = pu_build_info(&sv, info, verb, colors_req, pick);
+    pu_free(&sv);
+    return err;
+}
+
+int qd_get_pixmap_info(uint32_t pmh, uint32_t info, int verb, int colors_req, int pick, int version) {
+    int err = pu_check_params(version, verb, colors_req, pick, 1);
+    if (err) return err;
+    if (!info) return paramErr;
+    if (!pmh || !deref(pmh)) return pictureDataErr;
+    PUSurvey sv;
+    if (!pu_scan_pixmap(&sv, pmh)) { pu_free(&sv); return pictureDataErr; }
+    err = pu_build_info(&sv, info, verb, colors_req, pick);
+    pu_free(&sv);
+    return err;
+}
+
+int qd_new_pict_info(uint32_t idp, int verb, int colors_req, int pick, int version) {
+    int err = pu_check_params(version, verb, colors_req, pick, 0);
+    if (err) return err;
+    if (!idp) return paramErr;
+    PictInfoSlot *slot = NULL;
+    for (int i = 0; i < MAX_PICT_INFO_IDS; i++)
+        if (!pict_info_slots[i].in_use) { slot = &pict_info_slots[i]; break; }
+    if (!slot) return memFullErr;
+    uint32_t id = pict_info_next_id++;
+    if (!id) id = pict_info_next_id++;
+    memset(slot, 0, sizeof *slot);
+    slot->in_use = 1;
+    slot->id = id;
+    slot->verb = verb;
+    slot->colors_req = colors_req;
+    slot->pick = pick;
+    WR32(idp, id);
+    return 0;
+}
+
+int qd_record_pict_info(uint32_t id, uint32_t pich) {
+    PictInfoSlot *slot = pict_info_find(id);
+    if (!slot) return pictInfoIDErr;
+    uint32_t base = pich ? deref(pich) : 0;
+    if (!base) return pictureDataErr;
+    PUSurvey tmp;
+    if (!pu_scan_pict(&tmp, base, mm_handle_size(pich))) { pu_free(&tmp); return pictureDataErr; }
+    pu_merge(&slot->survey, &tmp);
+    pu_free(&tmp);
+    return 0;
+}
+
+int qd_record_pixmap_info(uint32_t id, uint32_t pmh) {
+    PictInfoSlot *slot = pict_info_find(id);
+    if (!slot) return pictInfoIDErr;
+    if (!pmh || !deref(pmh)) return pictureDataErr;
+    PUSurvey tmp;
+    if (!pu_scan_pixmap(&tmp, pmh)) { pu_free(&tmp); return pictureDataErr; }
+    pu_merge(&slot->survey, &tmp);
+    pu_free(&tmp);
+    return 0;
+}
+
+int qd_retrieve_pict_info(uint32_t id, uint32_t info, int colors_req) {
+    PictInfoSlot *slot = pict_info_find(id);
+    if (!slot) return pictInfoIDErr;
+    if (!info) return paramErr;
+    if (colors_req < 0 || colors_req > slot->colors_req) return colorsRequestedErr;
+    if ((slot->verb & 3) && colors_req < 1) return colorsRequestedErr;
+    return pu_build_info(&slot->survey, info, slot->verb, colors_req, slot->pick);
+}
+
+int qd_dispose_pict_info(uint32_t id) {
+    PictInfoSlot *slot = pict_info_find(id);
+    if (!slot) return pictInfoIDErr;
+    pu_free(&slot->survey);
+    slot->in_use = 0;
+    slot->id = 0;
+    return 0;
+}
+
+void t_Pack15(uint32_t op) {
+    (void)op;
+    uint32_t sel = D(0) & 0xFFFFu;
+    switch (sel) {
+    case 0x0800: { /* GetPictInfo(pich; VAR info; verb; colors; pick; version) */
+        int16_t version = (int16_t)pop_w(), pick = (int16_t)pop_w(), colors = (int16_t)pop_w();
+        int16_t verb = (int16_t)pop_w();
+        uint32_t info = pop_l(), pich = pop_l();
+        ret_w((uint16_t)qd_get_pict_info(pich, info, verb, colors, pick, version));
+        break;
+    }
+    case 0x0801: { /* GetPixMapInfo(pmh; VAR info; verb; colors; pick; version) */
+        int16_t version = (int16_t)pop_w(), pick = (int16_t)pop_w(), colors = (int16_t)pop_w();
+        int16_t verb = (int16_t)pop_w();
+        uint32_t info = pop_l(), pmh = pop_l();
+        ret_w((uint16_t)qd_get_pixmap_info(pmh, info, verb, colors, pick, version));
+        break;
+    }
+    case 0x0602: { /* NewPictInfo(VAR id; verb; colors; pick; version) */
+        int16_t version = (int16_t)pop_w(), pick = (int16_t)pop_w(), colors = (int16_t)pop_w();
+        int16_t verb = (int16_t)pop_w();
+        uint32_t idp = pop_l();
+        ret_w((uint16_t)qd_new_pict_info(idp, verb, colors, pick, version));
+        break;
+    }
+    case 0x0403: { /* RecordPictInfo(id; pich) */
+        uint32_t pich = pop_l(), id = pop_l();
+        ret_w((uint16_t)qd_record_pict_info(id, pich));
+        break;
+    }
+    case 0x0404: { /* RecordPixMapInfo(id; pmh) */
+        uint32_t pmh = pop_l(), id = pop_l();
+        ret_w((uint16_t)qd_record_pixmap_info(id, pmh));
+        break;
+    }
+    case 0x0505: { /* RetrievePictInfo(id; VAR info; colors) */
+        int16_t colors = (int16_t)pop_w();
+        uint32_t info = pop_l(), id = pop_l();
+        ret_w((uint16_t)qd_retrieve_pict_info(id, info, colors));
+        break;
+    }
+    case 0x0206: { /* DisposPictInfo(id) */
+        uint32_t id = pop_l();
+        ret_w((uint16_t)qd_dispose_pict_info(id));
+        break;
+    }
+    default: rt_fatal("unsupported Pack15 selector %X", sel);
     }
 }
 
@@ -4868,6 +7526,20 @@ void qd_register(void) {
     TB(0xAA18, t_GetCTable);
     TB(0xAA24, t_DisposeCTable);
     TB(0xA836, t_GetMaskTable);
+    TB(0xA831, t_Pack15);
+    TB(0xA875, t_SetPortBits);
+    TB(0xA876, t_PortSize);
+    TB(0xA890, t_StdLine);
+    TB(0xA8A0, t_StdRect);
+    TB(0xA8AF, t_StdRRect);
+    TB(0xA8B6, t_StdOval);
+    TB(0xA8BD, t_StdArc);
+    TB(0xA8C5, t_StdPoly);
+    TB(0xA8D1, t_StdRgn);
+    TB(0xA8D7, t_BitMapToRegion);
+    TB(0xA8EB, t_StdBits);
+    TB(0xA94F, t_DeltaPoint);
+    TB(0xABCA, t_DeviceLoop);
     TB(0xA838, t_CalcMask);
     TB(0xA839, t_SeedFill);
     TB(0xA864, t_ColorBit);
@@ -4891,8 +7563,12 @@ void qd_register(void) {
     TB(0xA8CE, t_OffsetPoly);
     TB(0xA8DA, t_OpenRgn);
     TB(0xA8DB, t_CloseRgn);
+    TB(0xA8F1, t_StdComment);
     TB(0xA8F2, t_PicComment);
     TB(0xA8F3, t_OpenPicture);
+    TB(0xA8ED, t_StdTxMeas);
+    TB(0xA8EE, t_StdGetPic);
+    TB(0xA8F0, t_StdPutPic);
     TB(0xA8F4, t_ClosePicture);
     TB(0xA8F8, t_ScalePt);
     TB(0xA8F9, t_MapPt);

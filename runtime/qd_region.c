@@ -18,6 +18,8 @@ static void hr_reserve_rows(HRgn *r, int top, int bottom) {
     r->nxs = 0;
 }
 
+static void hr_trim(HRgn *r);
+
 static void hr_push_x(HRgn *r, int16_t x) {
     if (r->nxs == r->capxs) {
         r->capxs = r->capxs ? r->capxs * 2 : 64;
@@ -47,6 +49,34 @@ void hr_from_rect(HRgn *r, Rect rc) {
         hr_push_x(r, rc.right);
     }
     r->start[rc.bottom - rc.top] = r->nxs;
+}
+
+/* Fill r with the 1-bits of a 1-bit bitmap (base pointer, rowBytes and bounds in
+ * Mac bitmap coordinates); used by BitMapToRegion. */
+void hr_from_bitmap(HRgn *r, uint32_t base, int row_bytes, Rect bounds) {
+    hr_free(r);
+    if (base == 0 || row_bytes <= 0 || rect_empty(bounds)) {
+        hr_reserve_rows(r, 0, 0);
+        return;
+    }
+    hr_reserve_rows(r, bounds.top, bounds.bottom);
+    uint32_t width = (uint32_t)(bounds.right - bounds.left);
+    for (int y = bounds.top; y < bounds.bottom; y++) {
+        r->start[y - bounds.top] = r->nxs;
+        uint32_t row = base + (uint32_t)(y - bounds.top) * (uint32_t)row_bytes;
+        uint32_t x = 0;
+        while (x < width) {
+            while (x < width && !((PX_RD8(row + (x >> 3)) >> (7 - (x & 7))) & 1)) x++;
+            uint32_t x0 = x;
+            while (x < width && ((PX_RD8(row + (x >> 3)) >> (7 - (x & 7))) & 1)) x++;
+            if (x > x0) {
+                hr_push_x(r, (int16_t)(bounds.left + (int)x0));
+                hr_push_x(r, (int16_t)(bounds.left + (int)x));
+            }
+        }
+    }
+    r->start[bounds.bottom - bounds.top] = r->nxs;
+    hr_trim(r);
 }
 
 int hr_row(const HRgn *r, int y, const int16_t **xs) {
@@ -289,7 +319,7 @@ static int rows_equal(const int16_t *a, int na, const int16_t *b, int nb) {
     return na == nb && (na == 0 || !memcmp(a, b, sizeof(int16_t) * na));
 }
 
-void hr_to_mac(const HRgn *r, uint32_t rgnh) {
+static int hr_to_mac_impl(const HRgn *r, uint32_t rgnh, int limit) {
     Rect bb = hr_bbox(r);
     int rect = 1;
     for (int y = r->top; y < r->bottom && rect; y++) {
@@ -303,7 +333,7 @@ void hr_to_mac(const HRgn *r, uint32_t rgnh) {
         uint32_t p = deref(rgnh);
         WR16(p, 10);
         wr_rect(p + 2, bb);
-        return;
+        return 1;
     }
     /* encode */
     int cap = 64, n = 0;
@@ -332,13 +362,24 @@ void hr_to_mac(const HRgn *r, uint32_t rgnh) {
     EMIT(0x7FFF);
 #undef EMIT
     uint32_t size = 10 + (uint32_t)n * 2;
+    if (limit && size > 32767u) {
+        free(buf);
+        return 0;
+    }
     mm_set_handle_size(rgnh, size);
     uint32_t p = deref(rgnh);
     WR16(p, size);
     wr_rect(p + 2, bb);
     for (int i = 0; i < n; i++) WR16(p + 10 + i * 2, (uint16_t)buf[i]);
     free(buf);
+    return 1;
 }
+
+void hr_to_mac(const HRgn *r, uint32_t rgnh) { (void)hr_to_mac_impl(r, rgnh, 0); }
+
+/* Encode a region like hr_to_mac, but fail without touching the handle when the encoded
+ * region would exceed the 32767-byte Mac region limit (rgnTooBigErr in BitMapToRegion). */
+int hr_to_mac_checked(const HRgn *r, uint32_t rgnh) { return hr_to_mac_impl(r, rgnh, 1); }
 
 /* ---- region handle helpers --------------------------------------------------------- */
 uint32_t rgn_new(void) {

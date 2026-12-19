@@ -216,6 +216,7 @@ int pstr_eq_ci(uint32_t p, const char *s);
 #define LM_CurDirStore 0x398
 #define LM_SFSaveDisk 0x214
 #define LM_HiliteMode 0x938
+#define LM_HiliteRGB 0xDA0
 #define LM_TheCrsr 0x844
 #define LM_JIODone 0x8FC
 #define LM_FinderName 0x2E0
@@ -229,7 +230,10 @@ enum { noErr = 0, memFullErr = -108, nilHandleErr = -109, memWZErr = -111, resNo
        fnfErr = -43, eofErr = -39, ioErr = -36, dupFNErr = -48, paramErr = -50, rfNumErr = -51,
        tmfoErr = -42, opWrErr = -49, permErr = -54, posErr = -40, nsvErr = -35, bdNamErr = -37,
        fBsyErr = -47, wrPermErr = -61, dirNFErr = -120, userCanceledErr = -128,
-       cDepthErr = -157 };
+       rgnTooBigError = -147, pixMapTooDeepErr = -148, cDepthErr = -157,
+       rgnTooBigErr = -500, pictInfoVersionErr = -11000, pictInfoIDErr = -11001,
+       pictInfoVerbErr = -11002, cantLoadPickMethodErr = -11003, colorsRequestedErr = -11004,
+       pictureDataErr = -11005 };
 
 void mm_init(void);
 uint32_t mm_new_ptr(uint32_t size);
@@ -303,6 +307,13 @@ int plat_auto_key(HostEvent *ev, int remove);
 void plat_post_mouse_down(Point where, uint32_t win, int part, uint32_t result);
 void plat_flush_events(void);
 Point plat_mouse(void);
+uint32_t qd_cursor_handle(void);
+uint32_t qd_cursor_alloc(void);
+uint32_t qd_cursor_current(void);
+void qd_cursor_set_ccursor(uint32_t h);
+void qd_cursor_dispose_ccursor(uint32_t h);
+int qd_cursor_level(void);
+int qd_cursor_obscured(void);
 int plat_button(void);
 uint16_t plat_modifiers(void);
 void plat_keymap(uint8_t out[16]);

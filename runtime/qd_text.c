@@ -422,12 +422,7 @@ void port_draw_text(uint32_t port, const uint8_t *s, int n) {
     int mode = RD16(port + PORT_TXMODE);
     int v = (int16_t)RD16(port + PORT_PNLOC), h = (int16_t)RD16(port + PORT_PNLOC + 2);
     int adv = 0;
-    if (qd_pict_recording()) {
-        qd_pict_text(h, v, s, n);
-        adv = port_text_width(port, s, n);
-        WR16(port + PORT_PNLOC + 2, (uint16_t)(h + adv));
-        return;
-    }
+    if (qd_pict_recording()) qd_pict_text(h, v, s, n);
     if (rt_trace_traps) {
         char t[256];
         int k = n < 255 ? n : 255;
