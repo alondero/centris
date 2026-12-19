@@ -2103,18 +2103,51 @@ void plat_beep(void) {
     SDL_CloseAudioDevice(dev);
 }
 
-static int run_alert_tool(char *const argv[], int *status) {
+static int run_alert_tool(char *const argv[], int *status, char *out, int outlen) {
+    if (out && outlen > 0) out[0] = 0;
+    int fds[2];
+    if (pipe(fds) != 0) return 0;
     pid_t pid = fork();
-    if (pid < 0) return 0;
+    if (pid < 0) {
+        close(fds[0]);
+        close(fds[1]);
+        return 0;
+    }
     if (pid == 0) {
+        close(fds[0]);
+        dup2(fds[1], STDOUT_FILENO);
+        close(fds[1]);
         int dn = open("/dev/null", O_WRONLY);
         if (dn >= 0) {
-            dup2(dn, STDOUT_FILENO);
             dup2(dn, STDERR_FILENO);
             close(dn);
         }
         execvp(argv[0], argv);
         _exit(127);
+    }
+    close(fds[1]);
+    char buf[256];
+    int n = 0;
+    for (;;) {
+        ssize_t r = read(fds[0], buf, sizeof buf);
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (r == 0) break;
+        if (out && outlen > 1 && n < outlen - 1) {
+            int copy = (int)r;
+            if (copy > outlen - 1 - n) copy = outlen - 1 - n;
+            memcpy(out + n, buf, (size_t)copy);
+            n += copy;
+        }
+    }
+    close(fds[0]);
+    if (out && outlen > 0) {
+        out[n] = 0;
+        while (n > 0 && (out[n - 1] == '\n' || out[n - 1] == '\r' ||
+                         out[n - 1] == ' ' || out[n - 1] == '\t'))
+            out[--n] = 0;
     }
     int st = 0;
     while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
@@ -2150,10 +2183,15 @@ int plat_alert(int type, const char *title, const char *text,
         za[zi++] = (char *)buttons[2];
     }
     za[zi++] = NULL;
-    if (run_alert_tool(za, &status) && status != 127 && status != 126) {
+    char answer[128];
+    if (run_alert_tool(za, &status, answer, sizeof answer) && status != 127 && status != 126) {
         if (nbuttons <= 1) return 1;
         if (status == 0) return 1;
-        if (status == 1) return 2;
+        if (status == 1) {
+            if (nbuttons > 2 && buttons && buttons[2] && strcmp(answer, buttons[2]) == 0)
+                return 3;
+            return 2;
+        }
         if (status == 2 || status == 3) return 3;
         return default_button;
     }
@@ -2170,7 +2208,7 @@ int plat_alert(int type, const char *title, const char *text,
         ka[ki++] = (char *)(text ? text : "");
     }
     ka[ki++] = NULL;
-    if (run_alert_tool(ka, &status) && status != 127 && status != 126) {
+    if (run_alert_tool(ka, &status, NULL, 0) && status != 127 && status != 126) {
         if (nbuttons <= 1) return 1;
         if (status == 0) return 1;
         if (status == 1) return 2;
