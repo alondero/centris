@@ -82,7 +82,8 @@ static int import_index(const char *name) {
 
 /* ---- a small modeless dialog ----------------------------------------------------------
  * The coordinates here are mirrored by the input script written below. */
-enum { itemButton = 1, itemCheck = 2, itemEdit = 3, itemDisabled = 4 };
+enum { itemButton = 1, itemCheck = 2, itemEdit = 3, itemDisabled = 4, itemStatic = 5, itemDisabledEdit = 6 };
+enum { dialogTop = 100, dialogLeft = 100 };
 
 static uint32_t put_item(uint32_t q, Rect r, int type, const char *text) {
     int len = (int)strlen(text);
@@ -98,27 +99,31 @@ static uint32_t make_items(void) {
     uint32_t h = mm_new_handle(256);
     uint32_t p = deref(h);
     memset(mem + p, 0, 256);
-    WR16(p, 3); /* four items: the count is stored minus one */
+    WR16(p, 5); /* six items: the count is stored minus one */
     uint32_t q = p + 2;
     q = put_item(q, mkrect(10, 10, 30, 90), 4, "Buy");          /* btnCtrl */
     q = put_item(q, mkrect(40, 10, 60, 110), 5, "Auction");     /* chkCtrl */
     q = put_item(q, mkrect(70, 10, 90, 220), 16, "");           /* editText */
     q = put_item(q, mkrect(100, 10, 120, 90), 4 | 128, "Off");  /* disabled btnCtrl */
+    q = put_item(q, mkrect(130, 10, 150, 150), 8, "Static");    /* enabled statText */
+    q = put_item(q, mkrect(160, 10, 180, 220), 16 | 128, "");   /* disabled editText */
     (void)q;
     return h;
 }
 
-static uint32_t new_test_dialog(void) {
+static uint32_t new_test_dialog_at(int top, int left) {
     uint32_t items = make_items();
     uint32_t bounds = mm_new_ptr(8);
     uint32_t title = mm_new_ptr(256);
-    wr_rect(bounds, mkrect(100, 100, 240, 340));
+    wr_rect(bounds, mkrect(top, left, top + 220, left + 240));
     c_to_pstr("modeless", title);
     uint32_t d = call_trap(0xA97D, 'L', "LLLBWLBLL", 0, bounds, title, 1, 2, 0xFFFFFFFFu, 0, 0, items);
     mm_dispose_ptr(bounds);
     mm_dispose_ptr(title);
     return d;
 }
+
+static uint32_t new_test_dialog(void) { return new_test_dialog_at(dialogTop, dialogLeft); }
 
 static int write_script(const char *path) {
     FILE *f = fopen(path, "w");
@@ -150,6 +155,18 @@ static int next_event(uint32_t ev, int what) {
         if (got && (int16_t)RD16(ev) == what) return 1;
     }
     return 0;
+}
+
+static void set_mouse_event(uint32_t ev, int h, int v) {
+    memset(mem + ev, 0, 16);
+    WR16(ev, evMouseDown);
+    wr_pt(ev + 10, (Point){(int16_t)v, (int16_t)h});
+}
+
+static void set_key_event(uint32_t ev, int ch) {
+    memset(mem + ev, 0, 16);
+    WR16(ev, evKeyDown);
+    WR32(ev + 2, (uint32_t)ch);
 }
 
 static uint32_t dialog_select(uint32_t ev, uint32_t dialog_out, uint32_t item_out) {
@@ -187,6 +204,14 @@ static void expect_click_item(uint32_t ev, uint32_t dialog_out, uint32_t item_ou
     CHECK_EQ(hit, item > 0 ? 1u : 0u);
     CHECK_EQ(RD32(dialog_out), d);
     CHECK_EQ((int16_t)RD16(item_out), item);
+}
+
+static void expect_no_hit(uint32_t ev, uint32_t dialog_out, uint32_t item_out, uint32_t d) {
+    WR32(dialog_out, 0);
+    WR16(item_out, 0xFFFFu);
+    CHECK_EQ(dialog_select(ev, dialog_out, item_out), 0);
+    CHECK_EQ(RD32(dialog_out), d);
+    CHECK_EQ((int16_t)RD16(item_out), 0);
 }
 
 static void test_dialog_select(void) {
@@ -235,6 +260,39 @@ static void test_dialog_select(void) {
     CHECK_EQ(dialog_select(ev, dialog_out, item_out), 0);
     CHECK_EQ(RD32(dialog_out), d);
     CHECK_EQ((int16_t)RD16(item_out), 0);
+
+    /* Tab moves editable-text focus without reporting an item hit. */
+    set_key_event(ev, '\t');
+    expect_no_hit(ev, dialog_out, item_out, d);
+    call_trap(0xA97E, 'V', "LWWW", d, itemEdit, 0, 0); /* SelectDialogItemText */
+
+    /* Keys that do not edit text do not report an item hit. */
+    set_key_event(ev, '\r');
+    expect_no_hit(ev, dialog_out, item_out, d);
+    call_trap(0xA990, 'V', "LL", RD32(handle_out), text_out); /* GetDialogItemText */
+    CHECK_EQ(RD8(text_out), 1);
+    CHECK_EQ(RD8(text_out + 1), 'x');
+
+    /* Key input in a disabled editable text item is not an item hit and leaves the text unchanged. */
+    call_trap(0xA97E, 'V', "LWWW", d, itemDisabledEdit, 0, 0); /* SelectDialogItemText */
+    set_key_event(ev, 'y');
+    expect_no_hit(ev, dialog_out, item_out, d);
+    call_trap(0xA98D, 'V', "LWLLL", d, itemDisabledEdit, type_out, handle_out, rect_out); /* GetDialogItem */
+    call_trap(0xA990, 'V', "LL", RD32(handle_out), text_out); /* GetDialogItemText */
+    CHECK_EQ(RD8(text_out), 0);
+
+    /* A click in a non-front dialog is dispatched to the clicked dialog, not the front one. */
+    uint32_t other = new_test_dialog_at(dialogTop + 220, dialogLeft + 300);
+    CHECK(other != 0);
+    CHECK_EQ(wm_front(), other);
+    set_mouse_event(ev, dialogLeft + 80, dialogTop + 140);
+    CHECK_EQ(is_dialog_event(ev), 1);
+    WR32(dialog_out, 0);
+    WR16(item_out, 0);
+    CHECK_EQ(dialog_select(ev, dialog_out, item_out), 1);
+    CHECK_EQ(RD32(dialog_out), d);
+    CHECK_EQ((int16_t)RD16(item_out), itemStatic);
+    call_trap(0xA983, 'V', "L", other); /* DisposeDialog */
 
     call_trap(0xA983, 'V', "L", d); /* DisposeDialog */
     mm_dispose_ptr(text_out);

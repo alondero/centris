@@ -336,7 +336,7 @@ static void flash_button(uint32_t d, int i) {
     ctl_redraw(h, 0);
 }
 
-static void edit_key(uint32_t d, int item, int ch) {
+static int edit_key(uint32_t d, int item, int ch) {
     DlgInfo *di = dinfo(d);
     uint32_t h = item_handle(d, item);
     int n = (int)mm_handle_size(h);
@@ -351,7 +351,7 @@ static void edit_key(uint32_t d, int item, int ch) {
     } else if (ch == 0x08 || ch >= 0x20) {
         if (ch == 0x08 && a == b && a > 0) a--;
         int ins = ch == 0x08 ? 0 : 1;
-        if (ins && n - (b - a) >= 255) return;
+        if (ins && n - (b - a) >= 255) return 0;
         int nn = n - (b - a) + ins;
         uint8_t buf[512];
         memcpy(buf, mem + deref(h), n);
@@ -361,11 +361,12 @@ static void edit_key(uint32_t d, int item, int ch) {
         memcpy(mem + deref(h), buf, nn);
         a = b = a + ins;
     } else {
-        return;
+        return 0;
     }
     di->sel_start = a;
     di->sel_end = b;
     draw_item(d, item);
+    return 1;
 }
 
 static int next_edit_item(uint32_t d, int from) {
@@ -503,11 +504,10 @@ static int dialog_key_hit(uint32_t d, uint32_t msg, uint16_t mods) {
     int ch = msg & 0xFF;
     if (ch == '\t') {
         ef = next_edit_item(d, ef);
-        if (!ef) return 0;
-        set_edit_field(d, ef, 1);
-    } else {
-        edit_key(d, ef, ch);
+        if (ef) set_edit_field(d, ef, 1);
+        return 0;
     }
+    if (!item_enabled(d, ef) || !edit_key(d, ef, ch)) return 0;
     return ef;
 }
 
@@ -519,7 +519,17 @@ void t_DialogSelect(uint32_t op) {
     if (itemp) WR16(itemp, 0);
     int what = (int16_t)RD16(ev);
     uint32_t msg = RD32(ev + 2);
-    uint32_t w = (what == evUpdate || what == evActivate) ? msg : wm_front();
+    uint32_t w = 0;
+    Point where = {0, 0};
+    int part = inContent;
+    if (what == evUpdate || what == evActivate) {
+        w = msg;
+    } else if (what == evMouseDown) {
+        where = rd_pt(ev + 10);
+        part = wm_find(where, &w);
+    } else {
+        w = wm_front();
+    }
     if (rt_trace_traps) rt_log("DialogSelect what %d dlgptr %08X msg %08X", what, dlg, msg);
     if (!dialog_is(w)) {
         ret_bool(0);
@@ -532,7 +542,7 @@ void t_DialogSelect(uint32_t op) {
         update_dialog_window(w);
         plat_present();
     } else if (what == evMouseDown) {
-        hit = dialog_mouse_hit(w, rd_pt(ev + 10));
+        if (part == inContent) hit = dialog_mouse_hit(w, where);
     } else if (what == evKeyDown || what == evAutoKey) {
         hit = dialog_key_hit(w, msg, (uint16_t)RD16(ev + 14));
     }
