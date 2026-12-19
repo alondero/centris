@@ -106,10 +106,8 @@ class Program:
             far_entry = far_entries or w1 == 0xA9F0
             if far_entry:
                 seg, off = w0, struct.unpack(">I", entry[4:])[0]
-            elif w1 == 0x3F3C and w3 == 0xA9F0:
-                off, seg = w0, w2
             else:
-                continue
+                off, seg = w0, w2
             if seg not in self.segments:
                 continue
             call = self.a5 + self.jt_off + i * 8 + 2
