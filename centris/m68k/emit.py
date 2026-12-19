@@ -1,5 +1,6 @@
 """Translate analysed 68k functions to C source."""
 from ..traps import trap_name
+from .decode import FPU_CONDS, FPU_DYADIC, FPU_FORMAT_SIZE, FPU_MONADIC
 
 BITS = {1: 8, 2: 16, 4: 32}
 MASK = {1: "0xFFu", 2: "0xFFFFu", 4: "0xFFFFFFFFu"}
@@ -120,6 +121,94 @@ class FuncEmitter:
         res = fn(d)
         if res is not None:
             self.write(ea, sz, res, out, at)
+
+    def fp_read(self, ea, fmt, out):
+        if ea.mode == "fp":
+            return f"cpu.fp[{ea.reg}]"
+        if ea.mode == "imm":
+            raw = (ea.raw or b"").ljust(12, b"\0")
+            words = [int.from_bytes(raw[i:i + 2], "big") for i in range(0, 12, 2)]
+            return f"rt_fpu_imm({fmt}, " + ", ".join(f"0x{w:X}u" for w in words) + ")"
+        if ea.mode == "dn":
+            return f"rt_fpu_reg_value({fmt}, D({ea.reg}))"
+        at = self.addr(ea, FPU_FORMAT_SIZE[fmt], out)
+        return f"rt_fpu_load({fmt}, {at})"
+
+    def fp_store(self, ea, fmt, val, opmode, out):
+        if ea.mode == "dn":
+            v = self.tmp()
+            out.append(f"uint32_t {v} = rt_fpu_reg_store_value({fmt}, {val});")
+            self.write(ea, FPU_FORMAT_SIZE[fmt], v, out)
+            return
+        at = self.addr(ea, FPU_FORMAT_SIZE[fmt], out)
+        if fmt == 3:
+            k = f"rt_fpu_kfactor({opmode})"
+        elif fmt == 7:
+            k = f"rt_fpu_kfactor(D({(opmode >> 4) & 7}))"
+        else:
+            k = "0"
+        out.append(f"rt_fpu_store({fmt}, {at}, {val}, {k});")
+
+    def fpu_general(self, ins, out):
+        fmt, opclass, opmode = ins.extra
+        out.append(f"cpu.fpiar = {hx(ins.addr)};")
+        if opclass == 3:
+            value = f"cpu.fp[{ins.src.reg}]"
+            self.fp_store(ins.dst, fmt, value, opmode, out)
+            return
+        src = self.fp_read(ins.src, fmt, out)
+        dst = ins.dst.reg
+        if ins.op == "fcmp":
+            out.append(f"rt_fpu_compare(cpu.fp[{dst}], {src});")
+        elif ins.op == "ftst":
+            out.append(f"rt_fpu_test({src});")
+        elif ins.op == "fsincos":
+            out.append(f"rt_fpu_sincos({src}, {dst}, {opmode & 7});")
+        else:
+            put = "rt_fpu_put_forced" if opmode & 0x40 else "rt_fpu_put"
+            out.append(f"{put}({dst}, rt_fpu_op({opmode}, {src}, cpu.fp[{dst}]));")
+
+    def fpu_control(self, ins, out):
+        is_write, mask = ins.extra
+        ea = ins.src
+        store = 1 if is_write else 0
+        if ea.mode == "imm" and not is_write:
+            raw = (ea.raw or ea.imm.to_bytes(4, "big")).ljust(12, b"\0")
+            stream = [int.from_bytes(raw[i:i + 4], "big") for i in (0, 4, 8)]
+            values = [0, 0, 0]
+            pos = 0
+            for slot, bit in enumerate((4, 2, 1)):
+                if mask & bit:
+                    values[slot] = stream[pos]
+                    pos += 1
+            out.append(f"rt_fpu_ctl_imm({mask}, " + ", ".join(hx(v) for v in values) + ");")
+            return
+        if ea.mode in ("dn", "an"):
+            value = f"D({ea.reg})" if ea.mode == "dn" else f"A({ea.reg})"
+            if is_write:
+                out.append(f"{value} = rt_fpu_ctl_value({mask});")
+            else:
+                out.append(f"rt_fpu_ctl_write({mask}, {value});")
+            return
+        if ea.mode in ("pi", "pd"):
+            adjust = 1 if ea.mode == "pi" else 2
+            out.append(f"A({ea.reg}) = rt_fpu_movem_ctl(A({ea.reg}), {mask}, {store}, {adjust});")
+            return
+        at = self.addr(ea, 4, out)
+        out.append(f"rt_fpu_movem_ctl({at}, {mask}, {store}, 0);")
+
+    def fpu_movem_data(self, ins, out):
+        is_write, mask, dynamic, maskreg, postorder = ins.extra
+        ea = ins.src
+        maskexpr = f"(D({maskreg}) & 0xFFu)" if dynamic else str(mask)
+        store = 1 if is_write else 0
+        order = 1 if postorder else 0
+        if ea.mode in ("pi", "pd"):
+            adjust = 1 if ea.mode == "pi" else 2
+            out.append(f"A({ea.reg}) = rt_fpu_movem_data(A({ea.reg}), {maskexpr}, {store}, {order}, {adjust});")
+            return
+        at = self.addr(ea, 12, out)
+        out.append(f"rt_fpu_movem_data({at}, {maskexpr}, {store}, {order}, 0);")
 
     # ---- instructions ---------------------------------------------------------------
     def call_static(self, target, ret, out):
@@ -374,6 +463,42 @@ class FuncEmitter:
                     out.append(f"{{ uint64_t m = (uint64_t)D({rd}) * {divisor}; "
                                f"D({rd}) = (uint32_t)m; cpu.n = (int32_t)D({rd}) < 0; cpu.z = D({rd}) == 0; cpu.v = m > 0xFFFFFFFFu; cpu.c = 0; }}")
                 out.append(f"log32(D({rd}));")
+        elif op in tuple(FPU_MONADIC.values()) + tuple(FPU_DYADIC.values()) + ("fsincos", "ftst"):
+            self.fpu_general(ins, out)
+        elif op == "fmovecr":
+            out.append(f"cpu.fpiar = {hx(ins.addr)};")
+            out.append(f"rt_fpu_put({d.reg}, rt_fpu_rom({ins.extra}));")
+        elif op == "fbcc":
+            if ins.target <= ins.addr:
+                out.append(f"POLL({hx(ins.addr)});")
+            out.append(f"if (rt_fpu_cond({FPU_CONDS.index(ins.cond)})) goto {label(ins.target)};")
+        elif op == "fdbcc":
+            r = d.reg
+            if ins.target <= ins.addr:
+                out.append(f"POLL({hx(ins.addr)});")
+            cond = FPU_CONDS.index(ins.cond)
+            out.append(f"if (!rt_fpu_cond({cond})) {{ uint32_t c = (D({r}) - 1u) & 0xFFFFu; SETD16({r}, c); "
+                       f"if (c != 0xFFFFu) goto {label(ins.target)}; }}")
+        elif op == "fscc":
+            self.write(d, 1, f"(rt_fpu_cond({FPU_CONDS.index(ins.cond)}) ? 0xFFu : 0u)", out)
+        elif op == "ftrapcc":
+            out.append(f"if (rt_fpu_cond({FPU_CONDS.index(ins.cond)})) rt_fatal_at({hx(ins.addr)}, \"FTRAPcc\");")
+        elif op == "fsave":
+            if d.mode == "pd":
+                out.append(f"A({d.reg}) -= 28; rt_fpu_save(A({d.reg}));")
+            else:
+                at = self.addr(d, 4, out)
+                out.append(f"rt_fpu_save({at});")
+        elif op == "frestore":
+            if s.mode == "pi":
+                out.append(f"A({s.reg}) += rt_fpu_restore(A({s.reg}));")
+            else:
+                at = self.addr(s, 4, out)
+                out.append(f"rt_fpu_restore({at});")
+        elif op == "fmovectl":
+            self.fpu_control(ins, out)
+        elif op == "fmovemfp":
+            self.fpu_movem_data(ins, out)
         elif op in ("movec", "move_usp"):
             out.append("/* privileged register move ignored */")
         else:

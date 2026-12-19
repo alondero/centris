@@ -205,7 +205,7 @@ class Analysis:
             nxt = a + ins.length
             op = ins.op
             succ = []
-            if op == "bcc" or op == "dbcc":
+            if op in ("bcc", "dbcc", "fbcc", "fdbcc"):
                 succ = [nxt, ins.target]
                 f.branch_targets.add(ins.target)
             elif op == "bra":

@@ -7,7 +7,7 @@ new → survey → build → run with a script → fix what is missing → repea
 The commands below assume this library is checked out at `D:\src\centris` and the new project
 sits beside it at `D:\src\crystalquest`. Adjust the paths to suit. On Linux, use `.venv/bin/python`
 (or `python3`) and POSIX paths instead; on Linux the build needs gcc/clang, `pkg-config`, SDL2 and
-FreeType development files, and the executable has no `.exe` suffix.
+FreeType development files and `unar` for StuffIt extraction; the executable has no `.exe` suffix.
 
 ## 1. Look inside your copy
 

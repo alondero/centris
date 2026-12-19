@@ -1,11 +1,12 @@
-"""Download The Unarchiver's command-line tools (unar/lsar) for Windows.
+"""Find The Unarchiver's command-line tools (unar/lsar).
 
 StuffIt compression is only practically decodable with unar, so archive extraction uses it.
-The download is cached in tools/unar and verified against a SHA-256.
+Windows downloads a cached copy verified against a SHA-256; other hosts use the system package.
 """
 import hashlib
 import io
 import os
+import shutil
 import sys
 import urllib.request
 import zipfile
@@ -13,6 +14,7 @@ import zipfile
 URL = "https://cdn.theunarchiver.com/downloads/unarWindows.zip"
 SHA256 = "61a6b299606282f72f51c278801eac11d3dccfac83e2d68bccce33539912e0dd"
 DEST = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools", "unar")
+WINDOWS = os.name == "nt"
 
 
 def unar_path():
@@ -20,6 +22,11 @@ def unar_path():
 
 
 def ensure_unar():
+    if not WINDOWS:
+        found = shutil.which("unar")
+        if found:
+            return found
+        raise LookupError("unar not found: install The Unarchiver's unar package")
     if os.path.exists(unar_path()):
         return unar_path()
     print(f"fetching {URL}")
