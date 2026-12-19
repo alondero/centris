@@ -964,27 +964,35 @@ void plat_win_set_main(int id) {
     }
 }
 
-/* Mac global coordinates to a host window's client pixels: scaled 1:1 when windowed, or mapped
- * through the fitted full-screen view. */
-static void host_mac_to_client(const HostWin *hw, int h, int v, int *x, int *y) {
+/* Mac global coordinates to desktop screen pixels: mapped from the Mac screen origin when no
+ * sized host window is available, or from the window's client area (scaled 1:1 when windowed, or
+ * through the fitted full-screen view). */
+static void host_mac_to_screen(const HostWin *hw, int h, int v, int *x, int *y) {
     if (!hw || hw->pw <= 0 || hw->ph <= 0) {
         *x = screen_x + h * scale;
         *y = screen_y + v * scale;
         return;
     }
+    int cx, cy, mapped = 0;
     if (hw->fullscreen) {
         RECT cr;
         int dx = 0, dy = 0, dw = 0, dh = 0;
         GetClientRect(hw->hwnd, &cr);
         if (dest_rect(hw, cr, &dx, &dy, &dw, &dh) && dw > 0 && dh > 0) {
             double sx = (double)dw / hw->pw, sy = (double)dh / hw->ph;
-            *x = dx + (int)((h - hw->content.left) * sx + 0.5);
-            *y = dy + (int)((v - hw->content.top) * sy + 0.5);
-            return;
+            cx = dx + (int)((h - hw->content.left) * sx + 0.5);
+            cy = dy + (int)((v - hw->content.top) * sy + 0.5);
+            mapped = 1;
         }
     }
-    *x = (h - hw->content.left) * scale;
-    *y = (v - hw->content.top) * scale;
+    if (!mapped) {
+        cx = (h - hw->content.left) * scale;
+        cy = (v - hw->content.top) * scale;
+    }
+    POINT p = {cx, cy};
+    ClientToScreen(hw->hwnd, &p);
+    *x = p.x;
+    *y = p.y;
 }
 
 /* A drop-down list below the control (above it near the bottom of the desktop), never covering
@@ -999,17 +1007,8 @@ int plat_popup_menu(uint32_t m, Rect control, int cur) {
     HostWin *oh = host_of(owner);
     if (!oh) oh = host(main_id);
     int x1, y1, x2, y2;
-    host_mac_to_client(oh, control.left, control.top, &x1, &y1);
-    host_mac_to_client(oh, control.right, control.bottom, &x2, &y2);
-    if (oh) {
-        POINT p1 = {x1, y1}, p2 = {x2, y2};
-        ClientToScreen(oh->hwnd, &p1);
-        ClientToScreen(oh->hwnd, &p2);
-        x1 = p1.x;
-        y1 = p1.y;
-        x2 = p2.x;
-        y2 = p2.y;
-    }
+    host_mac_to_screen(oh, control.left, control.top, &x1, &y1);
+    host_mac_to_screen(oh, control.right, control.bottom, &x2, &y2);
     ReleaseCapture();
     TPMPARAMS tp = {sizeof tp, {x1, y1, x2, y2}};
     int cmd = (int)TrackPopupMenuEx(pm, TPM_RETURNCMD | TPM_NONOTIFY | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_VERTICAL |
@@ -1026,6 +1025,7 @@ static void post_part(HostWin *hw, int part, uint32_t result) {
 }
 
 static void host_moved(HostWin *hw) {
+    if (hw->fullscreen) return;
     POINT o = {0, 0};
     ClientToScreen(hw->hwnd, &o);
     if (host_id(hw) == main_id) {
