@@ -301,9 +301,7 @@ void t_TEDelete(uint32_t op) {
     if (a != b) replace_range(h, a, b, NULL, 0);
 }
 
-void t_TECopy(uint32_t op) {
-    (void)op;
-    uint32_t h = pop_l();
+static void copy_to_scrap(uint32_t h) {
     int a, b;
     sel_bounds(h, &a, &b);
     uint32_t sh = RD32(LM_TEScrpHandle);
@@ -314,6 +312,20 @@ void t_TECopy(uint32_t op) {
     mm_set_handle_size(sh, b - a);
     memcpy(mem + deref(sh), mem + te_text(h) + a, b - a);
     WR16(LM_TEScrpLength, (uint16_t)(b - a));
+}
+
+void t_TECopy(uint32_t op) {
+    (void)op;
+    copy_to_scrap(pop_l());
+}
+
+void t_TECut(uint32_t op) {
+    (void)op;
+    uint32_t h = pop_l();
+    copy_to_scrap(h);
+    int a, b;
+    sel_bounds(h, &a, &b);
+    if (a != b) replace_range(h, a, b, NULL, 0);
 }
 
 void t_TEPaste(uint32_t op) {
@@ -563,6 +575,7 @@ void te_register(void) {
     TB(0xA9DC, t_TEKey);
     TB(0xA9D7, t_TEDelete);
     TB(0xA9D5, t_TECopy);
+    TB(0xA9D6, t_TECut);
     TB(0xA9DB, t_TEPaste);
     TB(0xA9D8, t_TEActivate);
     TB(0xA9D9, t_TEDeactivate);

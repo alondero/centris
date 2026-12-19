@@ -311,6 +311,10 @@ const char *plat_data_dir(void);
 void host_mac_path(const char *name, char *out, int max);
 void file_set_volume(int16_t vref);
 int plat_file_dialog(int save, const char *prompt, const char *defname, char *out, int outlen);
+/* Host alert dialog: type 0 stop, 1 note, 2 caution, 3 plain. buttons is up to three
+ * labels; default_button is 1-based. Returns the 1-based button chosen. */
+int plat_alert(int type, const char *title, const char *text,
+               const char *const *buttons, int nbuttons, int default_button);
 void plat_sleep_ms(int ms);
 uint64_t plat_microseconds(void);
 void plat_clipboard_set(const char *mac_text, int n);

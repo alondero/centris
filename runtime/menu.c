@@ -181,16 +181,26 @@ static uint32_t menu_select(Point start) {
 }
 
 /* ---- traps ------------------------------------------------------------------------------------ */
+static uint32_t load_menu(int16_t id) {
+    uint32_t len;
+    const uint8_t *d = rsrc_raw(FOURCC('M', 'E', 'N', 'U'), id, &len);
+    if (!d) return 0;
+    uint32_t m = mm_new_handle_from(d, len);
+    calc_size(m);
+    return m;
+}
+
+static uint32_t menu_bar_handle(void) {
+    uint32_t h = mm_new_handle((uint32_t)nbar * 4);
+    uint32_t p = deref(h);
+    for (int i = 0; i < nbar; i++) WR32(p + 4 * i, bar[i]);
+    return h;
+}
+
 void t_InitMenus(uint32_t op) { (void)op; nbar = 0; hilited_id = 0; plat_menu_changed(); }
 void t_GetMenu(uint32_t op) {
     (void)op;
-    int16_t id = pop_w();
-    uint32_t len;
-    const uint8_t *d = rsrc_raw(FOURCC('M', 'E', 'N', 'U'), id, &len);
-    if (!d) { ret_l(0); return; }
-    uint32_t m = mm_new_handle_from(d, len);
-    calc_size(m);
-    ret_l(m);
+    ret_l(load_menu(pop_w()));
 }
 void t_NewMenu(uint32_t op) {
     (void)op;
@@ -353,8 +363,40 @@ void t_SetMenuItemText(uint32_t op) {
 void t_CountMItems(uint32_t op) { (void)op; ret_w((uint16_t)count_items(pop_l())); }
 void t_MenuSelect(uint32_t op) { (void)op; Point p = pt_from_l(pop_l()); ret_l(menu_select(p)); }
 void t_MenuKey(uint32_t op) { (void)op; int ch = pop_char(); ret_l(menu_key(ch)); }
-void t_SetMenuBar(uint32_t op) { (void)op; pop_l(); }
-void t_GetMenuBar(uint32_t op) { (void)op; ret_l(mm_new_handle(4)); }
+void t_GetMenuBar(uint32_t op) { (void)op; ret_l(menu_bar_handle()); }
+void t_GetNewMBar(uint32_t op) {
+    (void)op;
+    int16_t id = pop_w();
+    uint32_t len;
+    const uint8_t *d = rsrc_raw(FOURCC('M', 'B', 'A', 'R'), id, &len);
+    if (!d || len < 2) { ret_l(0); return; }
+    int count = ((int)d[0] << 8) | d[1];
+    if (count < 0 || 2 + 2 * count > (int)len) count = ((int)len - 2) / 2;
+    nbar = 0;
+    hilited_id = 0;
+    for (int i = 0; i < count && nbar < MAXMENUS; i++) {
+        int16_t mid = (int16_t)(((uint16_t)d[2 + 2 * i] << 8) | d[3 + 2 * i]);
+        uint32_t mh = load_menu(mid);
+        if (mh) bar[nbar++] = mh;
+    }
+    plat_menu_changed();
+    ret_l(menu_bar_handle());
+}
+void t_SetMenuBar(uint32_t op) {
+    (void)op;
+    uint32_t ml = pop_l();
+    nbar = 0;
+    hilited_id = 0;
+    if (ml && deref(ml)) {
+        uint32_t count = mm_handle_size(ml) / 4;
+        uint32_t p = deref(ml);
+        for (uint32_t i = 0; i < count && nbar < MAXMENUS; i++) {
+            uint32_t mh = RD32(p + 4 * i);
+            if (mh) bar[nbar++] = mh;
+        }
+    }
+    plat_menu_changed();
+}
 
 void menu_register(void) {
     TB(0xA930, t_InitMenus);
@@ -387,6 +429,7 @@ void menu_register(void) {
     TB(0xA93E, t_MenuKey);
     TB(0xA93C, t_SetMenuBar);
     TB(0xA93B, t_GetMenuBar);
+    TB(0xA9C0, t_GetNewMBar);
 }
 
 /* ---- popup menus ------------------------------------------------------------------------------ */

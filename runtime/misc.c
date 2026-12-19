@@ -316,6 +316,125 @@ void t_PrGlue(uint32_t op) {
     rt_fatal("printing is not supported (PrGlue selector %08X)", RD32(A(7)));
 }
 
+void t_Unimplemented(uint32_t op) {
+    (void)op;
+    rt_fatal("unimplemented Toolbox trap A89F");
+}
+
+void t_LoadSeg(uint32_t op) {
+    (void)op;
+    int16_t seg = pop_w();
+    if (rt_trace_traps) rt_log("LoadSeg(%d)", seg);
+}
+
+void t_UnloadSeg(uint32_t op) {
+    (void)op;
+    uint32_t ptr = pop_l();
+    if (rt_trace_traps) rt_log("UnloadSeg(%08X)", ptr);
+}
+
+void t_GetAppParms(uint32_t op) {
+    (void)op;
+    uint32_t aph = pop_l(), rnp = pop_l(), namep = pop_l();
+    if (namep) {
+        int n = RD8(LM_CurApName);
+        WR8(namep, (uint16_t)n);
+        for (int i = 0; i < n; i++) WR8(namep + 1 + i, RD8(LM_CurApName + 1 + i));
+    }
+    if (rnp) WR16(rnp, RD16(LM_CurApRefNum));
+    if (aph) WR32(aph, 0);
+}
+
+/* ---- remaining standard OS traps ------------------------------------------------------------ */
+static void pb_noerr_trap(uint32_t op) {
+    (void)op;
+    uint32_t pb = A(0);
+    if (pb) WR16(pb + 16, noErr);
+    D(0) = noErr;
+}
+
+static void t_Control(uint32_t op) {
+    (void)op;
+    uint32_t pb = A(0);
+    if (pb) WR16(pb + 16, (uint16_t)-17);
+    D(0) = (uint32_t)(int32_t)-17; /* controlErr */
+}
+
+static void t_Status(uint32_t op) {
+    (void)op;
+    uint32_t pb = A(0);
+    if (pb) WR16(pb + 16, (uint16_t)-18);
+    D(0) = (uint32_t)(int32_t)-18; /* statusErr */
+}
+
+static void t_KillIO(uint32_t op) {
+    (void)op;
+    uint32_t pb = A(0);
+    if (pb) WR16(pb + 16, noErr);
+    D(0) = noErr;
+}
+
+static void t_SetDateTime(uint32_t op) {
+    (void)op;
+    WR32(LM_Time, D(0));
+    D(0) = noErr;
+}
+
+static void t_DrvrRemove(uint32_t op) {
+    (void)op;
+    int16_t ref = (int16_t)D(0);
+    uint32_t t = unit_table();
+    for (int u = 0; u < UNIT_ENTRIES; u++) {
+        uint32_t h = RD32(t + 4 * u);
+        if (!h) continue;
+        uint32_t dce = deref(h);
+        if (dce && (int16_t)RD16(dce + DCE_REFNUM) == ref) {
+            WR32(t + 4 * u, 0);
+            mm_dispose_handle(h);
+        }
+    }
+    D(0) = noErr;
+}
+
+static void t_RelString(uint32_t op) {
+    uint32_t a = A(0), b = A(1);
+    int na = (int)((D(0) >> 16) & 0xFFFF), nb = (int)(D(0) & 0xFFFF);
+    int n = na < nb ? na : nb, cmp = 0;
+    int casesig = (op & 0x0400) != 0;
+    int diacsig = (op & 0x0200) != 0;
+    (void)diacsig;
+    for (int i = 0; i < n; i++) {
+        int ca = RD8(a + i), cb = RD8(b + i);
+        if (!casesig) { if (ca >= 'A' && ca <= 'Z') ca += 32; if (cb >= 'A' && cb <= 'Z') cb += 32; }
+        if (ca != cb) { cmp = ca < cb ? -1 : 1; break; }
+    }
+    if (!cmp && na != nb) cmp = na < nb ? -1 : 1;
+    D(0) = (uint32_t)(int32_t)cmp;
+}
+
+static void t_HSetRBit(uint32_t op) {
+    (void)op;
+    uint32_t h = A(0);
+    if (h) mm_set_state(h, (uint8_t)(mm_get_state(h) | 0x20));
+}
+
+static void t_HClrRBit(uint32_t op) {
+    (void)op;
+    uint32_t h = A(0);
+    if (h) mm_set_state(h, (uint8_t)(mm_get_state(h) & ~0x20));
+}
+
+static void t_InitZone(uint32_t op) { (void)op; D(0) = 0; }
+static void t_InitApplZone(uint32_t op) { (void)op; D(0) = 0; }
+static void t_InitUtil(uint32_t op) { (void)op; D(0) = noErr; }
+static void t_InitQueue(uint32_t op) { (void)op; D(0) = 0; }
+static void t_SetGrowZone(uint32_t op) { (void)op; }
+static void t_PurgeMem(uint32_t op) { (void)op; }
+static void t_AddDrive(uint32_t op) { (void)op; }
+static void t_ReadParam(uint32_t op) { (void)op; D(0) = noErr; }
+static void t_WriteParam(uint32_t op) { (void)op; D(0) = noErr; }
+static void t_ReadXPRam(uint32_t op) { (void)op; D(0) = noErr; }
+
 void os_register(void) {
     TB(0xA046, t_GetTrapAddress);
     TB(0xA047, t_SetTrapAddress);
@@ -323,6 +442,34 @@ void os_register(void) {
     TB(0xA0BD, t_CacheFlush);
     TB(0xA03D, t_DrvrInstall);
     TB(0xA039, t_ReadDateTime);
+    TB(0xA004, t_Control);
+    TB(0xA005, t_Status);
+    TB(0xA006, t_KillIO);
+    TB(0xA00B, pb_noerr_trap);
+    TB(0xA00E, pb_noerr_trap);
+    TB(0xA00F, pb_noerr_trap);
+    TB(0xA010, pb_noerr_trap);
+    TB(0xA016, t_InitQueue);
+    TB(0xA017, pb_noerr_trap);
+    TB(0xA019, t_InitZone);
+    TB(0xA02C, t_InitApplZone);
+    TB(0xA035, pb_noerr_trap);
+    TB(0xA037, t_ReadParam);
+    TB(0xA038, t_WriteParam);
+    TB(0xA03A, t_SetDateTime);
+    TB(0xA03E, t_DrvrRemove);
+    TB(0xA03F, t_InitUtil);
+    TB(0xA041, pb_noerr_trap);
+    TB(0xA042, pb_noerr_trap);
+    TB(0xA043, pb_noerr_trap);
+    TB(0xA045, pb_noerr_trap);
+    TB(0xA04B, t_SetGrowZone);
+    TB(0xA04D, t_PurgeMem);
+    TB(0xA04E, t_AddDrive);
+    TB(0xA050, t_RelString);
+    TB(0xA051, t_ReadXPRam);
+    TB(0xA067, t_HSetRBit);
+    TB(0xA068, t_HClrRBit);
 }
 
 void misc_register(void) {
@@ -347,4 +494,8 @@ void misc_register(void) {
     TB(0xA9FF, t_Debugger);
     TB(0xABFF, t_DebugStr);
     TB(0xA8FD, t_PrGlue);
+    TB(0xA89F, t_Unimplemented);
+    TB(0xA9F0, t_LoadSeg);
+    TB(0xA9F1, t_UnloadSeg);
+    TB(0xA9F5, t_GetAppParms);
 }

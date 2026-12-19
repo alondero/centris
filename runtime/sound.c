@@ -304,6 +304,22 @@ void t_SndPlay(uint32_t op) {
     ret_w(0);
 }
 
+void t_SndAddModifier(uint32_t op) {
+    (void)op;
+    pop_l();
+    pop_w();
+    pop_l();
+    pop_l();
+    ret_w(0);
+}
+
+void t_SndControl(uint32_t op) {
+    (void)op;
+    pop_l();
+    pop_w();
+    ret_w(0);
+}
+
 void t_SndDoCommand(uint32_t op) {
     (void)op;
     pop_bool();
@@ -322,9 +338,54 @@ void t_SndDoCommand(uint32_t op) {
     ret_w(0);
 }
 
+/* Sound Manager trap A800 selects the routine in the high word of D0 and passes its
+ * arguments in Pascal form. The common version and status calls cover startup checks. */
+void t_SoundDispatch(uint32_t op) {
+    (void)op;
+    uint32_t raw = D(0);
+    uint32_t selector = raw >> 16;
+    if (!selector) selector = raw & 0xFFFF;
+    switch (selector) {
+    case 0x000C: /* SndSoundManagerVersion */
+    case 0x0010: /* MACEVersion */
+    case 0x0014: /* SPBVersion */
+        D(0) = 0x00030001u;
+        ret_l(0x00030001u);
+        break;
+    case 0x0018: /* SndGetSysBeepState */
+        pop_l();
+        break;
+    case 0x011C: /* SndSetSysBeepState */
+        pop_w();
+        ret_w(0);
+        break;
+    case 0x0510: /* SndChannelStatus */
+        pop_l();
+        pop_w();
+        pop_l();
+        ret_w(0);
+        break;
+    case 0x0314: /* SndManagerStatus */
+        pop_l();
+        pop_w();
+        ret_w(0);
+        break;
+    case 0x0218: /* alternate SndGetSysBeepState selector spelling */
+        pop_l();
+        break;
+    default:
+        if (rt_trace_traps) rt_log("SoundDispatch selector %08X not implemented", D(0));
+        D(0) = 0;
+        break;
+    }
+}
+
 void t_SysBeep(uint32_t op) { (void)op; pop_w(); plat_beep(); }
 
 void sound_register(void) {
+    TB(0xA800, t_SoundDispatch);
+    TB(0xA802, t_SndAddModifier);
+    TB(0xA806, t_SndControl);
     TB(0xA807, t_SndNewChannel);
     TB(0xA801, t_SndDisposeChannel);
     TB(0xA805, t_SndPlay);
