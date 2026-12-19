@@ -335,6 +335,34 @@ static uint32_t buf_finish_pict(Buf *b) {
     return mm_new_handle_from(b->b, (uint32_t)b->n);
 }
 
+static void buf_default_indexed_pixmap(Buf *b, Rect bounds, int rowBytes, int depth) {
+    buf_u16(b, (uint16_t)(0x8000 | rowBytes));
+    buf_rect(b, bounds);
+    buf_u16(b, 0); /* pmVersion */
+    buf_u16(b, 0); /* packType 0: default packing */
+    buf_u32(b, 0); /* packSize */
+    buf_u32(b, 0x00480000u); buf_u32(b, 0x00480000u);
+    buf_u16(b, 0); /* pixelType: indexed */
+    buf_u16(b, (uint16_t)depth);
+    buf_u16(b, 1); /* cmpCount */
+    buf_u16(b, (uint16_t)depth); /* cmpSize */
+    buf_u32(b, 0); buf_u32(b, 0); buf_u32(b, 0);
+}
+static void buf_device_ctab(Buf *b, const uint32_t *rgbs, int n) {
+    buf_u32(b, 0); buf_u16(b, 0x8000); buf_u16(b, (uint16_t)(n - 1));
+    for (int i = 0; i < n; i++) {
+        buf_u16(b, (uint16_t)i);
+        buf_u16(b, (uint16_t)(((rgbs[i] >> 16) & 0xFF) * 0x101));
+        buf_u16(b, (uint16_t)(((rgbs[i] >> 8) & 0xFF) * 0x101));
+        buf_u16(b, (uint16_t)((rgbs[i] & 0xFF) * 0x101));
+    }
+}
+static void buf_packbits_literal8_row(Buf *b, const uint8_t row[8]) {
+    buf_u8(b, 9); /* nine compressed bytes in this row */
+    buf_u8(b, 7); /* PackBits literal run of eight bytes */
+    buf_bytes(b, row, 8);
+}
+
 static uint32_t sel_trap(uint32_t trap, uint32_t sel, char ret, const char *sig, ...) {
     uint32_t save = cpu.a[7];
     if (ret == 'L' || ret == 'V') PUSH32(0);
@@ -498,7 +526,7 @@ static uint32_t make_pu_bits_pict(void) {
     buf_init(&b, store, sizeof store);
     Rect frame = mkrect(0, 0, 1, 8);
     buf_pict_begin(&b, frame, 1, 0x00480000u, 0x00480000u, frame);
-    buf_op(&b, 0x0090); buf_u16(&b, 8); buf_rect(&b, frame);
+    buf_op(&b, 0x0098); buf_u16(&b, 8); buf_rect(&b, frame);
     buf_rect(&b, frame); buf_rect(&b, frame); buf_u16(&b, 0);
     buf_u8(&b, 2); buf_u8(&b, 0xF9); buf_u8(&b, 0xFF);
     return buf_finish_pict(&b);
@@ -683,6 +711,76 @@ static void test_open_cpicture(void) {
     mm_dispose_ptr(prelim); mm_dispose_ptr(out); mm_dispose_ptr(rp);
 }
 
+static void test_pict_indexed_packbits_default(void) {
+    uint32_t main_gd = qd_get_device_list();
+    uint32_t out = mm_new_ptr(4), rp = mm_new_ptr(8);
+    Rect frame = mkrect(0, 0, 8, 8);
+    put_rect(rp, frame);
+    CHECK_EQ(new_gworld(out, 32, rp, 0, 0, 0), 0);
+    uint32_t port = RD32(out);
+    set_gworld(port, main_gd);
+    fill_port_rgb(port, 0xFFFFFF);
+
+    static const uint32_t rgbs[4] = {0xFFFFFF, 0xFF0000, 0x00FF00, 0x0000FF};
+    static const uint8_t row[8] = {1, 1, 1, 1, 2, 2, 2, 2};
+    uint8_t store[1024];
+    Buf b;
+    buf_init(&b, store, sizeof store);
+    buf_pict_begin(&b, frame, 1, 0x00480000u, 0x00480000u, frame);
+    buf_op(&b, 0x0098); /* PackBitsRect */
+    buf_default_indexed_pixmap(&b, frame, 8, 8);
+    buf_device_ctab(&b, rgbs, 4);
+    buf_rect(&b, frame); buf_rect(&b, frame); buf_u16(&b, 0); /* srcCopy */
+    for (int y = 0; y < 8; y++) buf_packbits_literal8_row(&b, row);
+    uint32_t pic = buf_finish_pict(&b);
+    uint32_t dstp = put_rect(mm_new_ptr(8), frame);
+    call_trap(0xA8F6, 'V', "LL", pic, dstp); /* DrawPicture */
+    CHECK_EQ(get_rgb_pixel(port, 0, 0), 0xFF0000);
+    CHECK_EQ(get_rgb_pixel(port, 3, 0), 0xFF0000);
+    CHECK_EQ(get_rgb_pixel(port, 4, 0), 0x00FF00);
+    CHECK_EQ(get_rgb_pixel(port, 7, 0), 0x00FF00);
+    CHECK_EQ(get_rgb_pixel(port, 0, 7), 0xFF0000);
+    CHECK_EQ(get_rgb_pixel(port, 7, 7), 0x00FF00);
+    call_trap(0xA8F5, 'V', "L", pic); /* KillPicture */
+    dispose_gworld(port);
+    mm_dispose_ptr(dstp); mm_dispose_ptr(out); mm_dispose_ptr(rp);
+}
+
+static void test_pict_pixpat_packbits_default(void) {
+    uint32_t main_gd = qd_get_device_list();
+    uint32_t out = mm_new_ptr(4), rp = mm_new_ptr(8);
+    Rect frame = mkrect(0, 0, 8, 8);
+    put_rect(rp, frame);
+    CHECK_EQ(new_gworld(out, 32, rp, 0, 0, 0), 0);
+    uint32_t port = RD32(out);
+    set_gworld(port, main_gd);
+    fill_port_rgb(port, 0xFFFFFF);
+
+    static const uint32_t rgbs[4] = {0xFFFFFF, 0xFF0000, 0x00FF00, 0x0000FF};
+    static const uint8_t row[8] = {1, 1, 1, 1, 2, 2, 2, 2};
+    uint8_t store[1024];
+    Buf b;
+    buf_init(&b, store, sizeof store);
+    buf_pict_begin(&b, frame, 1, 0x00480000u, 0x00480000u, frame);
+    buf_op(&b, 0x0014); /* FillPixPat */
+    buf_u16(&b, 1); /* colour pixel pattern */
+    for (int i = 0; i < 8; i++) buf_u8(&b, 0);
+    buf_default_indexed_pixmap(&b, frame, 8, 8);
+    buf_device_ctab(&b, rgbs, 4);
+    for (int y = 0; y < 8; y++) buf_packbits_literal8_row(&b, row);
+    buf_op(&b, 0x0034); buf_rect(&b, frame); /* FillRect */
+    uint32_t pic = buf_finish_pict(&b);
+    uint32_t dstp = put_rect(mm_new_ptr(8), frame);
+    call_trap(0xA8F6, 'V', "LL", pic, dstp); /* DrawPicture */
+    CHECK_EQ(get_rgb_pixel(port, 0, 0), 0xFF0000);
+    CHECK_EQ(get_rgb_pixel(port, 3, 0), 0xFF0000);
+    CHECK_EQ(get_rgb_pixel(port, 4, 0), 0x00FF00);
+    CHECK_EQ(get_rgb_pixel(port, 7, 7), 0x00FF00);
+    call_trap(0xA8F5, 'V', "L", pic); /* KillPicture */
+    dispose_gworld(port);
+    mm_dispose_ptr(dstp); mm_dispose_ptr(out); mm_dispose_ptr(rp);
+}
+
 static void test_pict_playback(void) {
     uint32_t main_gd = qd_get_device_list();
     uint32_t out = mm_new_ptr(4), rp = mm_new_ptr(8);
@@ -704,12 +802,12 @@ static void test_pict_playback(void) {
     buf_op(&b, 0x00A1); buf_u16(&b, (uint16_t)-2); buf_u16(&b, 2); buf_u8(&b, 'o'); buf_u8(&b, 'k');
     buf_op(&b, 0x001A); buf_u16(&b, 0); buf_u16(&b, 0); buf_u16(&b, 0);
     buf_op(&b, 0x001B); buf_u16(&b, 0xFFFF); buf_u16(&b, 0xFFFF); buf_u16(&b, 0xFFFF);
-    /* PackBits BitsRect: 8x8 black at top-left (rowBytes 8 triggers PackBits). */
-    buf_op(&b, 0x0090); buf_u16(&b, 8); buf_rect(&b, mkrect(0, 0, 8, 8));
+    /* PackBitsRect: 8x8 black bitmap at top-left. */
+    buf_op(&b, 0x0098); buf_u16(&b, 8); buf_rect(&b, mkrect(0, 0, 8, 8));
     buf_rect(&b, mkrect(0, 0, 8, 8)); buf_rect(&b, mkrect(0, 0, 8, 8)); buf_u16(&b, 0);
     for (int y = 0; y < 8; y++) { buf_u8(&b, 2); buf_u8(&b, 0xF9); buf_u8(&b, 0xFF); }
-    /* BitsRgn: 8x8 black into right half, mask limits it to the top four rows. */
-    buf_op(&b, 0x0091); buf_u16(&b, 8); buf_rect(&b, mkrect(0, 0, 8, 8));
+    /* PackBitsRgn: 8x8 black into right half, mask limits it to the top four rows. */
+    buf_op(&b, 0x0099); buf_u16(&b, 8); buf_rect(&b, mkrect(0, 0, 8, 8));
     buf_rect(&b, mkrect(0, 0, 8, 8)); buf_rect(&b, mkrect(0, 8, 8, 16)); buf_u16(&b, 0);
     buf_u16(&b, 10); buf_rect(&b, mkrect(0, 8, 4, 16));
     for (int y = 0; y < 8; y++) { buf_u8(&b, 2); buf_u8(&b, 0xF9); buf_u8(&b, 0xFF); }
@@ -758,10 +856,10 @@ static void test_pict_playback(void) {
     CHECK_EQ(get_rgb_pixel(port, 0, 0), 0xFFFFFF);
     CHECK_EQ(get_rgb_pixel(port, 12, 12), 0xFFFFFF);
     call_trap(0xA8F5, 'V', "L", pic);
-    /* Truncated BitsRect: no crash, nothing drawn. */
+    /* Truncated PackBitsRect: no crash, nothing drawn. */
     buf_init(&b, store, sizeof store);
     buf_pict_begin(&b, frame, 0, 0x00480000u, 0x00480000u, frame);
-    buf_op(&b, 0x0090); buf_u16(&b, 8); buf_rect(&b, mkrect(0, 0, 8, 8));
+    buf_op(&b, 0x0098); buf_u16(&b, 8); buf_rect(&b, mkrect(0, 0, 8, 8));
     buf_rect(&b, mkrect(0, 0, 8, 8)); buf_rect(&b, mkrect(0, 0, 8, 8)); buf_u16(&b, 0);
     buf_u8(&b, 2); buf_u8(&b, 0xF9);
     pic = mm_new_handle_from(store, (uint32_t)b.n);
@@ -769,10 +867,10 @@ static void test_pict_playback(void) {
     CHECK_EQ(get_rgb_pixel(port, 0, 0), 0xFFFFFF);
     CHECK_EQ(get_rgb_pixel(port, 12, 12), 0xFFFFFF);
     call_trap(0xA8F5, 'V', "L", pic);
-    /* Truncated region in BitsRgn. */
+    /* Truncated region in PackBitsRgn. */
     buf_init(&b, store, sizeof store);
     buf_pict_begin(&b, frame, 0, 0x00480000u, 0x00480000u, frame);
-    buf_op(&b, 0x0091); buf_u16(&b, 8); buf_rect(&b, mkrect(0, 0, 8, 8));
+    buf_op(&b, 0x0099); buf_u16(&b, 8); buf_rect(&b, mkrect(0, 0, 8, 8));
     buf_rect(&b, mkrect(0, 0, 8, 8)); buf_rect(&b, mkrect(0, 0, 8, 8)); buf_u16(&b, 0);
     buf_u16(&b, 64); buf_u16(&b, 0); buf_u16(&b, 0);
     pic = mm_new_handle_from(store, (uint32_t)b.n);
@@ -4125,6 +4223,8 @@ int main(void) {
     test_pict_roundtrip();
     test_open_cpicture();
     test_pict_playback();
+    test_pict_indexed_packbits_default();
+    test_pict_pixpat_packbits_default();
     test_seed_bitmaps();
     test_seed_colour();
     test_std_traps();

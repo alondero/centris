@@ -1615,7 +1615,7 @@ static int pict_read_pixpat(Pat *out, uint32_t p, uint32_t end, uint32_t *next) 
     uint8_t *pix = (uint8_t *)calloc(total + 16, 1);
     if (!pix) { if (ctab) mm_dispose_handle(ctab); *next = end; return 0; }
     int pack = packType;
-    if (pack == 0) pack = depth == 32 ? 4 : depth == 16 ? 3 : 1;
+    if (pack == 0) pack = depth == 32 ? 4 : 3;
     int ok = 1;
     if (rb < 8 || pack == 1) {
         if (p + total > end) ok = 0;
@@ -1861,8 +1861,9 @@ static int pict_bits(DrawCtx *c, uint32_t *pp, uint32_t end, int op, Rect picFra
         return 0;
     }
     int pack = packType;
-    if (!is_pm) pack = rb >= 8 ? 3 : 1; /* bitmap: PackBits scanlines once rowBytes >= 8 */
-    else if (pack == 0) pack = depth == 32 ? 4 : depth == 16 ? 3 : 1;
+    if (op == 0x90 || op == 0x91) pack = 1; /* BitsRect/BitsRgn are always unpacked */
+    else if (!is_pm) pack = 3;              /* bitmap PackBits scanlines */
+    else if (pack == 0) pack = depth == 32 ? 4 : 3;
     uint8_t *pix = (uint8_t *)calloc((size_t)alloc + 16, 1);
     if (!pix) {
         if (ctab) mm_dispose_handle(ctab);
