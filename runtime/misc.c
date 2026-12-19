@@ -266,9 +266,6 @@ static int curl_level;            /* 0 visible; positive = hidden that many time
 static int curl_obscured;         /* ObscureCursor until the mouse moves */
 static Point curl_last_mouse;
 static uint32_t curl_ccursor;     /* last colour cursor installed by SetCCursor */
-static Rect curl_shield;          /* last ShieldCursor rectangle */
-static Point curl_shield_offset;
-static int curl_shield_active;
 
 static void curl_arrow_data(uint32_t p) {
     memset(mem + p, 0, 68);
@@ -348,11 +345,8 @@ void t_ObscureCursor(uint32_t op) {
 }
 void t_ShieldCursor(uint32_t op) {
     (void)op;
-    uint32_t offset = pop_l();
-    uint32_t rectp = pop_l();
-    if (rectp) curl_shield = rd_rect(rectp);
-    curl_shield_offset = pt_from_l(offset);
-    curl_shield_active = 1;
+    (void)pop_l(); /* offset */
+    (void)pop_l(); /* shield rect */
     curl_ensure();
     curl_refresh();
 }

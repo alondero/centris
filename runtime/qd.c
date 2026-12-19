@@ -213,6 +213,13 @@ uint32_t classic_color(int32_t c) {
 /* ---- surfaces ---------------------------------------------------------------------- */
 static void qd_init_screen(void);
 
+/* Window, display and offscreen-GDevice pixels live in the pixel arena past the 24-bit
+ * Mac address space, so keep those addresses whole. Other guest addresses are masked like
+ * RD/WR. */
+static uint32_t guest_addr(uint32_t a) {
+    return (a >= LAYOUT_PIXELS_START && a < LAYOUT_PIXELS_END) ? a : (a & ADDR_MASK);
+}
+
 static Surface screen_surface(void) {
     qd_init_screen();
     Surface s;
@@ -228,10 +235,7 @@ static Surface surface_from_bits(uint32_t bm) {
     Surface s;
     uint32_t rb = RD16(bm + 4);
     if ((rb & 0xC000) == 0xC000) return surface_from_bits(deref(RD32(bm)));
-    /* Window, display and offscreen-GDevice pixels live in the pixel arena past the 24-bit
-     * Mac address space; keep those addresses whole. Anything else is masked like RD/WR. */
-    uint32_t base = RD32(bm);
-    s.base = (base >= LAYOUT_PIXELS_START && base < LAYOUT_PIXELS_END) ? base : (base & ADDR_MASK);
+    s.base = guest_addr(RD32(bm));
     s.bounds = rd_rect(bm + 6);
     if (rb & 0x8000) {
         s.rowBytes = rb & 0x3FFF;
@@ -450,10 +454,6 @@ static uint32_t source_mode_rgb(DrawCtx *c, int base, uint32_t src, uint32_t dst
 }
 
 static void put_rgb_raw(DrawCtx *c, int px, int py, uint32_t rgb) {
-    if (c->s.depth == 1) {
-        surf_put_raw(&c->s, px, py, rgb_to_raw(&c->s, rgb));
-        return;
-    }
     surf_put_raw(&c->s, px, py, rgb_to_raw(&c->s, rgb));
 }
 
@@ -479,9 +479,9 @@ void ctx_put_rgb(DrawCtx *c, int x, int y, uint32_t rgb, int mode) {
         return;
     }
     if (s->depth == 1) {
+        if (m == 36) { if (rgb != c->bk) ctx_put_bit(c, x, y, rgb_dark(rgb), 1); return; }
         if (m >= 32 && m <= 39) m = arith_revert_1bit(m);
         if (m >= 8 && m <= 15) m -= 8;
-        if (m == 36) { if (rgb != c->bk) ctx_put_bit(c, x, y, rgb_dark(rgb), 1); return; }
         ctx_put_bit(c, x, y, rgb_dark(rgb), m);
         return;
     }
@@ -522,7 +522,6 @@ void ctx_put_bit(DrawCtx *c, int x, int y, int bit, int mode) {
         if (hilite || m == 49) m = 2;
         else if (m >= 32 && m <= 39) m = arith_revert_1bit(m);
         if (m >= 8 && m <= 15) m -= 8;
-        if (m == 36) { if (bit) surf_put_raw(s, px, py, rgb_to_raw(s, c->fg)); return; }
         switch (m & 7) {
         case 0: surf_put_raw(s, px, py, rgb_to_raw(s, bit ? c->fg : c->bk)); break;
         case 1: if (bit) surf_put_raw(s, px, py, rgb_to_raw(s, c->fg)); break;
@@ -4046,8 +4045,7 @@ int qd_bitmap_to_region(uint32_t rgnh, uint32_t bm) {
     } else {
         rb &= 0x3FFF;
     }
-    uint32_t base = RD32(rec);
-    base = (base >= LAYOUT_PIXELS_START && base < LAYOUT_PIXELS_END) ? base : (base & ADDR_MASK);
+    uint32_t base = guest_addr(RD32(rec));
     Rect bounds = rd_rect(rec + 6);
     HRgn hr;
     hr_init(&hr);
@@ -5549,7 +5547,11 @@ void t_StdTxMeas(uint32_t op) {
     int num_v = numer.v ? numer.v : 1, den_v = denom.v ? denom.v : 1;
     int width = 0;
     if (byteCount > 0 && textp) {
-        width = text_width(family, size, face, mem + (textp & 0xFFFFFFu), byteCount);
+        uint32_t addr = guest_addr(textp);
+        int count = byteCount;
+        if ((uint64_t)addr + (uint64_t)count > LAYOUT_PIXELS_END)
+            count = (int)(LAYOUT_PIXELS_END - addr);
+        width = text_width(family, size, face, mem + addr, count);
     }
     width = width * num_h / den_h;
     int ascent = 0, descent = 0, widMax = 0, leading = 0;
@@ -6136,7 +6138,7 @@ uint32_t qd_update_gworld(uint32_t out, int depth, uint32_t bounds, uint32_t cta
     uint32_t old_pixels = RD32(oldpmp);
     uint32_t new_pixels = old_pixels;
     uint32_t result = 0;
-    int old_gdev = gi ? gi->gdev : RD32(oldport + PORT_SIZE);
+    uint32_t old_gdev = gi ? gi->gdev : RD32(oldport + PORT_SIZE);
     uint32_t new_gdev = gdev ? gdev : old_gdev;
 
     if (reallocpix) {
@@ -6357,10 +6359,15 @@ void qd_dispose_screen_buffer(uint32_t pm) {
             WR32(deref(pm), 0);
             WR32(deref(pm) + 42, 0);
         }
-        if (!gi->port) { gworld_unlink(gi); free(gi); }
+        if (!gi->port) {
+            gworld_unlink(gi);
+            free(gi);
+            if (mm_is_handle(pm)) mm_dispose_handle(pm);
+        }
     } else if (mm_is_handle(pm) && deref(pm)) {
         uint32_t pixels = RD32(deref(pm));
         if (pixels) { mm_dispose_ptr(pixels); WR32(deref(pm), 0); }
+        mm_dispose_handle(pm);
     }
 }
 

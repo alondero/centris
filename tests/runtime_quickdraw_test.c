@@ -1058,6 +1058,21 @@ static void test_std_traps(void) {
     CHECK_EQ((int)(int16_t)RD16(infop + 2), fd * 3);
     CHECK_EQ((int)(int16_t)RD16(infop + 4), fw * 3);
     CHECK_EQ((int)(int16_t)RD16(infop + 6), fl * 3);
+    /* StdTxMeas accepts a string in the pixel arena beyond the 24-bit address space. */
+    uint32_t page = display_draw_page();
+    CHECK(page >= LAYOUT_PIXELS_START && page < LAYOUT_PIXELS_END);
+    uint8_t p0 = (uint8_t)PX_RD8(page), p1 = (uint8_t)PX_RD8(page + 1);
+    PX_WR8(page, 'H'); PX_WR8(page + 1, 'i');
+    uint16_t ptw = (uint16_t)call_trap(0xA8ED, 'W', "WLLLL", 2, page, numerp, denomp, infop);
+    CHECK_EQ((int)(int16_t)ptw, basew * 2);
+    PX_WR8(page, p0); PX_WR8(page + 1, p1);
+    /* A byte count past the end of the pixel arena is clamped to memory that exists. */
+    uint32_t tail = LAYOUT_PIXELS_END - 2;
+    uint8_t t0 = (uint8_t)PX_RD8(tail), t1 = (uint8_t)PX_RD8(tail + 1);
+    PX_WR8(tail, 'H'); PX_WR8(tail + 1, 'i');
+    ptw = (uint16_t)call_trap(0xA8ED, 'W', "WLLLL", 100, tail, numerp, denomp, infop);
+    CHECK_EQ((int)(int16_t)ptw, basew * 2);
+    PX_WR8(tail, t0); PX_WR8(tail + 1, t1);
     /* StdGetPic / StdPutPic / StdComment on an open picture. */
     uint32_t f8 = put_rect(mm_new_ptr(8), mkrect(0, 0, 8, 8));
     uint32_t pic = call_trap(0xA8F3, 'L', "L", f8);
@@ -1214,12 +1229,14 @@ static void test_depths(void) {
     CHECK_EQ(get_pixels_state(sbpm), 0x40u);
     CHECK_EQ(pixmap_32bit(sbpm), display_depth() == 32);
     dispose_screen_buffer(sbpm);
+    CHECK_EQ(mm_handle_size(sbpm), 0u);
     WR32(gd_out, 0); WR32(pm_out, 0);
     CHECK_EQ(new_temp_screen_buffer(rp, 0, gd_out, pm_out), 0);
     uint32_t tbpm = RD32(pm_out);
     CHECK(tbpm != 0 && get_pix_base_addr(tbpm) != 0);
     CHECK_EQ(get_pixels_state(tbpm), 0);
     dispose_screen_buffer(tbpm);
+    CHECK_EQ(mm_handle_size(tbpm), 0u);
     mm_dispose_ptr(out); mm_dispose_ptr(pm_out); mm_dispose_ptr(gd_out);
     mm_dispose_ptr(gport_out); mm_dispose_ptr(ggdh_out); mm_dispose_ptr(rgb);
     mm_dispose_ptr(rp);
@@ -2739,12 +2756,14 @@ static void ppc_test_gworld(void) {
     CHECK_EQ(import_call("GetPixelsState", 'L', "L", sbpm), 0x40u);
     CHECK_EQ(import_call("PixMap32Bit", 'B', "L", sbpm), display_depth() == 32 ? 1u : 0u);
     import_call("DisposeScreenBuffer", 'V', "L", sbpm);
+    CHECK_EQ(mm_handle_size(sbpm), 0u);
     WR32(gd_out, 0); WR32(pm_out, 0);
     CHECK_EQ((int16_t)import_call("NewTempScreenBuffer", 'W', "LBLL", urp, 0, gd_out, pm_out), 0);
     uint32_t tbpm = RD32(pm_out);
     CHECK(tbpm != 0 && import_call("GetPixBaseAddr", 'L', "L", tbpm) != 0);
     CHECK_EQ(import_call("GetPixelsState", 'L', "L", tbpm), 0u);
     import_call("DisposeScreenBuffer", 'V', "L", tbpm);
+    CHECK_EQ(mm_handle_size(tbpm), 0u);
 
     mm_dispose_ptr(out); mm_dispose_ptr(rp); mm_dispose_ptr(gportp); mm_dispose_ptr(ggdhp);
     mm_dispose_ptr(rgbp); mm_dispose_ptr(uout); mm_dispose_ptr(urp);
@@ -3481,6 +3500,19 @@ static void ppc_test_text_and_std(void) {
     CHECK_EQ((int)(int16_t)RD16(infop + 2), fd * 3);
     CHECK_EQ((int)(int16_t)RD16(infop + 4), fw * 3);
     CHECK_EQ((int)(int16_t)RD16(infop + 6), fl * 3);
+    uint32_t page = display_draw_page();
+    CHECK(page >= LAYOUT_PIXELS_START && page < LAYOUT_PIXELS_END);
+    uint8_t p0 = (uint8_t)PX_RD8(page), p1 = (uint8_t)PX_RD8(page + 1);
+    PX_WR8(page, 'H'); PX_WR8(page + 1, 'i');
+    uint16_t ptw = (uint16_t)import_call("StdTxMeas", 'W', "WLLLL", 2, page, numerp, denomp, infop);
+    CHECK_EQ((int)(int16_t)ptw, basew * 2);
+    PX_WR8(page, p0); PX_WR8(page + 1, p1);
+    uint32_t tail = LAYOUT_PIXELS_END - 2;
+    uint8_t t0 = (uint8_t)PX_RD8(tail), t1 = (uint8_t)PX_RD8(tail + 1);
+    PX_WR8(tail, 'H'); PX_WR8(tail + 1, 'i');
+    ptw = (uint16_t)import_call("StdTxMeas", 'W', "WLLLL", 100, tail, numerp, denomp, infop);
+    CHECK_EQ((int)(int16_t)ptw, basew * 2);
+    PX_WR8(tail, t0); PX_WR8(tail + 1, t1);
 
     /* StdBits / CopyBits / CopyMask / CopyDeepMask and ScrollRect. */
     import_call("RGBForeColor", 'V', "L", fg_red);
@@ -4010,6 +4042,34 @@ static void test_ppc_imports(void) {
 }
 #endif
 
+static void test_1bit_transparent(void) {
+    /* Transparent mode on a 1-bit surface: pixels equal to the back colour leave the
+     * destination alone; other dark colours draw foreground bits. */
+    uint32_t pix = mm_new_ptr(8);
+    memset(mem + pix, 0, 8);
+    DrawCtx c;
+    memset(&c, 0, sizeof c);
+    c.s.base = pix;
+    c.s.rowBytes = 1;
+    c.s.depth = 1;
+    c.s.bounds = mkrect(0, 0, 1, 8);
+    c.fg = 0x000000;
+    c.bk = 0x000000;
+    ctx_put_rgb(&c, 0, 0, 0x000000, 36);
+    CHECK_EQ(bit_get(pix, 1, 0, 0), 0);
+    ctx_put_rgb(&c, 1, 0, 0x0000FF, 36);
+    CHECK_EQ(bit_get(pix, 1, 1, 0), 1);
+    bit_put(pix, 1, 2, 0, 1);
+    ctx_put_rgb(&c, 2, 0, 0x000000, 36);
+    CHECK_EQ(bit_get(pix, 1, 2, 0), 1);
+    ctx_put_bit(&c, 3, 0, 1, 36);
+    CHECK_EQ(bit_get(pix, 1, 3, 0), 1);
+    bit_put(pix, 1, 4, 0, 1);
+    ctx_put_bit(&c, 4, 0, 0, 36);
+    CHECK_EQ(bit_get(pix, 1, 4, 0), 1);
+    mm_dispose_ptr(pix);
+}
+
 int main(void) {
     screen_w = 800;
     screen_h = 600;
@@ -4017,6 +4077,7 @@ int main(void) {
     rt_init(true, 1, NULL);
     uint32_t globals = mm_new_ptr(512) + 256;
     call_trap(0xA86E, 'V', "L", globals);
+    test_1bit_transparent();
     test_depths();
     test_update_gworld();
     test_pict_roundtrip();
