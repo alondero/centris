@@ -1,7 +1,7 @@
 """Write the generated C for a recompiled program (shared by the 68k and PowerPC back ends)."""
 import os
 
-from . import traps
+from . import icon, traps
 
 
 class Writer:
@@ -76,10 +76,27 @@ def write_common(w, game, layout, blobs, rsrc_path):
     w.write("images.S", "\n".join(asm) + "\n")
     w.write("blobs.c", "\n".join(img) + "\n")
 
+    try:
+        with open(rsrc_path, "rb") as f:
+            icons = icon.application_icon(f.read())
+    except OSError:
+        icons = []
+
     init = game.init
     cfg = ['#include "runtime.h"', ""]
     if init:
         cfg.append(f"void {init}(void);")
+    for i, image in enumerate(icons):
+        cfg.append(f"static const uint8_t rt_app_icon_{i}[] = {{")
+        for off in range(0, len(image.rgba), 16):
+            cfg.append("    " + ", ".join(f"0x{b:02X}u" for b in image.rgba[off:off + 16]) + ",")
+        cfg.append("};")
+    if icons:
+        cfg.append("static const RtIcon rt_app_icons[] = {")
+        for i, image in enumerate(icons):
+            cfg.append(f"    {{ {image.width}, {image.height}, rt_app_icon_{i} }},")
+        cfg.append("};")
+        cfg.append("")
     cfg += [
         "const RtGame rt_game = {",
         f"    .name = {c_string(game.name)},",
@@ -91,6 +108,8 @@ def write_common(w, game, layout, blobs, rsrc_path):
         f"    .screen_depth = {game.screen_depth},",
         f"    .screen_w = {game.screen[0] if game.screen else 0},",
         f"    .screen_h = {game.screen[1] if game.screen else 0},",
+        f"    .icons = {'rt_app_icons' if icons else 'NULL'},",
+        f"    .icon_count = {len(icons)},"
         f"    .init = {init or 'NULL'},",
         "};",
     ]

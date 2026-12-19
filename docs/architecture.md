@@ -26,7 +26,8 @@ your copy of the game (.sit, disk image, ...)
 | `layout.py` | the emulated address space, shared with the runtime through the generated `layout.h` |
 | `m68k/` | 68000/68020: `program` (segments, jump table, A5 world), `decode`, `analyze` (functions, jump tables), `emit` |
 | `ppc/` | PowerPC: `decode`, `analyze` (relocations, import glue, transition vectors, switches), `emit` |
-| `gen.py` | files common to both CPUs: embedded images, trap names, the `rt_game` settings |
+| `icon.py` | extracts the application's Finder icon (the `BNDL` → `FREF` icon family, or an `icns` resource) from the resource fork |
+| `gen.py` | files common to both CPUs: embedded images, the application icon, trap names, the `rt_game` settings |
 | `build.py` | drives extract → generate → compile → link |
 | `runtime_check.py` | compiles the runtime without a game, for both CPU modes |
 | `survey.py` | which Toolbox calls a game uses, and which the runtime lacks |
@@ -129,7 +130,9 @@ the Mac menu bar as a real native menu bar (in-window on Linux), kept reachable 
 window is full-screen. Native window chrome does not move a Mac window frame: the host keeps the
 Mac screen origin at the main window's client origin after chrome, so secondary windows (dialogs,
 HUD panels) stay aligned with the main window's content. An untitled `plainDBox` (proc 2) window
-with no close box is presented as a borderless tool window rather than a captioned dialog.
+with no close box is presented as a borderless tool window rather than a captioned dialog. The
+application's Finder icon is extracted from its resource fork at build time and becomes each
+native window's taskbar and title-bar icon.
 
 Everything the runtime needs from the operating system goes through the `plat_*` functions
 declared in `runtime.h` (create/move/show a window, present its pixels, present full-screen

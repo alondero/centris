@@ -1011,6 +1011,7 @@ int plat_win_create(uint32_t macw, int proc, int go_away, const char *title) {
     hw->window = SDL_CreateWindow("", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, 100, 100, flags);
     syncing--;
     if (!hw->window) rt_fatal("cannot create an SDL window: %s", SDL_GetError());
+    if (app_icon_surface) SDL_SetWindowIcon(hw->window, app_icon_surface);
     hw->renderer = SDL_CreateRenderer(hw->window, -1, SDL_RENDERER_ACCELERATED);
     if (!hw->renderer) hw->renderer = SDL_CreateRenderer(hw->window, -1, 0);
     if (!hw->renderer) rt_fatal("cannot create an SDL renderer: %s", SDL_GetError());
@@ -1480,6 +1481,32 @@ void plat_set_ui_scale(int s) {
     }
 }
 
+/* ---- application icon ---------------------------------------------------------------------- */
+static SDL_Surface *app_icon_surface;
+
+static void create_app_icon_surface(void) {
+    if (!rt_game.icons || rt_game.icon_count <= 0) return;
+    const RtIcon *best = NULL;
+    int best_diff = 0;
+    for (int i = 0; i < rt_game.icon_count; i++) {
+        const RtIcon *ic = &rt_game.icons[i];
+        if (!ic->rgba || ic->width <= 0 || ic->height <= 0) continue;
+        int diff = ic->width > 48 ? ic->width - 48 : 48 - ic->width;
+        if (!best || diff < best_diff || (diff == best_diff && ic->width > best->width)) {
+            best = ic;
+            best_diff = diff;
+        }
+    }
+    if (!best) return;
+#if SDL_BYTEORDER == SDL_BIG_ENDIAN
+    Uint32 rmask = 0xFF000000u, gmask = 0x00FF0000u, bmask = 0x0000FF00u, amask = 0x000000FFu;
+#else
+    Uint32 rmask = 0x000000FFu, gmask = 0x0000FF00u, bmask = 0x00FF0000u, amask = 0xFF000000u;
+#endif
+    app_icon_surface = SDL_CreateRGBSurfaceFrom((void *)best->rgba, best->width, best->height, 32,
+                                               best->width * 4, rmask, gmask, bmask, amask);
+}
+
 void plat_init(bool headless, int sc) {
     plat_headless = headless;
     scale = sc >= 1 ? sc : 2;
@@ -1516,6 +1543,7 @@ void plat_init(bool headless, int sc) {
     mouse.h = (int16_t)(SCREEN_W / 2);
     mouse.v = (int16_t)(SCREEN_H / 2);
     if (headless) return;
+    create_app_icon_surface();
     SDL_StartTextInput();
 }
 
@@ -1523,6 +1551,10 @@ void plat_shutdown(void) {
     for (int i = 0; i < MAXHOST; i++)
         if (hosts[i].window) plat_win_destroy(i + 1);
     main_id = 0;
+    if (app_icon_surface) {
+        SDL_FreeSurface(app_icon_surface);
+        app_icon_surface = NULL;
+    }
     if (SDL_WasInit(SDL_INIT_VIDEO)) SDL_Quit();
 }
 
