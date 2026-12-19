@@ -316,6 +316,29 @@ void t_PrGlue(uint32_t op) {
     rt_fatal("printing is not supported (PrGlue selector %08X)", RD32(A(7)));
 }
 
+void t_BitTst(uint32_t op) {
+    (void)op;
+    uint32_t bit = pop_l(), ptr = pop_l();
+    uint32_t mask = 0x80u >> (bit & 7);
+    ret_bool((RD8(ptr + (bit >> 3)) & mask) != 0);
+}
+
+void t_BitSet(uint32_t op) {
+    (void)op;
+    uint32_t bit = pop_l(), ptr = pop_l();
+    uint32_t a = ptr + (bit >> 3);
+    WR8(a, RD8(a) | (0x80u >> (bit & 7)));
+}
+
+void t_BitClr(uint32_t op) {
+    (void)op;
+    uint32_t bit = pop_l(), ptr = pop_l();
+    uint32_t a = ptr + (bit >> 3);
+    WR8(a, RD8(a) & ~(0x80u >> (bit & 7)));
+}
+
+void t_LoadScrap(uint32_t op) { (void)op; ret_l(noErr); }
+
 void t_Unimplemented(uint32_t op) {
     (void)op;
     rt_fatal("unimplemented Toolbox trap A89F");
@@ -479,7 +502,11 @@ void misc_register(void) {
     TB(0xA9C2, t_SystemEdit);
     TB(0xA9B6, t_OpenDeskAcc);
     TB(0xA9B7, t_CloseDeskAcc);
+    TB(0xA9FB, t_LoadScrap);
     TB(0xA9FC, t_ZeroScrap);
+    TB(0xA85D, t_BitTst);
+    TB(0xA85E, t_BitSet);
+    TB(0xA85F, t_BitClr);
     TB(0xA9FE, t_PutScrap);
     TB(0xA9FD, t_GetScrap);
     TB(0xA850, t_InitCursor);

@@ -12,7 +12,8 @@ so every address is known when the code is recompiled:
 import struct
 
 from ..formats import rsrc
-from .decode import s16
+from . import flatload
+from .decode import DecodeError, Decoder, s16
 
 
 class Segment:
@@ -46,6 +47,7 @@ class Program:
         code = rsrc.by_type(self.resources, b"CODE")
         crel = rsrc.by_type(self.resources, b"CREL")
         strs = rsrc.by_type(self.resources, b"STRS")
+        data_resources = rsrc.by_type(self.resources, b"DATA")
         if 0 not in code:
             raise ValueError("no CODE 0 resource: not a 68k application")
         self.aztec = bool(crel) or bool(strs)
@@ -90,42 +92,153 @@ class Program:
             self.mdefs[mid] = Segment(None, base, data, mdef_id=mid)
             base = (base + len(data) + 0xFF) & ~0xFF
         self._all_segments = list(self.segments.values()) + list(self.mdefs.values())
+        self.flat = self._probe_flat(data_resources)
+        self.a5_image = None
+        if self.flat:
+            self._load_flat(*self.flat)
         self.code_end = base
         layout.fit_code(base)
 
-        self.jt = []  # list of (entry_index, call_address, target_address, segnum)
-        body = jt0[16:16 + self.jt_len]
-        self.jt_unloaded = bytes(body).ljust(self.jt_len, b"\0")
-        far_entries = False
-        for i in range(len(body) // 8):
-            entry = body[i * 8:i * 8 + 8]
-            if entry == b"\0\0\xff\xff\0\0\0\0":
-                far_entries = True
-                continue
-            w0, w1, w2, w3 = struct.unpack(">HHHH", entry)
-            far_entry = far_entries or w1 == 0xA9F0
-            if far_entry:
-                seg, off = w0, struct.unpack(">I", entry[4:])[0]
-            else:
-                off, seg = w0, w2
-            if seg not in self.segments:
-                continue
-            call = self.a5 + self.jt_off + i * 8 + 2
-            target_seg = self.segments[seg]
-            # Near-format jump-table offsets skip the four-byte header, even when they
-            # refer into a far-model segment. Far-format offsets are measured from the
-            # start of the segment (the first routine is normally at offset 0x28,
-            # immediately after the 40-byte header).
-            target = target_seg.base + off if far_entry else target_seg.base + 4 + off
-            self.jt.append((i, call, target, seg))
-        if not self.jt:
-            raise ValueError("empty jump table")
-        self.jt_by_call = {c: t for _, c, t, _ in self.jt}
-        self.entry_point = self.jt[0][2]
-        jt_a5_offsets = {(c - self.a5) & 0xFFFFFFFF for _, c, _, _ in self.jt}
-        for seg in far_segments:
-            self._apply_far_relocations(seg, jt_a5_offsets)
+        if not self.flat:
+            self.jt = []  # list of (entry_index, call_address, target_address, segnum)
+            body = jt0[16:16 + self.jt_len]
+            self.jt_unloaded = bytes(body).ljust(self.jt_len, b"\0")
+            far_entries = False
+            for i in range(len(body) // 8):
+                entry = body[i * 8:i * 8 + 8]
+                if entry == b"\0\0\xff\xff\0\0\0\0":
+                    far_entries = True
+                    continue
+                w0, w1, w2, w3 = struct.unpack(">HHHH", entry)
+                far_entry = far_entries or w1 == 0xA9F0
+                if far_entry:
+                    seg, off = w0, struct.unpack(">I", entry[4:])[0]
+                else:
+                    off, seg = w0, w2
+                if seg not in self.segments:
+                    continue
+                call = self.a5 + self.jt_off + i * 8 + 2
+                target_seg = self.segments[seg]
+                # Near-format jump-table offsets skip the four-byte header, even when they
+                # refer into a far-model segment. Far-format offsets are measured from the
+                # start of the segment (the first routine is normally at offset 0x28,
+                # immediately after the 40-byte header).
+                target = target_seg.base + off if far_entry else target_seg.base + 4 + off
+                self.jt.append((i, call, target, seg))
+            if not self.jt:
+                raise ValueError("empty jump table")
+            self.jt_by_call = {c: t for _, c, t, _ in self.jt}
+            self.entry_point = self.jt[0][2]
+            jt_a5_offsets = {(c - self.a5) & 0xFFFFFFFF for _, c, _, _ in self.jt}
+            for seg in far_segments:
+                self._apply_far_relocations(seg, jt_a5_offsets)
+
         self._apply_patches(patches)
+
+    def _probe_flat(self, data_resources):
+        """Return (FlatData, {segment: relocation streams}) for the compressed format, or None."""
+        if 0 not in data_resources or 1 not in self.segments:
+            return None
+        try:
+            flat = flatload.unpack_data(data_resources[0].data)
+        except ValueError:
+            return None
+        segments = {}
+        for num, seg in self.segments.items():
+            if num == 1:
+                continue
+            segments[num] = flatload.segment_relocations(seg.data)
+        if not segments:
+            return None
+        return flat, segments
+
+    def _flat_code1_base_global(self, code1, scan_len):
+        """A5-relative offset where CODE 1's loader stores its own base address."""
+        dec = Decoder(self.read16)
+        loaded = {}
+        pos = code1.base
+        end = code1.base + min(len(code1.data), scan_len)
+        while pos < end:
+            try:
+                ins = dec.decode(pos)
+            except DecodeError:
+                pos += 2
+                loaded.clear()
+                continue
+            if (ins.op == "lea" and ins.sz == 4 and ins.src.mode == "pcd"
+                    and ins.src.addr == code1.base and ins.dst.mode == "an"):
+                loaded[ins.dst.reg] = True
+            elif (ins.op == "move" and ins.sz == 4 and ins.src.mode == "an"
+                    and loaded.get(ins.src.reg) and ins.dst.mode == "d16"
+                    and ins.dst.reg == 5):
+                return ins.dst.disp
+            elif ins.dst is not None and ins.dst.mode == "an" and ins.dst.reg in loaded:
+                loaded.pop(ins.dst.reg, None)
+            pos += ins.length
+        raise ValueError("compressed loader does not store CODE 1 base in the A5 world")
+
+    def _load_flat(self, flat, segment_relocations):
+        """Apply the compressed format's loader statically and build its A5 world."""
+        code1 = self.segments[1]
+        for positions, addend in zip(flat.relocations, (self.a5, code1.base, code1.base), strict=True):
+            flatload.apply_relocations(code1.data, positions, addend)
+        for num, streams in segment_relocations.items():
+            seg = self.segments[num]
+            for positions, addend in zip(streams, (self.a5, code1.base, seg.base), strict=True):
+                flatload.apply_relocations(seg.data, positions, addend)
+
+        tables = []
+        table_end = self.above_a5
+        for num in sorted(segment_relocations):
+            data = self.segments[num].data
+            start = struct.unpack(">I", data[4:8])[0]
+            count = struct.unpack(">H", data[2:4])[0] + 1
+            tables.append((num, start, count))
+            table_end = max(table_end, start + count * 8)
+        self.above_a5 = table_end
+
+        image = bytearray(self.below_a5 + self.above_a5)
+        for dest, out in flat.chunks:
+            at = self.below_a5 + dest
+            if at < 0 or at + len(out) > len(image):
+                raise ValueError("compressed DATA writes outside the A5 world")
+            image[at:at + len(out)] = out
+
+        # CODE 1's startup stores its own base at an A5 global before running the program.
+        entry_offset = flat.relocations[1][0] - 2 if flat.relocations[1] else len(code1.data)
+        code1_disp = self._flat_code1_base_global(code1, entry_offset)
+        code1_global = self.below_a5 + code1_disp
+        if code1_global < 0 or code1_global + 4 > len(image):
+            raise ValueError("compressed loader's CODE 1 base global is outside the A5 world")
+        image[code1_global:code1_global + 4] = struct.pack(">I", code1.base)
+
+        self.jt = []
+        first_table = min(start for _, start, _ in tables)
+        last_table = max(start + count * 8 for _, start, count in tables)
+        for table_seg, start, count in tables:
+            for i in range(count):
+                pos = self.below_a5 + start + i * 8
+                raw = bytes(image[pos:pos + 8])
+                off = struct.unpack(">I", raw[2:6])[0]
+                segnum = table_seg
+                target = self.segments[segnum].base + off
+                image[pos:pos + 6] = struct.pack(">HI", 0x4EF9, target)
+                call = self.a5 + start + i * 8
+                entry_index = (start - first_table) // 8 + i
+                self.jt.append((entry_index, call, target, segnum))
+        self.jt_off = first_table
+        self.jt_len = last_table - first_table
+        self.jt_unloaded = bytes(self.jt_len)
+        self.jt_by_call = {c: t for _, c, t, _ in self.jt}
+        self.a5_image = bytes(image)
+
+        # The first relocated helper call in CODE 1 is the point where the original startup has
+        # finished loading and enters normal program initialization.  Start there: the memory image
+        # above already contains everything the earlier decompression and relocation steps produce.
+        if flat.relocations[1]:
+            self.entry_point = code1.base + flat.relocations[1][0] - 2
+        else:
+            self.entry_point = self.jt[0][2]
 
     def _decode_far_relocations(self, data, start, num, kind):
         if start == 0:

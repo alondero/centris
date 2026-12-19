@@ -338,6 +338,24 @@ void t_SndDoCommand(uint32_t op) {
     ret_w(0);
 }
 
+void t_SndDoImmediate(uint32_t op) {
+    (void)op;
+    uint32_t cmdp = pop_l(), ch = pop_l();
+    Chan *c = chan_of(ch);
+    if (!c) { ret_w((uint16_t)-205); return; }
+    int cmd = (int)RD16(cmdp);
+    if (rt_trace_traps) rt_log("SndDoImmediate cmd=%d param1=%d param2=%08X", cmd, (int16_t)RD16(cmdp + 2), RD32(cmdp + 4));
+    if (cmd == quietCmd || cmd == flushCmd) {
+        stop(c);
+        c->npending = 0;
+    } else if (cmd == callBackCmd) {
+        uint8_t bytes[8];
+        for (int i = 0; i < 8; i++) bytes[i] = (uint8_t)RD8(cmdp + i);
+        run_callback(c, bytes);
+    }
+    ret_w(0);
+}
+
 /* Sound Manager trap A800 selects the routine in the high word of D0 and passes its
  * arguments in Pascal form. The common version and status calls cover startup checks. */
 void t_SoundDispatch(uint32_t op) {
@@ -390,6 +408,6 @@ void sound_register(void) {
     TB(0xA801, t_SndDisposeChannel);
     TB(0xA805, t_SndPlay);
     TB(0xA803, t_SndDoCommand);
-    TB(0xA804, t_SndDoCommand);
+    TB(0xA804, t_SndDoImmediate);
     TB(0xA9C8, t_SysBeep);
 }

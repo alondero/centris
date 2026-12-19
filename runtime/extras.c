@@ -28,7 +28,7 @@ static void t_SysEnvirons(uint32_t op) {
     (void)op;
     uint32_t r = A(0);
     if (!r) { D(0) = (uint32_t)-50; return; }
-    memset(mem + r, 0, 32);
+    memset(mem + r, 0, 16);
     WR16(r, 2);
     WR16(r + 2, 9);
     WR16(r + 4, 0x0700);
@@ -202,7 +202,21 @@ static void t_GetCCursor(uint32_t op) {
 static void t_SetCCursor(uint32_t op) { (void)op; pop_l(); }
 static void t_HiliteColor(uint32_t op) { (void)op; pop_l(); }
 
-
+static void t_AliasDispatch(uint32_t op) {
+    (void)op;
+    if ((D(0) & 0xFFFF) == 0) {   /* FindFolder */
+        uint32_t dirid = pop_l(), vrefout = pop_l();
+        pop_uw();      /* createFolder */
+        pop_l();       /* folderType */
+        pop_w();       /* vRefNum */
+        if (vrefout) WR16(vrefout, 0xFFFF);
+        if (dirid) WR32(dirid, 2);
+        ret_w(noErr);
+        D(0) = 0;
+        return;
+    }
+    rt_fatal("AliasDispatch selector %04X not implemented", D(0) & 0xFFFF);
+}
 
 #define D_ITEMS 156
 static uint32_t mono_item_at(uint32_t d, int item) {
@@ -391,5 +405,6 @@ void extras_register(void) {
     TB(0xA9EE, t_Pack7);
     TB(0xA80B, t_PopUpMenuSelect);
     TB(0xA84F, t_SetItemCmd);
+    TB(0xA823, t_AliasDispatch);
     (void)no_stack_result;
 }

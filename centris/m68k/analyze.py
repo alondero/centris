@@ -1,5 +1,5 @@
 """Function discovery and control-flow recovery over the relocated code image."""
-from .decode import DecodeError, Decoder, s16
+from .decode import DecodeError, Decoder, s16, s32
 
 FLAG_NEUTRAL = {"addqa", "subqa", "adda", "suba", "lea", "movea"}
 NORETURN_TRAPS = {0xA9F4, 0xA9C9}  # ExitToShell, SysError
@@ -184,6 +184,74 @@ class Analysis:
         table = lea.src.addr
         return [table + s16(self.prog.read16(table + 2 * i)) for i in range(bound + 1)]
 
+    def pc_index_jump_table(self, jmp_addr, ea):
+        """Recognise cmp.w #N,Dn ; bhi default ; add.w Dn,Dn ;
+        move.w table(pc,Dn),Dn ; jmp table(pc,Dn)."""
+        if ea.mode != "pci" or ea.xscale != 1 or not ea.xreg or not ea.xreg.startswith("d"):
+            return None
+
+        def dec(addr):
+            try:
+                return self.dec.decode(addr)
+            except DecodeError:
+                return None
+
+        dreg = int(ea.xreg[1:])
+        load = dec(jmp_addr - 4)
+        if not (load and load.addr + load.length == jmp_addr
+                and load.op == "move" and load.sz == 2
+                and load.src.mode == "pci" and load.src.addr == ea.addr
+                and load.src.xreg == ea.xreg and load.src.xscale == ea.xscale
+                and load.dst.mode == "dn" and load.dst.reg == dreg):
+            return None
+        double = dec(load.addr - 2)
+        if not (double and double.addr + double.length == load.addr
+                and double.op == "add" and double.sz == 2
+                and double.src.mode == "dn" and double.dst.mode == "dn"
+                and double.src.reg == dreg and double.dst.reg == dreg):
+            return None
+        bound = None
+        for blen in (2, 4):
+            br = dec(double.addr - blen)
+            if not (br and br.addr + br.length == double.addr
+                    and br.op == "bcc" and br.cond == "hi"):
+                continue
+            cmpins = dec(br.addr - 4)
+            if (cmpins and cmpins.addr + cmpins.length == br.addr
+                    and cmpins.op == "cmp" and cmpins.sz == 2
+                    and cmpins.src.mode == "imm"
+                    and cmpins.dst.mode == "dn" and cmpins.dst.reg == dreg):
+                bound = cmpins.src.imm
+                break
+        if bound is None or bound > 1024:
+            return None
+        table = ea.addr
+        targets = []
+        for i in range(bound + 1):
+            word = self.prog.read16(table + 2 * i)
+            if word is None:
+                return None
+            target = (table + s16(word)) & 0xFFFFFFFF
+            if self.prog.segment_at(target) is None:
+                return None
+            targets.append(target)
+        return targets
+
+    def constant_pc_index_target(self, jmp_addr, ea):
+        if ea.mode != "pci" or not ea.xreg or not ea.xreg.startswith("d"):
+            return None
+        try:
+            prev = self.dec.decode(jmp_addr - 2)
+        except DecodeError:
+            return None
+        dreg = int(ea.xreg[1:])
+        if not (prev and prev.addr + prev.length == jmp_addr and prev.op == "moveq"
+                and prev.src.mode == "imm" and prev.dst.mode == "dn" and prev.dst.reg == dreg):
+            return None
+        index = s32(prev.src.imm) if ea.xlong else s16(prev.src.imm & 0xFFFF)
+        target = (ea.addr + index * ea.xscale) & 0xFFFFFFFF
+        return target if self.prog.segment_at(target) else None
+
     # ---- descent ------------------------------------------------------------------
     def build_function(self, entry, weak=False):
         f = Function(entry, weak)
@@ -245,13 +313,17 @@ class Analysis:
                     f.branch_targets.add(t)
                 elif kind:
                     calls.add(t)
-                elif ins.dst.mode == "ind":
-                    targets = self.inline_jump_table(a, ins.dst.reg)
+                elif ins.dst.mode in ("ind", "pci"):
+                    targets = (self.inline_jump_table(a, ins.dst.reg) if ins.dst.mode == "ind"
+                               else self.pc_index_jump_table(a, ins.dst))
+                    if not targets and ins.dst.mode == "pci":
+                        constant = self.constant_pc_index_target(a, ins.dst)
+                        targets = [constant] if constant is not None else None
                     if targets:
                         f.jump_tables[a] = targets
                         succ = list(targets)
                         f.branch_targets.update(targets)
-                    elif self.is_popped_return(a, ins.dst.reg):
+                    elif ins.dst.mode == "ind" and self.is_popped_return(a, ins.dst.reg):
                         f.popped_returns.add(a)
             elif op in ("rts", "rtd", "rte", "rtr", "illegal", "stop", "reset"):
                 pass
@@ -267,7 +339,7 @@ class Analysis:
         return calls
 
     def run(self, extra_entries=()):
-        strong = [t for _, _, t, _ in self.prog.jt] + list(self.extra_entries) + list(extra_entries)
+        strong = [self.prog.entry_point] + [t for _, _, t, _ in self.prog.jt] + list(self.extra_entries) + list(extra_entries)
         pending = list(dict.fromkeys(strong))
         while pending:
             e = pending.pop()

@@ -453,6 +453,39 @@ static void test_standard_traps(void) {
     CHECK_EQ((int16_t)RD16(pb + 24), 0);
     mm_dispose_ptr(pb);
 
+    /* AliasDispatch uses D0.W for the selector; stale high-word bits are ignored. */
+    uint32_t vrefout = mm_new_ptr(2), dirid = mm_new_ptr(4);
+    WR16(vrefout, 0);
+    WR32(dirid, 0);
+    uint32_t saved_d0 = cpu.d[0];
+    cpu.d[0] = 0xFFFF0000u;
+    CHECK_EQ(call_trap(0xA823, 'W', "WLWLL", 0, 0, 0, vrefout, dirid), 0);
+    cpu.d[0] = saved_d0;
+    CHECK_EQ((int16_t)RD16(vrefout), -1);
+    CHECK_EQ(RD32(dirid), 2u);
+    mm_dispose_ptr(vrefout);
+    mm_dispose_ptr(dirid);
+
+    /* PBGetVInfo/FSDispatch volume parameters report the 20-byte record they fill. */
+    uint32_t vpb = mm_new_ptr(64), vbuf = mm_new_ptr(32);
+    memset(mem + vpb, 0, 64);
+    memset(mem + vbuf, 0xAA, 32);
+    WR32(vpb + 32, vbuf);
+    WR32(vpb + 36, 32);
+    saved_a0 = cpu.a[0];
+    saved_d0 = cpu.d[0];
+    cpu.a[0] = vpb;
+    cpu.d[0] = 0x30;
+    TRAP(0xA060);
+    cpu.a[0] = saved_a0;
+    cpu.d[0] = saved_d0;
+    CHECK_EQ((int16_t)RD16(vpb + 16), 0);
+    CHECK_EQ(RD32(vpb + 40), 20u);
+    CHECK_EQ(RD16(vbuf), 1);
+    CHECK_EQ(RD32(vbuf + 2), 0u);
+    mm_dispose_ptr(vpb);
+    mm_dispose_ptr(vbuf);
+
     /* Sound Manager version selectors are passed in the low word for MACE/SPB. */
     saved_a7 = cpu.a[7];
     PUSH32(0);

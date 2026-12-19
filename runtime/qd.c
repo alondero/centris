@@ -3357,6 +3357,37 @@ void t_SetGDevice(uint32_t op) { (void)op; g_cur_gdevice_h = pop_l(); WR32(LM_Th
 void t_GetDeviceList(uint32_t op) { (void)op; ret_l(qd_get_device_list()); }
 void t_GetNextDevice(uint32_t op) { (void)op; ret_l(qd_get_next_device(pop_l())); }
 void t_GetMaxDevice(uint32_t op) { (void)op; ret_l(qd_get_max_device(pop_l())); }
+void t_SetEntries(uint32_t op) {
+    (void)op;
+    uint32_t table = pop_l();
+    int16_t count = pop_w(), start = pop_w();
+    qd_init_screen();
+    uint32_t gd = deref(g_cur_gdevice_h ? g_cur_gdevice_h : g_main_gdevice_h);
+    uint32_t pmh = gd ? RD32(gd + 22) : 0;
+    uint32_t pm = pmh ? deref(pmh) : 0;
+    uint32_t ct = pm ? RD32(pm + 42) : 0;
+    uint32_t cp = ct ? deref(ct) : 0;
+    if (!cp || !table || count < 0 || start < -1) return;
+    int n = (int16_t)RD16(cp + 6) + 1;
+    for (int i = 0; i <= count; i++) {
+        uint32_t src = table + (uint32_t)i * 8;
+        int index;
+        if (start == -1) {
+            index = (int16_t)RD16(src);
+            if (index < 0 || index >= n) continue;
+        } else {
+            index = start + i;
+            if (index >= n) break;
+        }
+        uint32_t dst = cp + 8 + (uint32_t)index * 8;
+        WR16(dst, (uint16_t)index);
+        WR16(dst + 2, RD16(src + 2));
+        WR16(dst + 4, RD16(src + 4));
+        WR16(dst + 6, RD16(src + 6));
+    }
+    WR32(cp, RD32(cp) + 1);
+}
+
 void t_GetCTable(uint32_t op) { (void)op; int16_t id = pop_w(); ret_l(make_ctab(id >= 8 ? 8 : id >= 4 ? 4 : id >= 2 ? 2 : 1)); }
 void t_DisposeCTable(uint32_t op) { (void)op; mm_dispose_handle(pop_l()); }
 
@@ -4898,6 +4929,7 @@ void qd_register(void) {
     TB(0xAA36, t_RealColor);
     TB(0xAA37, t_GetSubTable);
     TB(0xAA38, t_UpdatePixMap);
+    TB(0xAA3F, t_SetEntries);
     TB(0xAA40, t_QDError);
     TB(0xAA4E, t_SetStdCProcs);
     TB(0xAA4F, t_CalcCMask);
