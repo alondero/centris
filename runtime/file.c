@@ -2658,8 +2658,8 @@ void t_FSDispatch(uint32_t op) {
 
 /* ---- FSSpec and HighLevelFSDispatch ----------------------------------------------------- */
 static void make_spec_impl(int16_t vref, int32_t dirID, uint32_t pname, uint32_t spec) {
-    memset(spec ? &mem[spec & ADDR_MASK] : NULL, 0, spec ? 72 : 0);
     if (!spec) return;
+    memset(&mem[spec & ADDR_MASK], 0, 72);
     int vol = 0;
     const char *base = NULL;
     uint32_t base_id = 2;
