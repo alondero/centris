@@ -273,13 +273,14 @@ static void test_dialog_select(void) {
     CHECK_EQ(RD8(text_out), 1);
     CHECK_EQ(RD8(text_out + 1), 'x');
 
-    /* Key input in a disabled editable text item is not an item hit and leaves the text unchanged. */
+    /* Key input in a disabled editable text item edits the text without reporting an item hit. */
     call_trap(0xA97E, 'V', "LWWW", d, itemDisabledEdit, 0, 0); /* SelectDialogItemText */
     set_key_event(ev, 'y');
     expect_no_hit(ev, dialog_out, item_out, d);
     call_trap(0xA98D, 'V', "LWLLL", d, itemDisabledEdit, type_out, handle_out, rect_out); /* GetDialogItem */
     call_trap(0xA990, 'V', "LL", RD32(handle_out), text_out); /* GetDialogItemText */
-    CHECK_EQ(RD8(text_out), 0);
+    CHECK_EQ(RD8(text_out), 1);
+    CHECK_EQ(RD8(text_out + 1), 'y');
 
     /* A click in a non-front dialog is dispatched to the clicked dialog, not the front one. */
     uint32_t other = new_test_dialog_at(dialogTop + 220, dialogLeft + 300);

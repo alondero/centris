@@ -507,7 +507,8 @@ static int dialog_key_hit(uint32_t d, uint32_t msg, uint16_t mods) {
         if (ef) set_edit_field(d, ef, 1);
         return 0;
     }
-    if (!item_enabled(d, ef) || !edit_key(d, ef, ch)) return 0;
+    int handled = edit_key(d, ef, ch);
+    if (!handled || !item_enabled(d, ef)) return 0;
     return ef;
 }
 
