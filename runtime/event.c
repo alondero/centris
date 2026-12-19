@@ -25,7 +25,7 @@ void ticks_update(void) {
     if (plat_headless) WR32(LM_Time, 2082844800u + plat_ticks() / 60);
     else WR32(LM_Time, (uint32_t)(time(NULL) + 2082844800u + local_utc_offset()));
     uint32_t now = plat_uptime_ms();
-    if (plat_headless || now - last_pump_ms >= 30) {
+    if (plat_headless || now - last_pump_ms >= 15) {
         last_pump_ms = now;
         plat_pump(0);
         sound_idle();
@@ -259,6 +259,7 @@ void t_GetKeys(uint32_t op) {
 void t_TickCount(uint32_t op) {
     (void)op;
     if (plat_headless) idle(1);
+    else plat_maybe_present();
     ret_l(plat_ticks());
 }
 void t_Delay(uint32_t op) {

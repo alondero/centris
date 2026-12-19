@@ -1277,7 +1277,7 @@ void plat_pump(int wait_ms) {
         return;
     }
     if (menu_dirty) rebuild_menubar();
-    if (wait_ms > 0) plat_maybe_present();
+    plat_maybe_present();
     if (wait_ms > 0 && qhead == qtail) MsgWaitForMultipleObjects(0, NULL, FALSE, (DWORD)wait_ms, QS_ALLINPUT);
     MSG m;
     while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) {

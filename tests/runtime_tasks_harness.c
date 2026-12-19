@@ -5,6 +5,7 @@
 #include "runtime.h"
 
 void t_Delay(uint32_t op);
+void t_TickCount(uint32_t op);
 int ev_wait(uint16_t mask, uint32_t ev, uint32_t sleep_ticks);
 
 CPU cpu;
@@ -14,6 +15,7 @@ PPC ppc;
 #endif
 
 static uint64_t now_us;
+static int pump_calls, maybe_present_calls;
 static uint32_t callback_log[32];
 static int ncallbacks;
 static int saves, restores;
@@ -32,9 +34,13 @@ uint32_t plat_uptime_ms(void) { return (uint32_t)(now_us / 1000); }
 void display_tick(uint32_t ticks) { (void)ticks; }
 
 bool plat_headless = true;
-void plat_pump(int wait_ms) { now_us += (uint64_t)(wait_ms > 0 ? wait_ms : 1) * 1000u; }
+void plat_pump(int wait_ms) {
+    pump_calls++;
+    if (plat_headless) now_us += (uint64_t)(wait_ms > 0 ? wait_ms : 1) * 1000u;
+}
 void plat_sleep_ms(int ms) { now_us += (uint64_t)ms * 1000u; }
 void plat_present(void) {}
+void plat_maybe_present(void) { maybe_present_calls++; }
 void sound_idle(void) {}
 int plat_next_event(HostEvent *ev, int remove) { (void)ev; (void)remove; return 0; }
 int plat_auto_key(HostEvent *ev, int remove) { (void)ev; (void)remove; return 0; }
@@ -655,6 +661,35 @@ static int test_time_manager_catch_up_is_chronological(void) {
     return failures;
 }
 
+static int test_windowed_polling_presents_each_frame(void) {
+    plat_headless = false;
+    now_us = 50000000; /* 50 s */
+    int base_pumps = pump_calls;
+    ticks_update();
+    CHECK(pump_calls == base_pumps + 1, "ticks_update did not pump the windowed host");
+    ticks_update();
+    CHECK(pump_calls == base_pumps + 1, "ticks_update pumped again without 15 ms elapsed");
+    advance_us(14000);
+    ticks_update();
+    CHECK(pump_calls == base_pumps + 1, "ticks_update pumped before 15 ms elapsed");
+    advance_us(1000);
+    ticks_update();
+    CHECK(pump_calls == base_pumps + 2, "ticks_update did not pump the windowed host at 60 Hz");
+
+    int base_presents = maybe_present_calls;
+    t_TickCount(0xA975);
+    CHECK(maybe_present_calls == base_presents + 1,
+          "windowed TickCount did not ask the host to present dirty windows");
+
+    plat_headless = true;
+    int headless_presents = maybe_present_calls;
+    uint64_t before = now_us;
+    t_TickCount(0xA975);
+    CHECK(maybe_present_calls == headless_presents, "headless TickCount requested presentation");
+    CHECK(now_us == before + 1000, "headless TickCount did not advance one virtual millisecond");
+    return failures;
+}
+
 int main(void) {
     mem = (uint8_t *)calloc(LAYOUT_MEM_SIZE, 1);
     if (!mem) return 2;
@@ -674,6 +709,7 @@ int main(void) {
     test_time_manager_catch_up_is_chronological();
     test_extended_time_manager_prime_after_reinstall_waits();
     test_vbl_callback_removing_next_task_is_safe();
+    test_windowed_polling_presents_each_frame();
     free(mem);
     if (!failures) printf("ok\n");
     return failures ? 1 : 0;
