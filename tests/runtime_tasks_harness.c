@@ -28,6 +28,8 @@ static int tm_x_primes;
 
 uint64_t plat_microseconds(void) { return now_us; }
 uint32_t plat_ticks(void) { return (uint32_t)((now_us * 60) / 1000000); }
+uint32_t plat_uptime_ms(void) { return (uint32_t)(now_us / 1000); }
+void display_tick(uint32_t ticks) { (void)ticks; }
 
 bool plat_headless = true;
 void plat_pump(int wait_ms) { now_us += (uint64_t)(wait_ms > 0 ? wait_ms : 1) * 1000u; }
