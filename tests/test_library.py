@@ -1239,6 +1239,17 @@ class RuntimeCheckTest(unittest.TestCase):
         self.assertIn("compile failed", str(cm.exception))
         self.assertIn("boom", str(cm.exception))
 
+    def test_platform_pumps_present_dirty_windows_without_waiting(self):
+        for name in ("plat_host_win32.inc", "plat_host_posix.inc"):
+            with self.subTest(host=name):
+                with open(os.path.join(ROOT, "runtime", name), encoding="utf-8") as f:
+                    text = f.read()
+                start = text.index("void plat_pump(int wait_ms)")
+                body = text[start:start + 900]
+                self.assertIn("\n    plat_maybe_present();\n", body,
+                              "plat_pump must present dirty windows for zero-wait polls too")
+                self.assertNotIn("if (wait_ms > 0) plat_maybe_present()", body)
+
     def test_command_line_runs_the_check(self):
         from centris import cli, runtime_check
 

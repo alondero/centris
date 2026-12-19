@@ -1465,7 +1465,7 @@ void plat_pump(int wait_ms) {
         rebuild_menubar();
         if (host(main_id)) host(main_id)->dirty = 1;
     }
-    if (wait_ms > 0) plat_maybe_present();
+    plat_maybe_present();
     if (wait_ms > 0 && qhead == qtail) {
         SDL_Event ev;
         if (SDL_WaitEventTimeout(&ev, wait_ms)) {
