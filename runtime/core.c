@@ -260,6 +260,11 @@ int rt_main(int argc, char **argv) {
     bool headless = false;
     int scale = rt_game.default_scale;
     const char *script = NULL;
+    if (rt_game.screen_w > 0 && rt_game.screen_h > 0) {
+        screen_w = rt_game.screen_w;
+        screen_h = rt_game.screen_h;
+        screen_fixed = true;
+    }
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--headless")) headless = true;
         else if (!strcmp(argv[i], "--trace-traps")) rt_trace_traps = 1;

@@ -21,6 +21,7 @@
 bool plat_headless;
 static int scale = 2;
 static int desk_x, desk_y, desk_w, desk_h;
+static int screen_x, screen_y;   /* desktop pixels where Mac global (0, 0) lands */
 static double virtual_ms, boot_ms;
 static double host_t0_ms;
 static uint32_t last_present_ms;
@@ -306,6 +307,7 @@ typedef struct {
     uint32_t *conv;
     int conv_cap;
     int dirty;
+    int borderless;    /* untitled plainDBox panel without a close box */
     int enabled, visible;
     int pending_grow, pending_grow_w, pending_grow_h;
     Uint32 pending_grow_ms;
@@ -318,7 +320,7 @@ static int syncing;
 
 static HostWin *host(int id) { return id > 0 && id <= MAXHOST && hosts[id - 1].window ? &hosts[id - 1] : NULL; }
 static int host_id(const HostWin *hw) { return (int)(hw - hosts) + 1; }
-static int main_bar(const HostWin *hw) { return host_id(hw) == main_id && !hw->fullscreen ? MBAR_H : 0; }
+static int main_bar(const HostWin *hw) { return host_id(hw) == main_id ? MBAR_H : 0; }
 
 static HostWin *host_by_window(SDL_Window *w) {
     for (int i = 0; i < MAXHOST; i++)
@@ -562,12 +564,12 @@ static const uint8_t *host_pixel_base(HostWin *hw, int depth, int *row_bytes) {
     return mem + hw->pixels;
 }
 
-/* Fit the pw x ph image into cw x ch keeping its aspect ratio (borderless full-screen view). */
-static int fullscreen_dest_rect(const HostWin *hw, int cw, int ch, int *dx, int *dy, int *dw, int *dh) {
-    if (hw->pw <= 0 || hw->ph <= 0 || cw <= 0 || ch <= 0) return 0;
-    double sx = (double)cw / hw->pw, sy = (double)ch / hw->ph;
+/* Fit a tw x th image into cw x ch keeping its aspect ratio (borderless full-screen view). */
+static int fit_rect(int tw, int th, int cw, int ch, int *dx, int *dy, int *dw, int *dh) {
+    if (tw <= 0 || th <= 0 || cw <= 0 || ch <= 0) return 0;
+    double sx = (double)cw / tw, sy = (double)ch / th;
     double s = sx < sy ? sx : sy;
-    int wv = (int)(hw->pw * s + 0.5), hv = (int)(hw->ph * s + 0.5);
+    int wv = (int)(tw * s + 0.5), hv = (int)(th * s + 0.5);
     if (wv < 1) wv = 1;
     if (hv < 1) hv = 1;
     *dx = (cw - wv) / 2;
@@ -577,11 +579,45 @@ static int fullscreen_dest_rect(const HostWin *hw, int cw, int ch, int *dx, int 
     return 1;
 }
 
+typedef struct {
+    int offx, offy, dw, dh;   /* destination of the texture in window pixels */
+    double sx, sy;            /* window pixels per texture pixel */
+    int tw, th, bar;          /* texture size in Mac pixels and menu bar rows in it */
+} WindowMetrics;
+
+/* The texture holds the window content below the main window's menu bar; it is scaled by the
+ * integer UI scale when windowed, or fitted to the full-screen window. */
+static int window_metrics(const HostWin *hw, WindowMetrics *m) {
+    if (!hw->window || hw->pw <= 0 || hw->ph <= 0) return 0;
+    m->bar = main_bar(hw);
+    m->tw = hw->pw;
+    m->th = hw->ph + m->bar;
+    if (hw->fullscreen) {
+        int cw = 0, ch = 0;
+        SDL_GetWindowSize(hw->window, &cw, &ch);
+        if (!fit_rect(m->tw, m->th, cw, ch, &m->offx, &m->offy, &m->dw, &m->dh)) return 0;
+    } else {
+        m->offx = m->offy = 0;
+        m->dw = m->tw * scale;
+        m->dh = m->th * scale;
+    }
+    m->sx = (double)m->dw / m->tw;
+    m->sy = (double)m->dh / m->th;
+    return m->sx > 0 && m->sy > 0;
+}
+
+static int floor_d(double v) {
+    int i = (int)v;
+    return (v < 0 && (double)i != v) ? i - 1 : i;
+}
+
 static void draw_window_base(HostWin *hw) {
     if (!hw->renderer || !hw->pixels || hw->pw <= 0 || hw->ph <= 0) return;
     if (menu_dirty) rebuild_menubar();
-    int bar = main_bar(hw);
-    int tw = hw->pw, th = hw->ph + bar;
+    WindowMetrics m;
+    if (!window_metrics(hw, &m)) return;
+    int bar = m.bar;
+    int tw = m.tw, th = m.th;
     if (!ensure_texture(hw, tw, th)) return;
     int n = tw * th;
     if (n > hw->conv_cap) {
@@ -614,13 +650,9 @@ static void draw_window_base(HostWin *hw) {
     SDL_UpdateTexture(hw->texture, NULL, hw->conv, tw * 4);
     int cw = 0, ch = 0;
     SDL_GetWindowSize(hw->window, &cw, &ch);
-    int dx = 0, dy = 0, dw = tw * scale, dh = th * scale;
-    if (hw->fullscreen) {
-        if (!fullscreen_dest_rect(hw, cw, ch, &dx, &dy, &dw, &dh)) return;
-        SDL_SetRenderDrawColor(hw->renderer, 0, 0, 0, 255);
-    } else {
-        SDL_SetRenderDrawColor(hw->renderer, 240, 240, 240, 255);
-    }
+    int dx = m.offx, dy = m.offy, dw = m.dw, dh = m.dh;
+    if (hw->fullscreen) SDL_SetRenderDrawColor(hw->renderer, 0, 0, 0, 255);
+    else SDL_SetRenderDrawColor(hw->renderer, 240, 240, 240, 255);
     SDL_RenderClear(hw->renderer);
     SDL_RenderSetScale(hw->renderer, 1.0f, 1.0f);
     SDL_RenderSetViewport(hw->renderer, NULL);
@@ -646,31 +678,75 @@ static void present_window(HostWin *hw) {
     hw->dirty = 0;
 }
 
+static void place(HostWin *hw);
+static void reposition_after_origin_change(HostWin *except);
+static int repositioning;
+
 static void place(HostWin *hw) {
     if (!hw->window || hw->pw <= 0 || hw->ph <= 0) return;
     if (hw->fullscreen) return;
+    int is_main = host_id(hw) == main_id;
     int bar = main_bar(hw);
     int ww = hw->pw * scale, wh = (hw->ph + bar) * scale;
     int cw = 0, chh = 0;
     SDL_GetWindowSize(hw->window, &cw, &chh);
     syncing++;
     if (cw != ww || chh != wh) SDL_SetWindowSize(hw->window, ww, wh);
-    int x = desk_x + hw->content.left * scale;
-    int y = desk_y + (hw->content.top - bar) * scale;
-    if (x < desk_x) x = desk_x;
-    if (y < desk_y) y = desk_y;
+    int x = screen_x + hw->content.left * scale;
+    int y = screen_y + (hw->content.top - bar) * scale;
+    int xa = x < desk_x ? desk_x : x;
+    int ya = y < desk_y ? desk_y : y;
     int wx = 0, wy = 0;
     SDL_GetWindowPosition(hw->window, &wx, &wy);
-    if (wx != x || wy != y) SDL_SetWindowPosition(hw->window, x, y);
+    if (wx != xa || wy != ya) SDL_SetWindowPosition(hw->window, xa, ya);
     syncing--;
+    if (is_main && (xa != x || ya != y)) {
+        /* Native chrome or the desktop edge pushed the main window: move the Mac screen origin. */
+        int nsx = xa - hw->content.left * scale;
+        int nsy = ya + bar * scale - hw->content.top * scale;
+        if (nsx != screen_x || nsy != screen_y) {
+            screen_x = nsx;
+            screen_y = nsy;
+            reposition_after_origin_change(hw);
+        }
+    }
+}
+
+static void reposition_after_origin_change(HostWin *except) {
+    if (repositioning) return;
+    repositioning = 1;
+    for (int i = 0; i < MAXHOST; i++) {
+        HostWin *o = &hosts[i];
+        if (o->window && o != except) place(o);
+    }
+    repositioning = 0;
+}
+
+static int panel_window(const HostWin *hw) {
+    return host_id(hw) != main_id && wm_borderless_panel(hw->proc, hw->go_away, hw->title);
 }
 
 static void apply_title(HostWin *hw) {
-    int titled = !(hw->proc == 1 || hw->proc == 2 || hw->proc == 3);
-    const char *t = titled && hw->title[0] ? hw->title : rt_game.name;
+    int panel = panel_window(hw);
+    int titled = !(hw->proc == 1 || hw->proc == 2 || hw->proc == 3) && !panel;
+    const char *t = panel ? "" : (titled && hw->title[0] ? hw->title : rt_game.name);
     char utf8[1024];
     mac_to_utf8(t, utf8, sizeof utf8);
     SDL_SetWindowTitle(hw->window, utf8);
+}
+
+/* Untitled plainDBox panels have no native title bar; main and ordinary windows keep theirs. */
+static void apply_style(HostWin *hw) {
+    int borderless = panel_window(hw);
+    if (hw->borderless != borderless) {
+        hw->borderless = borderless;
+#if SDL_VERSION_ATLEAST(2, 0, 5)
+        syncing++;
+        SDL_SetWindowBordered(hw->window, borderless ? SDL_FALSE : SDL_TRUE);
+        syncing--;
+#endif
+    }
+    apply_title(hw);
 }
 
 /* ---- menu list interaction ----------------------------------------------------------------- */
@@ -681,23 +757,35 @@ typedef struct {
     int list_x, list_y;
     int list_w, list_h;
     int bar;          /* MBAR_H for the main window, 0 otherwise */
+    int offx, offy;   /* destination of the texture in window pixels */
+    double sx, sy;    /* window pixels per texture pixel */
 } MenuTrack;
 
+/* Window pixels to texture (Mac) pixels, through the integer scale or full-screen fit. */
+static void window_to_texture_pixels(const MenuTrack *mt, int mpx, int mpy, int *tx, int *ty) {
+    *tx = floor_d((mpx - mt->offx) / mt->sx);
+    *ty = floor_d((mpy - mt->offy) / mt->sy);
+}
+
 static int item_at_window_pixels(const MenuTrack *mt, int mpx, int mpy) {
-    int py = mpy - mt->bar * scale;
-    int cx = floor_div(mpx, scale), cy = floor_div(py, scale);
+    int tx = 0, ty = 0;
+    window_to_texture_pixels(mt, mpx, mpy, &tx, &ty);
+    int cx = tx, cy = ty - mt->bar;
     if (cx < mt->list_x || cx >= mt->list_x + mt->list_w) return 0;
     if (cy < mt->list_y || cy >= mt->list_y + mt->list_h) return 0;
-    int row = floor_div(cy - (mt->list_y + 1), 16);
-    if (cy < mt->list_y + 1 || row < 0 || row >= mt->ml->n) return 0;
+    if (cy < mt->list_y + 1) return 0;
+    int row = (cy - (mt->list_y + 1)) / 16;
+    if (row < 0 || row >= mt->ml->n) return 0;
     if (mt->ml->separator[row]) return 0;
     return row + 1;
 }
 
-static int bar_hit_window_pixels(int mpx, int mpy, int bar) {
-    if (bar <= 0 || mpy < 0 || mpy >= MBAR_H * scale) return -1;
-    int mx = floor_div(mpx, scale);
-    return menu_bar_entry_at_x(mx);
+static int bar_hit_window_pixels(const MenuTrack *mt, int mpx, int mpy) {
+    if (mt->bar <= 0) return -1;
+    int tx = 0, ty = 0;
+    window_to_texture_pixels(mt, mpx, mpy, &tx, &ty);
+    if (ty < 0 || ty >= mt->bar) return -1;
+    return menu_bar_entry_at_x(tx);
 }
 
 static void draw_menu_overlay(const MenuTrack *mt, int hover) {
@@ -710,7 +798,9 @@ static void draw_menu_overlay(const MenuTrack *mt, int hover) {
     if (tex) {
         SDL_UpdateTexture(tex, NULL, buf, w * 4);
         SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_NONE);
-        SDL_Rect dst = {mt->list_x * scale, (mt->bar + mt->list_y) * scale, w * scale, h * scale};
+        SDL_Rect dst = {mt->offx + (int)(mt->list_x * mt->sx + 0.5),
+                        mt->offy + (int)((mt->bar + mt->list_y) * mt->sy + 0.5),
+                        (int)(w * mt->sx + 0.5), (int)(h * mt->sy + 0.5)};
         SDL_RenderCopy(mt->hw->renderer, tex, NULL, &dst);
         SDL_DestroyTexture(tex);
     }
@@ -737,7 +827,7 @@ static int show_menu_list(MenuTrack *mt, int *mouse_px, int *mouse_py, int *swit
     Uint32 wid = SDL_GetWindowID(hw->window);
     int hover = -1, last_hover = -2, last_hover_bar = -2, dirty = 1, first_release = 1;
     for (;;) {
-        int hover_bar = mt->bar_idx >= 0 ? bar_hit_window_pixels(*mouse_px, *mouse_py, mt->bar) : -1;
+        int hover_bar = mt->bar_idx >= 0 ? bar_hit_window_pixels(mt, *mouse_px, *mouse_py) : -1;
         hover = item_at_window_pixels(mt, *mouse_px, *mouse_py);
         if (hover != last_hover || hover_bar != last_hover_bar) {
             if (hover_bar >= 0 && hover_bar != mt->bar_idx) highlight_bar = hover_bar;
@@ -768,7 +858,7 @@ static int show_menu_list(MenuTrack *mt, int *mouse_px, int *mouse_py, int *swit
                 *mouse_px = ev.button.x;
                 *mouse_py = ev.button.y;
                 if (mt->bar_idx >= 0) {
-                    int hb = bar_hit_window_pixels(*mouse_px, *mouse_py, mt->bar);
+                    int hb = bar_hit_window_pixels(mt, *mouse_px, *mouse_py);
                     if (hb >= 0) {
                         if (hb == mt->bar_idx) return 0;
                         *switch_to = hb;
@@ -794,7 +884,7 @@ static int show_menu_list(MenuTrack *mt, int *mouse_px, int *mouse_py, int *swit
                     if (first_release) {
                         first_release = 0;
                         if (mt->bar_idx >= 0) {
-                            int hb = bar_hit_window_pixels(*mouse_px, *mouse_py, mt->bar);
+                            int hb = bar_hit_window_pixels(mt, *mouse_px, *mouse_py);
                             if (hb >= 0 && hb != mt->bar_idx) {
                                 *switch_to = hb;
                                 return -2;
@@ -846,7 +936,9 @@ static void menu_bar_track(HostWin *hw, int entry_idx, int start_px, int start_p
         if (lx < 0) lx = 0;
         if (ly + lh > hw->ph) ly = hw->ph - lh;
         if (ly < 0) ly = 0;
-        MenuTrack mt = {hw, &ml, idx, lx, ly, lw, lh, main_bar(hw)};
+        WindowMetrics wm;
+        if (!window_metrics(hw, &wm)) break;
+        MenuTrack mt = {hw, &ml, idx, lx, ly, lw, lh, wm.bar, wm.offx, wm.offy, wm.sx, wm.sy};
         highlight_bar = idx;
         int switch_to = -1;
         int result = show_menu_list(&mt, &mpx, &mpy, &switch_to);
@@ -922,7 +1014,7 @@ int plat_win_create(uint32_t macw, int proc, int go_away, const char *title) {
     hw->renderer = SDL_CreateRenderer(hw->window, -1, SDL_RENDERER_ACCELERATED);
     if (!hw->renderer) hw->renderer = SDL_CreateRenderer(hw->window, -1, 0);
     if (!hw->renderer) rt_fatal("cannot create an SDL renderer: %s", SDL_GetError());
-    apply_title(hw);
+    apply_style(hw);
     place(hw);
     return id;
 }
@@ -944,7 +1036,7 @@ void plat_win_set_title(int id, const char *title) {
     HostWin *hw = host(id);
     if (!hw) return;
     snprintf(hw->title, sizeof hw->title, "%s", title);
-    apply_title(hw);
+    apply_style(hw);
 }
 
 void plat_win_set_frame(int id, Rect content, uint32_t pixels, int width, int height, int depth, uint32_t ctab) {
@@ -1021,7 +1113,13 @@ void plat_win_dirty(int id) {
 
 void plat_win_set_main(int id) {
     if (id == main_id || plat_headless) return;
+    int old = main_id;
     main_id = id;
+    screen_x = desk_x;
+    screen_y = desk_y;
+    HostWin *ow = host(old), *mw = host(id);
+    if (ow) apply_style(ow);
+    if (mw) apply_style(mw);
     menu_dirty = 1;
     if (menu_dirty) rebuild_menubar();
     for (int i = 0; i < MAXHOST; i++) {
@@ -1071,10 +1169,11 @@ int plat_popup_menu(uint32_t m, Rect control, int cur) {
     if (lx < 0) lx = 0;
     if (ly + lh > hw->ph) ly = hw->ph - lh;
     if (ly < 0) ly = 0;
-    int bar = main_bar(hw);
-    int mpx = (mouse.h - hw->content.left) * scale;
-    int mpy = (mouse.v - hw->content.top + bar) * scale;
-    MenuTrack mt = {hw, &ml, -1, lx, ly, lw, lh, bar};
+    WindowMetrics wm;
+    if (!window_metrics(hw, &wm)) return 0;
+    int mpx = wm.offx + (int)((mouse.h - hw->content.left) * wm.sx + 0.5);
+    int mpy = wm.offy + (int)((mouse.v - hw->content.top + wm.bar) * wm.sy + 0.5);
+    MenuTrack mt = {hw, &ml, -1, lx, ly, lw, lh, wm.bar, wm.offx, wm.offy, wm.sx, wm.sy};
     int switch_to = -1;
     int result = show_menu_list(&mt, &mpx, &mpy, &switch_to);
     if (result == -3) {
@@ -1140,24 +1239,18 @@ static int key_host_enabled(void) {
 }
 
 static void update_mouse_for(HostWin *hw, int px, int py) {
+    WindowMetrics m;
+    if (!window_metrics(hw, &m)) return;
+    int x = floor_d((px - m.offx) / m.sx);
+    int y = floor_d((py - m.offy) / m.sy) - m.bar;
     if (hw->fullscreen) {
-        int cw = 0, ch = 0;
-        SDL_GetWindowSize(hw->window, &cw, &ch);
-        int dx = 0, dy = 0, dw = 0, dh = 0;
-        if (fullscreen_dest_rect(hw, cw, ch, &dx, &dy, &dw, &dh) && dw > 0 && dh > 0) {
-            int x = (px - dx) * hw->pw / dw, y = (py - dy) * hw->ph / dh;
-            if (x < 0) x = 0;
-            if (x >= hw->pw) x = hw->pw - 1;
-            if (y < 0) y = 0;
-            if (y >= hw->ph) y = hw->ph - 1;
-            mouse.h = (int16_t)(hw->content.left + x);
-            mouse.v = (int16_t)(hw->content.top + y);
-            return;
-        }
+        if (x < 0) x = 0;
+        if (x >= hw->pw) x = hw->pw - 1;
+        if (y < 0) y = 0;
+        if (y >= hw->ph) y = hw->ph - 1;
     }
-    int bar = main_bar(hw);
-    mouse.h = (int16_t)(hw->content.left + floor_div(px, scale));
-    mouse.v = (int16_t)(hw->content.top + floor_div(py - bar * scale, scale));
+    mouse.h = (int16_t)(hw->content.left + x);
+    mouse.v = (int16_t)(hw->content.top + y);
 }
 
 static int pending_key_code = -1;
@@ -1221,11 +1314,19 @@ static void handle_sdl_event(const SDL_Event *ev) {
         active_id = host_id(hw);
         if (!syncing && hw->visible) wm_host_activated(hw->macw);
         int bar = main_bar(hw);
-        if (bar && ev->button.y < bar * scale) {
-            if (menu_dirty) rebuild_menubar();
-            int idx = menu_bar_entry_at_x(floor_div(ev->button.x, scale));
-            if (idx >= 0) menu_bar_track(hw, idx, ev->button.x, ev->button.y);
-            break;
+        if (bar) {
+            WindowMetrics m;
+            int tx = 0, ty = -1;
+            if (window_metrics(hw, &m)) {
+                tx = floor_d((ev->button.x - m.offx) / m.sx);
+                ty = floor_d((ev->button.y - m.offy) / m.sy);
+            }
+            if (ty >= 0 && ty < bar) {
+                if (menu_dirty) rebuild_menubar();
+                int idx = menu_bar_entry_at_x(tx);
+                if (idx >= 0) menu_bar_track(hw, idx, ev->button.x, ev->button.y);
+                break;
+            }
         }
         update_mouse_for(hw, ev->button.x, ev->button.y);
         button = 1;
@@ -1324,6 +1425,8 @@ static void choose_screen_size(void) {
         desk_w = screen_w * scale;
         desk_h = screen_h * scale;
     }
+    screen_x = desk_x;
+    screen_y = desk_y;
     if (screen_w < 640) screen_w = 640;
     if (screen_h < 480) screen_h = 480;
     if (screen_w > 4095) screen_w = 4095;
@@ -1650,7 +1753,8 @@ static void dump_windows(const char *path) {
     FILE *f = fopen(path, "w");
     if (!f) return;
     if (menu_dirty && !plat_headless) rebuild_menubar();
-    fprintf(f, "state|scale=%d|headless=%d\n", scale, plat_headless ? 1 : 0);
+    fprintf(f, "state|scale=%d|headless=%d|screen=%dx%d|origin=%d,%d\n", scale, plat_headless ? 1 : 0, screen_w, screen_h,
+            screen_x, screen_y);
     for (int i = 0; i < MAXHOST; i++) {
         HostWin *hw = &hosts[i];
         if (!hw->window) continue;
@@ -1687,8 +1791,10 @@ static void dump_windows(const char *path) {
             int on = hw->go_away || (host_id(hw) == main_id && (game_menu_choice("Close") || game_menu_choice("Quit")));
             close_state = on ? "enabled" : "greyed";
         }
+        int caption = !hw->borderless && !hw->fullscreen;
+        int toolwindow = hw->borderless || (!popup && host_id(hw) != main_id);
         fprintf(f, "backend=sdl2|title=%s|visible=%d|enabled=%d|owner=%s|menu=%s|caption=%d|sizable=%d|toolwindow=%d|client=%dx%d|mac=%dx%d|rect=%d,%d,%d,%d|clientpos=%d,%d|bar=%d,%d|work=%d,%d,%d,%d|",
-                title, hw->visible ? 1 : 0, hw->enabled ? 1 : 0, owner, menu, 1, hw->grow, (!popup && host_id(hw) != main_id),
+                title, hw->visible ? 1 : 0, hw->enabled ? 1 : 0, owner, menu, caption, hw->grow, toolwindow,
                 cw, ch, hw->pw, hw->ph, wx, wy, wx + cw, wy + ch, wx, wy, 0, 0,
                 desk_x, desk_y, desk_x + desk_w, desk_y + desk_h);
         fprintf(f, "close=%s|menuids=%s\n", close_state, menuids);

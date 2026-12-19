@@ -2,9 +2,12 @@
  * Included by plat_sdl.c or plat_win32.c, which select the presentation backend before inclusion.
  *
  * Every Mac window is a native window whose client area shows that window's own pixels, scaled.
- * Mac global coordinates map onto the desktop's work area: global (h, v) is desktop pixel
- * (desk.x + h * scale, desk.y + v * scale). The main window carries the game's menus as a native
- * menu bar and owns the other windows, so panels and dialogs stay above it. */
+ * Mac global (h, v) maps from the Mac screen origin on the desktop: the main window's client
+ * origin after native chrome, shifted for a main window that does not sit at (0,0). Native chrome
+ * never moves the Mac window frame; it moves the screen origin, so secondary windows stay aligned
+ * with the main window's content and a screen-covering window still matches the display bounds.
+ * The main window carries the game's menus as a native menu bar and owns the other windows, so
+ * panels and dialogs stay above it. */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <windowsx.h>
@@ -17,7 +20,7 @@
 
 bool plat_headless;
 static int scale = 2;
-static POINT desk;
+static int screen_x, screen_y;   /* desktop pixels where Mac global (0, 0) lands */
 static RECT work_area;
 static LARGE_INTEGER freq, t0;
 static double virtual_ms;
@@ -281,6 +284,10 @@ static void unsubclass_window(HostWin *hw) {
 /* Native frames for the Mac window kinds: the main window is an application window, whose close
  * button runs the game's own Close or Quit (see sync_close_box and WM_CLOSE); dialog-style windows are captioned
  * popups, with a close button only if the Mac window has a close box; document windows are tool windows, resizable if they have a grow box. */
+static int panel_window(const HostWin *hw) {
+    return host_id(hw) != main_id && wm_borderless_panel(hw->proc, hw->go_away, hw->title);
+}
+
 static void host_style(const HostWin *hw, int is_main, DWORD *style, DWORD *ex) {
     if (hw->fullscreen) {
         *style = WS_POPUP;
@@ -291,6 +298,10 @@ static void host_style(const HostWin *hw, int is_main, DWORD *style, DWORD *ex) 
     if (is_main) {
         *style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | sizing;
         *ex = 0;
+    } else if (wm_borderless_panel(hw->proc, hw->go_away, hw->title)) {
+        /* An untitled plainDBox with no close box is a borderless overlay panel. */
+        *style = WS_POPUP;
+        *ex = WS_EX_TOOLWINDOW;
     } else if (hw->proc == 1 || hw->proc == 2 || hw->proc == 3 || hw->proc == 5) {
         *style = WS_POPUP | WS_CAPTION | (hw->go_away ? WS_SYSMENU : 0);
         *ex = WS_EX_DLGMODALFRAME | WS_EX_WINDOWEDGE;
@@ -302,10 +313,12 @@ static void host_style(const HostWin *hw, int is_main, DWORD *style, DWORD *ex) 
 
 static void apply_title(HostWin *hw) {
     /* Mac windows with a dialog-box frame have no title bar, so their title was never shown;
-     * natively they get a caption and carry the game's name. */
-    int titled = !(hw->proc == 1 || hw->proc == 2 || hw->proc == 3);
+     * natively they get a caption and carry the game's name. A borderless panel has no caption
+     * and no title. */
+    int titled = !(hw->proc == 1 || hw->proc == 2 || hw->proc == 3) && !panel_window(hw);
+    const char *title = panel_window(hw) ? "" : (titled && hw->title[0] ? hw->title : rt_game.name);
     WCHAR w[256];
-    mac_to_wide(titled && hw->title[0] ? hw->title : rt_game.name, w, 256);
+    mac_to_wide(title, w, 256);
     syncing++;
     SetWindowTextW(hw->hwnd, w);
     syncing--;
@@ -334,6 +347,10 @@ static int dest_rect(const HostWin *hw, RECT cr, int *dx, int *dy, int *dw, int 
     return 1;
 }
 
+static void place(HostWin *hw);
+static void reposition_after_origin_change(HostWin *except);
+static int repositioning;
+
 /* Move and size the native window so its client area covers the Mac content, allowing for the
  * frame, the menu bar (which may wrap) and a scaled position that is off by less than a pixel. */
 static void place(HostWin *hw) {
@@ -357,7 +374,7 @@ static void place(HostWin *hw) {
         return;
     }
     if (hw->pw <= 0 || hw->ph <= 0) return;
-    RECT want = {desk.x + hw->content.left * scale, desk.y + hw->content.top * scale, 0, 0};
+    RECT want = {screen_x + hw->content.left * scale, screen_y + hw->content.top * scale, 0, 0};
     want.right = want.left + hw->pw * scale;
     want.bottom = want.top + hw->ph * scale;
     int ww = want.right - want.left, wh = want.bottom - want.top;
@@ -407,15 +424,38 @@ static void place(HostWin *hw) {
         SetWindowPos(hw->hwnd, NULL, left, top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     syncing--;
     if (left != now.left + dx || top != now.top + dy) {
-        /* The native frame was kept on the desktop, so move the Mac window with its client area. */
         POINT np = {0, 0};
         ClientToScreen(hw->hwnd, &np);
-        int h = floor_div(np.x - desk.x, scale), v = floor_div(np.y - desk.y, scale);
-        if (h != hw->content.left || v != hw->content.top) {
-            hw->content = rect_offset(hw->content, h - hw->content.left, v - hw->content.top);
-            wm_host_moved(hw->macw, h, v);
+        if (host_id(hw) == main_id) {
+            /* Keep the Mac window where it is; the native frame pushed the screen origin instead. */
+            int nsx = np.x - hw->content.left * scale;
+            int nsy = np.y - hw->content.top * scale;
+            if (nsx != screen_x || nsy != screen_y) {
+                screen_x = nsx;
+                screen_y = nsy;
+                reposition_after_origin_change(hw);
+            }
+        } else {
+            /* The native frame was kept on the desktop, so move the Mac window with its client area. */
+            int h = floor_div(np.x - screen_x, scale), v = floor_div(np.y - screen_y, scale);
+            if (h != hw->content.left || v != hw->content.top) {
+                hw->content = rect_offset(hw->content, h - hw->content.left, v - hw->content.top);
+                wm_host_moved(hw->macw, h, v);
+            }
         }
     }
+}
+
+/* Every window follows the Mac screen origin. Re-place the others when the main window's native
+ * chrome or the user moves it; guard against re-entering from one of those placements. */
+static void reposition_after_origin_change(HostWin *except) {
+    if (repositioning) return;
+    repositioning = 1;
+    for (int i = 0; i < MAXHOST; i++) {
+        HostWin *o = &hosts[i];
+        if (o->hwnd && o != except) place(o);
+    }
+    repositioning = 0;
 }
 
 /* The close button, Alt+F4 and the window menu's Close follow the Mac close box, except on the
@@ -440,6 +480,7 @@ static void restyle(HostWin *hw) {
     SetWindowPos(hw->hwnd, NULL, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     syncing--;
     sync_close_box(hw);
+    apply_title(hw);
     if (host_id(hw) == main_id) menu_dirty = 1;
     place(hw);
 }
@@ -666,7 +707,7 @@ void plat_win_set_title(int id, const char *title) {
     HostWin *hw = host(id);
     if (!hw) return;
     snprintf(hw->title, sizeof hw->title, "%s", title);
-    apply_title(hw);
+    restyle(hw);
 }
 
 void plat_win_set_frame(int id, Rect content, uint32_t pixels, int width, int height, int depth, uint32_t ctab) {
@@ -777,15 +818,7 @@ static void rebuild_menubar(void) {
     menu_dirty = 0;
     HostWin *mw = host(main_id);
     if (!mw) return;
-    if (mw->fullscreen) {
-        HMENU old = GetMenu(mw->hwnd);
-        syncing++;
-        SetMenu(mw->hwnd, NULL);
-        syncing--;
-        if (old) DestroyMenu(old);
-        npopups = 0;
-        return;
-    }
+    /* The native menu bar stays attached in full-screen too: menu-driven games need it. */
     sync_close_box(mw);
     HMENU bar = CreateMenu();
     npopups = 0;
@@ -910,6 +943,8 @@ void plat_win_set_main(int id) {
     if (id == main_id || plat_headless) return;
     int old = main_id;
     main_id = id;
+    screen_x = work_area.left;
+    screen_y = work_area.top;
     HostWin *ow = host(old), *mw = host(id);
     if (ow) {
         HMENU m = GetMenu(ow->hwnd);
@@ -929,6 +964,29 @@ void plat_win_set_main(int id) {
     }
 }
 
+/* Mac global coordinates to a host window's client pixels: scaled 1:1 when windowed, or mapped
+ * through the fitted full-screen view. */
+static void host_mac_to_client(const HostWin *hw, int h, int v, int *x, int *y) {
+    if (!hw || hw->pw <= 0 || hw->ph <= 0) {
+        *x = screen_x + h * scale;
+        *y = screen_y + v * scale;
+        return;
+    }
+    if (hw->fullscreen) {
+        RECT cr;
+        int dx = 0, dy = 0, dw = 0, dh = 0;
+        GetClientRect(hw->hwnd, &cr);
+        if (dest_rect(hw, cr, &dx, &dy, &dw, &dh) && dw > 0 && dh > 0) {
+            double sx = (double)dw / hw->pw, sy = (double)dh / hw->ph;
+            *x = dx + (int)((h - hw->content.left) * sx + 0.5);
+            *y = dy + (int)((v - hw->content.top) * sy + 0.5);
+            return;
+        }
+    }
+    *x = (h - hw->content.left) * scale;
+    *y = (v - hw->content.top) * scale;
+}
+
 /* A drop-down list below the control (above it near the bottom of the desktop), never covering
  * it, with the current item ticked. Released where it was pressed, it stays open for a click. */
 int plat_popup_menu(uint32_t m, Rect control, int cur) {
@@ -938,9 +996,22 @@ int plat_popup_menu(uint32_t m, Rect control, int cur) {
     if (cur > 0) CheckMenuItem(pm, (UINT)(cur - 1), MF_BYPOSITION | MF_CHECKED);
     HWND owner = GetActiveWindow();
     if (!owner) owner = main_hwnd();
+    HostWin *oh = host_of(owner);
+    if (!oh) oh = host(main_id);
+    int x1, y1, x2, y2;
+    host_mac_to_client(oh, control.left, control.top, &x1, &y1);
+    host_mac_to_client(oh, control.right, control.bottom, &x2, &y2);
+    if (oh) {
+        POINT p1 = {x1, y1}, p2 = {x2, y2};
+        ClientToScreen(oh->hwnd, &p1);
+        ClientToScreen(oh->hwnd, &p2);
+        x1 = p1.x;
+        y1 = p1.y;
+        x2 = p2.x;
+        y2 = p2.y;
+    }
     ReleaseCapture();
-    TPMPARAMS tp = {sizeof tp, {desk.x + control.left * scale, desk.y + control.top * scale,
-                                desk.x + control.right * scale, desk.y + control.bottom * scale}};
+    TPMPARAMS tp = {sizeof tp, {x1, y1, x2, y2}};
     int cmd = (int)TrackPopupMenuEx(pm, TPM_RETURNCMD | TPM_NONOTIFY | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_VERTICAL |
                                             TPM_LEFTBUTTON,
                                     tp.rcExclude.left, tp.rcExclude.bottom, owner, &tp);
@@ -957,7 +1028,17 @@ static void post_part(HostWin *hw, int part, uint32_t result) {
 static void host_moved(HostWin *hw) {
     POINT o = {0, 0};
     ClientToScreen(hw->hwnd, &o);
-    int h = floor_div(o.x - desk.x, scale), v = floor_div(o.y - desk.y, scale);
+    if (host_id(hw) == main_id) {
+        /* Dragging the main window moves the Mac screen origin and its secondary windows with it. */
+        int nsx = o.x - hw->content.left * scale;
+        int nsy = o.y - hw->content.top * scale;
+        if (nsx == screen_x && nsy == screen_y) return;
+        screen_x = nsx;
+        screen_y = nsy;
+        reposition_after_origin_change(hw);
+        return;
+    }
+    int h = floor_div(o.x - screen_x, scale), v = floor_div(o.y - screen_y, scale);
     if (h == hw->content.left && v == hw->content.top) return;
     hw->content = rect_offset(hw->content, h - hw->content.left, v - hw->content.top);
     wm_host_moved(hw->macw, h, v);
@@ -1145,8 +1226,8 @@ static void choose_screen_size(void) {
         RECT wa;
         SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
         work_area = wa;
-        desk.x = wa.left;
-        desk.y = wa.top;
+        screen_x = wa.left;
+        screen_y = wa.top;
         if (!screen_fixed) {
             screen_w = (wa.right - wa.left) / scale;
             screen_h = (wa.bottom - wa.top) / scale;
@@ -1378,7 +1459,8 @@ static void dump_windows(const char *path) {
     FILE *f = fopen(path, "w");
     if (!f) return;
     if (menu_dirty && !plat_headless) rebuild_menubar();
-    fprintf(f, "state|scale=%d|headless=%d\n", scale, plat_headless ? 1 : 0);
+    fprintf(f, "state|scale=%d|headless=%d|screen=%dx%d|origin=%d,%d\n", scale, plat_headless ? 1 : 0, screen_w, screen_h,
+            screen_x, screen_y);
     for (int i = 0; i < MAXHOST; i++) {
         HostWin *hw = &hosts[i];
         if (!hw->hwnd) continue;

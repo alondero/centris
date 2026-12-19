@@ -45,6 +45,7 @@ typedef struct RtGame {
     int modern_controls;       /* 1: flat desktop-style buttons and fields, 0: classic Mac look */
     int enhancements_menu;     /* 1: add the runtime's own Enhancements menu (UI scale) */
     int screen_depth;          /* depth of the screen the game is told about: 8 (indexed) or 32 */
+    int screen_w, screen_h;    /* fixed screen geometry, or 0 to fill the desktop work area */
     void (*init)(void);        /* optional hook, run after the library registered its traps */
 } RtGame;
 extern const RtGame rt_game;

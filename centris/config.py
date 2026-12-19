@@ -50,6 +50,7 @@ class Game:
     backend: str
     enhancements_menu: bool
     screen_depth: int
+    screen: tuple | None             # fixed (width, height) of the simulated Mac screen, or None
     hooks: list
     init: str | None
     source: Source
@@ -145,7 +146,8 @@ def load(path):
                     _sha256_pin(s["data_sha256"], "data_sha256") if "data_sha256" in s else None)
 
     r = raw.get("runtime", {})
-    _check_keys(r, {"scale", "controls", "backend", "hooks", "init", "enhancements_menu", "screen_depth"}, "[runtime]")
+    _check_keys(r, {"scale", "controls", "backend", "hooks", "init", "enhancements_menu", "screen_depth", "screen"},
+                "[runtime]")
     controls = r.get("controls", "classic")
     if controls not in ("classic", "modern"):
         raise ConfigError("[runtime] controls must be \"classic\" or \"modern\"")
@@ -156,6 +158,17 @@ def load(path):
     screen_depth = int(r.get("screen_depth", 32))
     if screen_depth not in (8, 32):
         raise ConfigError("[runtime] screen_depth must be 8 or 32")
+
+    screen = None
+    if "screen" in r:
+        value = r["screen"]
+        match = re.fullmatch(r"\s*(\d+)\s*[xX]\s*(\d+)\s*", value) if isinstance(value, str) else None
+        if not match:
+            raise ConfigError('[runtime] screen must be "WIDTHxHEIGHT", e.g. "640x480"')
+        screen_w, screen_h = int(match.group(1)), int(match.group(2))
+        if not (640 <= screen_w <= 4095 and 480 <= screen_h <= 4095):
+            raise ConfigError("[runtime] screen must be between 640x480 and 4095x4095")
+        screen = (screen_w, screen_h)
 
     m = raw.get("m68k", {})
     _check_keys(m, {"patch", "switch_helpers", "extra_entries"}, "[m68k]")
@@ -176,4 +189,4 @@ def load(path):
                 default_save=g.get("default_save", name.replace(" ", "") + ".save"), cpu=cpu,
                 scale=int(r.get("scale", 2)), controls=controls, backend=backend,
                 enhancements_menu=bool(r.get("enhancements_menu", False)), screen_depth=screen_depth,
-                hooks=list(r.get("hooks", [])), init=r.get("init"), source=source, m68k=m68k, ppc=ppc)
+                screen=screen, hooks=list(r.get("hooks", [])), init=r.get("init"), source=source, m68k=m68k, ppc=ppc)

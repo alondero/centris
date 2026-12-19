@@ -89,6 +89,8 @@ def write_common(w, game, layout, blobs, rsrc_path):
         f"    .modern_controls = {1 if game.controls == 'modern' else 0},",
         f"    .enhancements_menu = {1 if game.enhancements_menu else 0},",
         f"    .screen_depth = {game.screen_depth},",
+        f"    .screen_w = {game.screen[0] if game.screen else 0},",
+        f"    .screen_h = {game.screen[1] if game.screen else 0},",
         f"    .init = {init or 'NULL'},",
         "};",
     ]

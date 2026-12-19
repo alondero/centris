@@ -36,6 +36,7 @@ scale = 2                      # screen pixels per Mac pixel; 0 remembers the us
 controls = "classic"           # "classic" System 7 look, or "modern" flat desktop-style controls
 backend = "auto"               # auto: win32 on Windows, sdl2 on Linux
 # screen_depth = 8             # for games that insist on a 256-colour screen
+# screen = "640x480"           # fixed Mac screen size; default fills the desktop work area
 # hooks = ["hooks.c"]          # C code for what the generic runtime cannot know about this game
 # init = "{ident}_init"        # function in hooks.c, run once at startup
 
