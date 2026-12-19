@@ -303,6 +303,7 @@ void host_mac_path(const char *name, char *out, int max);
 void file_set_volume(int16_t vref);
 int plat_file_dialog(int save, const char *prompt, const char *defname, char *out, int outlen);
 void plat_sleep_ms(int ms);
+uint64_t plat_microseconds(void);
 void plat_clipboard_set(const char *mac_text, int n);
 int plat_clipboard_get(char **mac_text);
 void plat_screenshot(const char *path);
@@ -379,6 +380,35 @@ void palette_register(void);
 
 void ticks_update(void);
 void sound_idle(void);
+
+/* Deferred Time Manager, VBL and asynchronous completion callbacks (tasks.c). */
+void tm_install(uint32_t task);
+void tm_prime(uint32_t task, int32_t count);
+void tm_remove(uint32_t task);
+int16_t vbl_install(uint32_t task);
+int16_t vbl_remove(uint32_t task);
+/* Queue an asynchronous I/O completion after ioResult has been written. The completion routine
+ * runs from tasks_pump, not on a hardware interrupt or a host worker thread. The interrupted
+ * guest registers are saved and restored. On 68k the callback receives the parameter block in A0
+ * and the sign-extended result in D0; on PowerPC it uses the standard one-parameter UPP form, so
+ * r3 contains the parameter block and the result is read from ioResult. The routine may inspect
+ * or re-prime I/O, but should stay short and must not allocate memory or wait for the event loop. */
+void rt_queue_io_completion(uint32_t pb);
+void tasks_pump(void);
+void tasks_register(void);
+void t_InsTime(uint32_t op);
+void t_PrimeTime(uint32_t op);
+void t_RmvTime(uint32_t op);
+void t_VInstall(uint32_t op);
+void t_VRemove(uint32_t op);
+#if RT_CPU_PPC
+void ppc_custom_InsTime(void);
+void ppc_custom_InsXTime(void);
+void ppc_custom_PrimeTime(void);
+void ppc_custom_RmvTime(void);
+void ppc_custom_VInstall(void);
+void ppc_custom_VRemove(void);
+#endif
 
 /* High-level File Manager calls (FSSpec and HFS forms), shared by 68k dispatchers and the
  * PowerPC InterfaceLib imports. */

@@ -294,6 +294,7 @@ void traps_register_all(void) {
     wm_register();
     menu_register();
     event_register();
+    tasks_register();
     dialog_register();
     ctl_register();
     te_register();
