@@ -41,7 +41,7 @@ your copy of the game (.sit, disk image, ...)
 | `core.c` | start-up, command line, trap dispatch, logging |
 | `core_m68k.c` / `core_ppc.c` | the CPU-specific part: register state, indirect calls, calls back into the game, PowerPC import binding |
 | `cpu.h`, `ppc.h` | what the generated C is written in: register macros, big-endian memory access, flag helpers |
-| `mm.c`, `rsrc.c`, `file.c`, `file_posix.inc` | Memory, Resource and File Managers (POSIX file backend) |
+| `mm.c`, `rsrc.c`, `file.c`, `file_posix.inc`, `file_win32.inc` | Memory, Resource and File Managers (platform-neutral over `plat_fs_*` host primitives; resource forks in hidden sidecars) |
 | `qd.c`, `qd_region.c`, `qd_text.c` | QuickDraw: ports, pixel maps, GDevices, regions, pictures, text |
 | `display.c`, `palette.c`, `pixels.c` | display modes and pages, page flips, Palette Manager, pixel buffer arena |
 | `wm.c`, `menu.c`, `dialog.c`, `control.c`, `te.c`, `list.c`, `event.c`, `tasks.c` | windows, menus, dialogs, controls, text editing, lists, events, deferred timer and retrace callbacks |
@@ -143,8 +143,11 @@ the top rows of its client area for an in-window menu bar, and drop-down/pop-up 
 as overlays so they do not depend on native popup positioning on X11 or Wayland. System text is
 rasterised with FreeType when a program has no `NFNT`/`FONT` resources, sound uses SDL2 audio,
 and file dialogs use `zenity` or `kdialog` when available (falling back to the data folder in
-scripted runs). The POSIX File Manager mirrors Mac names case-insensitively and keeps Finder
-type/creator bytes in a hidden `.<name>.macfinder` sidecar. A port to another host, or a
+scripted runs). Both File Manager backends mirror Mac names case-insensitively over `plat_fs_*`
+host primitives: data forks are host files, resource forks live in hidden `.<name>.rsrc` sidecars,
+and Finder info, dates and lock bits live in `.<name>.macfinder` sidecars. Volumes and working
+directories map onto host directories so headless tests can exercise a deterministic directory
+tree. A port to another host, or a
 different presenter (filtering, GPU upscaling), replaces only this layer. See `docs/prior-art.md`
 for why the renderer is not a separate library.
 

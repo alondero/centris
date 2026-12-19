@@ -664,12 +664,7 @@ void os_register(void) {
     TB(0xA004, t_Control);
     TB(0xA005, t_Status);
     TB(0xA006, t_KillIO);
-    TB(0xA00B, pb_noerr_trap);
-    TB(0xA00E, pb_noerr_trap);
-    TB(0xA00F, pb_noerr_trap);
-    TB(0xA010, pb_noerr_trap);
     TB(0xA016, t_InitQueue);
-    TB(0xA017, pb_noerr_trap);
     TB(0xA019, t_InitZone);
     TB(0xA02C, t_InitApplZone);
     TB(0xA035, pb_noerr_trap);
@@ -678,10 +673,7 @@ void os_register(void) {
     TB(0xA03A, t_SetDateTime);
     TB(0xA03E, t_DrvrRemove);
     TB(0xA03F, t_InitUtil);
-    TB(0xA041, pb_noerr_trap);
-    TB(0xA042, pb_noerr_trap);
-    TB(0xA043, pb_noerr_trap);
-    TB(0xA045, pb_noerr_trap);
+
     TB(0xA04B, t_SetGrowZone);
     TB(0xA04D, t_PurgeMem);
     TB(0xA04E, t_AddDrive);

@@ -421,17 +421,58 @@ void ppc_custom_GetToolTrapAddress(void) {
 }
 
 /* ---- standard file / file manager ------------------------------------------------ */
+void ppc_custom_FSMakeFSSpec(void) {
+    ppc.r[3] = (uint32_t)(int32_t)ppc_FSMakeFSSpec((int16_t)ppc.r[3], (int32_t)ppc.r[4], ppc.r[5], ppc.r[6]);
+}
 void ppc_custom_FSpOpenDF(void) {
     ppc.r[3] = (uint32_t)(int32_t)ppc_FSpOpenDF(ppc.r[3], (int)(int16_t)ppc.r[4], ppc.r[5]);
 }
+void ppc_custom_FSpOpenRF(void) {
+    ppc.r[3] = (uint32_t)(int32_t)ppc_FSpOpenRF(ppc.r[3], (int)(int16_t)ppc.r[4], ppc.r[5]);
+}
 void ppc_custom_FSpCreate(void) {
     ppc.r[3] = (uint32_t)(int32_t)ppc_FSpCreate(ppc.r[3], ppc.r[4], ppc.r[5], (int)(int16_t)ppc.r[6]);
+}
+void ppc_custom_FSpDirCreate(void) {
+    ppc.r[3] = (uint32_t)(int32_t)ppc_FSpDirCreate(ppc.r[3], (int)(int16_t)ppc.r[4], ppc.r[5]);
 }
 void ppc_custom_FSpDelete(void) {
     ppc.r[3] = (uint32_t)(int32_t)ppc_FSpDelete(ppc.r[3]);
 }
 void ppc_custom_FSpGetFInfo(void) {
     ppc.r[3] = (uint32_t)(int32_t)ppc_FSpGetFInfo(ppc.r[3], ppc.r[4]);
+}
+void ppc_custom_FSpSetFInfo(void) {
+    ppc.r[3] = (uint32_t)(int32_t)ppc_FSpSetFInfo(ppc.r[3], ppc.r[4]);
+}
+void ppc_custom_FSpSetFLock(void) {
+    ppc.r[3] = (uint32_t)(int32_t)ppc_FSpSetFLock(ppc.r[3]);
+}
+void ppc_custom_FSpRstFLock(void) {
+    ppc.r[3] = (uint32_t)(int32_t)ppc_FSpRstFLock(ppc.r[3]);
+}
+void ppc_custom_FSpRename(void) {
+    ppc.r[3] = (uint32_t)(int32_t)ppc_FSpRename(ppc.r[3], ppc.r[4]);
+}
+void ppc_custom_FSpCatMove(void) {
+    ppc.r[3] = (uint32_t)(int32_t)ppc_FSpCatMove(ppc.r[3], ppc.r[4]);
+}
+void ppc_custom_FSpOpenResFile(void) {
+    ppc.r[3] = (uint32_t)(int32_t)ppc_FSpOpenResFile(ppc.r[3], (int)(int16_t)ppc.r[4]);
+}
+void ppc_custom_FSpCreateResFile(void) {
+    ppc.r[3] = (uint32_t)(int32_t)ppc_FSpCreateResFile(ppc.r[3], ppc.r[4], ppc.r[5], (int)(int16_t)ppc.r[6]);
+}
+void ppc_custom_FSpExchangeFiles(void) {
+    ppc.r[3] = (uint32_t)(int32_t)ppc_FSpExchangeFiles(ppc.r[3], ppc.r[4]);
+}
+void ppc_custom_HOpenDF(void) {
+    ppc.r[3] = (uint32_t)(int32_t)ppc_HOpenDF((int16_t)ppc.r[3], (int32_t)ppc.r[4], ppc.r[5],
+                                              (int)(int16_t)ppc.r[6], ppc.r[7]);
+}
+void ppc_custom_HOpenRF(void) {
+    ppc.r[3] = (uint32_t)(int32_t)ppc_HOpenRF((int16_t)ppc.r[3], (int32_t)ppc.r[4], ppc.r[5],
+                                              (int)(int16_t)ppc.r[6], ppc.r[7]);
 }
 void ppc_custom_HOpen(void) {
     ppc.r[3] = (uint32_t)(int32_t)ppc_HOpen((int16_t)ppc.r[3], (int32_t)ppc.r[4], ppc.r[5],
@@ -441,6 +482,9 @@ void ppc_custom_HCreate(void) {
     ppc.r[3] = (uint32_t)(int32_t)ppc_HCreate((int16_t)ppc.r[3], (int32_t)ppc.r[4], ppc.r[5],
                                               ppc.r[6], ppc.r[7]);
 }
+void ppc_custom_DirCreate(void) {
+    ppc.r[3] = (uint32_t)(int32_t)ppc_DirCreate((int16_t)ppc.r[3], (int32_t)ppc.r[4], ppc.r[5], ppc.r[6]);
+}
 void ppc_custom_HDelete(void) {
     ppc.r[3] = (uint32_t)(int32_t)ppc_HDelete((int16_t)ppc.r[3], (int32_t)ppc.r[4], ppc.r[5]);
 }
@@ -449,6 +493,76 @@ void ppc_custom_HGetFInfo(void) {
 }
 void ppc_custom_HSetFInfo(void) {
     ppc.r[3] = (uint32_t)(int32_t)ppc_HSetFInfo((int16_t)ppc.r[3], (int32_t)ppc.r[4], ppc.r[5], ppc.r[6]);
+}
+void ppc_custom_HSetFLock(void) {
+    ppc.r[3] = (uint32_t)(int32_t)ppc_HSetFLock((int16_t)ppc.r[3], (int32_t)ppc.r[4], ppc.r[5]);
+}
+void ppc_custom_HRstFLock(void) {
+    ppc.r[3] = (uint32_t)(int32_t)ppc_HRstFLock((int16_t)ppc.r[3], (int32_t)ppc.r[4], ppc.r[5]);
+}
+void ppc_custom_HRename(void) {
+    ppc.r[3] = (uint32_t)(int32_t)ppc_HRename((int16_t)ppc.r[3], (int32_t)ppc.r[4], ppc.r[5], ppc.r[6]);
+}
+void ppc_custom_CatMove(void) {
+    ppc.r[3] = (uint32_t)(int32_t)ppc_CatMove((int16_t)ppc.r[3], (int32_t)ppc.r[4], ppc.r[5],
+                                              (int32_t)ppc.r[6], ppc.r[7]);
+}
+void ppc_custom_OpenWD(void) {
+    ppc.r[3] = (uint32_t)(int32_t)ppc_OpenWD((int16_t)ppc.r[3], (int32_t)ppc.r[4], (int32_t)ppc.r[5], ppc.r[6]);
+}
+void ppc_custom_CloseWD(void) {
+    ppc.r[3] = (uint32_t)(int32_t)ppc_CloseWD((int16_t)ppc.r[3]);
+}
+void ppc_custom_GetWDInfo(void) {
+    ppc.r[3] = (uint32_t)(int32_t)ppc_GetWDInfo((int16_t)ppc.r[3], ppc.r[4], ppc.r[5], ppc.r[6]);
+}
+void ppc_custom_HGetVol(void) {
+    ppc.r[3] = (uint32_t)(int32_t)ppc_HGetVol(ppc.r[3], ppc.r[4], ppc.r[5]);
+}
+void ppc_custom_HSetVol(void) {
+    ppc.r[3] = (uint32_t)(int32_t)ppc_HSetVol(ppc.r[3], (int16_t)ppc.r[4], (int32_t)ppc.r[5]);
+}
+void ppc_custom_GetVol(void) {
+    ppc.r[3] = (uint32_t)(int32_t)ppc_GetVol(ppc.r[3], ppc.r[4]);
+}
+void ppc_custom_GetVInfo(void) {
+    ppc.r[3] = (uint32_t)(int32_t)ppc_GetVInfo((int16_t)ppc.r[3], ppc.r[4], ppc.r[5], ppc.r[6]);
+}
+void ppc_custom_SetVol(void) {
+    ppc.r[3] = (uint32_t)(int32_t)ppc_SetVol(ppc.r[3], (int16_t)ppc.r[4]);
+}
+void ppc_custom_FlushVol(void) {
+    ppc.r[3] = (uint32_t)(int32_t)ppc_FlushVol(ppc.r[3], (int16_t)ppc.r[4]);
+}
+void ppc_custom_UnmountVol(void) {
+    ppc.r[3] = (uint32_t)(int32_t)ppc_UnmountVol(ppc.r[3], (int16_t)ppc.r[4]);
+}
+void ppc_custom_Create(void) {
+    ppc.r[3] = (uint32_t)(int32_t)ppc_Create(ppc.r[3], (int16_t)ppc.r[4], ppc.r[5], ppc.r[6]);
+}
+void ppc_custom_Open(void) {
+    ppc.r[3] = (uint32_t)(int32_t)ppc_Open((int16_t)ppc.r[4], ppc.r[3], ppc.r[5]);
+}
+void ppc_custom_OpenRF(void) {
+    ppc.r[3] = (uint32_t)(int32_t)ppc_OpenRF((int16_t)ppc.r[4], ppc.r[3], ppc.r[5]);
+}
+void ppc_custom_FSDelete(void) {
+    ppc.r[3] = (uint32_t)(int32_t)ppc_FSDelete((int16_t)ppc.r[4], ppc.r[3]);
+}
+void ppc_custom_Rename(void) {
+    ppc.r[3] = (uint32_t)(int32_t)ppc_Rename((int16_t)ppc.r[4], ppc.r[3], ppc.r[5]);
+}
+void ppc_custom_GetFInfo(void) {
+    ppc.r[3] = (uint32_t)(int32_t)ppc_GetFInfo((int16_t)ppc.r[4], ppc.r[3], ppc.r[5]);
+}
+void ppc_custom_SetFInfo(void) {
+    ppc.r[3] = (uint32_t)(int32_t)ppc_SetFInfo((int16_t)ppc.r[4], ppc.r[3], ppc.r[5]);
+}
+void ppc_custom_SetFLock(void) {
+    ppc.r[3] = (uint32_t)(int32_t)ppc_SetFLock((int16_t)ppc.r[4], ppc.r[3]);
+}
+void ppc_custom_RstFLock(void) {
+    ppc.r[3] = (uint32_t)(int32_t)ppc_RstFLock((int16_t)ppc.r[4], ppc.r[3]);
 }
 void ppc_custom_FSRead(void) {
     ppc.r[3] = (uint32_t)(int32_t)ppc_FSRead((int16_t)ppc.r[3], ppc.r[4], ppc.r[5]);
@@ -462,8 +576,17 @@ void ppc_custom_FSClose(void) {
 void ppc_custom_GetEOF(void) {
     ppc.r[3] = (uint32_t)(int32_t)ppc_GetEOF((int16_t)ppc.r[3], ppc.r[4]);
 }
+void ppc_custom_SetEOF(void) {
+    ppc.r[3] = (uint32_t)(int32_t)ppc_SetEOF((int16_t)ppc.r[3], (int32_t)ppc.r[4]);
+}
+void ppc_custom_GetFPos(void) {
+    ppc.r[3] = (uint32_t)(int32_t)ppc_GetFPos((int16_t)ppc.r[3], ppc.r[4]);
+}
 void ppc_custom_SetFPos(void) {
     ppc.r[3] = (uint32_t)(int32_t)ppc_SetFPos((int16_t)ppc.r[3], (int16_t)ppc.r[4], (int32_t)ppc.r[5]);
+}
+void ppc_custom_GetVRefNum(void) {
+    ppc.r[3] = (uint32_t)(int32_t)ppc_GetVRefNum((int16_t)ppc.r[3], ppc.r[4]);
 }
 void ppc_custom_FindFolder(void) {
     ppc.r[3] = (uint32_t)(int32_t)ppc_FindFolder((int16_t)ppc.r[3], ppc.r[4],
