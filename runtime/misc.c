@@ -260,21 +260,87 @@ static const uint16_t arrow_mask[16] = {
     0xC000, 0xE000, 0xF000, 0xF800, 0xFC00, 0xFE00, 0xFF00, 0xFF80,
     0xFFC0, 0xFFE0, 0xFFF0, 0xFFF8, 0xFC00, 0xEE00, 0xC700, 0x0780};
 
+static const uint16_t ibeam_data[16] = {
+    0x03C0, 0x0180, 0x0180, 0x0180, 0x0180, 0x0180, 0x0180, 0x0180,
+    0x0180, 0x0180, 0x0180, 0x0180, 0x0180, 0x0180, 0x0180, 0x03C0};
+static const uint16_t ibeam_mask[16] = {
+    0x07E0, 0x03C0, 0x0180, 0x0180, 0x0180, 0x0180, 0x0180, 0x0180,
+    0x0180, 0x0180, 0x0180, 0x0180, 0x0180, 0x0180, 0x03C0, 0x07E0};
+static const uint16_t cross_data[16] = {
+    0x0180, 0x0180, 0x0180, 0x0180, 0x0180, 0x0180, 0x0180, 0xFFFF,
+    0xFFFF, 0x0180, 0x0180, 0x0180, 0x0180, 0x0180, 0x0180, 0x0180};
+static const uint16_t cross_mask[16] = {
+    0x0180, 0x0180, 0x0180, 0x0180, 0x0180, 0x0180, 0x0180, 0xFFFF,
+    0xFFFF, 0x0180, 0x0180, 0x0180, 0x0180, 0x0180, 0x0180, 0x0180};
+static const uint16_t plus_data[16] = {
+    0x0000, 0x0000, 0x03C0, 0x03C0, 0x03C0, 0x03C0, 0x3FFC, 0x3FFC,
+    0x3FFC, 0x3FFC, 0x03C0, 0x03C0, 0x03C0, 0x03C0, 0x0000, 0x0000};
+static const uint16_t plus_mask[16] = {
+    0x0000, 0x0000, 0x03C0, 0x03C0, 0x03C0, 0x03C0, 0x3FFC, 0x3FFC,
+    0x3FFC, 0x3FFC, 0x03C0, 0x03C0, 0x03C0, 0x03C0, 0x0000, 0x0000};
+static const uint16_t watch_data[16] = {
+    0x0180, 0x0180, 0x07E0, 0x0C30, 0x1998, 0x318C, 0x318C, 0x318C,
+    0x31EC, 0x300C, 0x1818, 0x1818, 0x0C30, 0x07E0, 0x0180, 0x0180};
+static const uint16_t watch_mask[16] = {
+    0x0180, 0x0180, 0x07E0, 0x0FF0, 0x1FF8, 0x3FFC, 0x3FFC, 0x3FFC,
+    0x3FFC, 0x3FFC, 0x1FF8, 0x1FF8, 0x0FF0, 0x07E0, 0x0180, 0x0180};
+
+typedef struct {
+    int16_t id;
+    const uint16_t *data;
+    const uint16_t *mask;
+    Point hot;
+} SysCursor;
+
+/* Built-in System cursors, available to GetCursor even when no CURS resource is embedded. */
+static const SysCursor sys_cursors[] = {
+    {1, ibeam_data, ibeam_mask, {8, 8}},   /* iBeamCursor */
+    {2, cross_data, cross_mask, {8, 8}},   /* crossCursor */
+    {3, plus_data, plus_mask, {8, 8}},     /* plusCursor */
+    {4, watch_data, watch_mask, {8, 8}},   /* watchCursor */
+};
+#define SYS_CURSOR_COUNT (int)(sizeof(sys_cursors) / sizeof(sys_cursors[0]))
+
 static uint32_t curl_handle;      /* handle to the current cursor record */
 static uint32_t curl_arrow_handle; /* cached CURS 128 handle for GetCursor */
+static uint32_t curl_sys_handles[SYS_CURSOR_COUNT]; /* cached built-in cursor handles */
 static int curl_level;            /* 0 visible; positive = hidden that many times */
 static int curl_obscured;         /* ObscureCursor until the mouse moves */
 static Point curl_last_mouse;
 static uint32_t curl_ccursor;     /* last colour cursor installed by SetCCursor */
 
-static void curl_arrow_data(uint32_t p) {
+static void curl_write_data(uint32_t p, const uint16_t *data, const uint16_t *mask, Point hot) {
     memset(mem + p, 0, 68);
     for (int i = 0; i < 16; i++) {
-        WR16(p + i * 2, arrow_data[i]);
-        WR16(p + 32 + i * 2, arrow_mask[i]);
+        WR16(p + i * 2, data[i]);
+        WR16(p + 32 + i * 2, mask[i]);
     }
-    WR16(p + 64, 1);
-    WR16(p + 66, 1);
+    wr_pt(p + 64, hot);
+}
+
+static void curl_arrow_data(uint32_t p) {
+    curl_write_data(p, arrow_data, arrow_mask, (Point){1, 1});
+}
+
+static uint32_t curl_builtin_handle(int16_t id) {
+    if (id == 128) {
+        if (!curl_arrow_handle || !deref(curl_arrow_handle)) {
+            curl_arrow_handle = mm_new_handle(68);
+            if (curl_arrow_handle && deref(curl_arrow_handle)) curl_arrow_data(deref(curl_arrow_handle));
+        }
+        return curl_arrow_handle;
+    }
+    for (int i = 0; i < SYS_CURSOR_COUNT; i++) {
+        if (sys_cursors[i].id != id) continue;
+        if (!curl_sys_handles[i] || !deref(curl_sys_handles[i])) {
+            curl_sys_handles[i] = mm_new_handle(68);
+            if (curl_sys_handles[i] && deref(curl_sys_handles[i]))
+                curl_write_data(deref(curl_sys_handles[i]), sys_cursors[i].data,
+                                sys_cursors[i].mask, sys_cursors[i].hot);
+        }
+        return curl_sys_handles[i];
+    }
+    return 0;
 }
 
 static uint32_t curl_ensure(void) {
@@ -379,14 +445,7 @@ void t_GetCursor(uint32_t op) {
     (void)op;
     int16_t id = pop_w();
     uint32_t h = rsrc_get(FOURCC('C', 'U', 'R', 'S'), id);
-    if (!h && id == 128) {
-        /* The system arrow cursor is always available even when no CURS 128 resource is embedded. */
-        if (!curl_arrow_handle || !deref(curl_arrow_handle)) {
-            curl_arrow_handle = mm_new_handle(68);
-            if (curl_arrow_handle && deref(curl_arrow_handle)) curl_arrow_data(deref(curl_arrow_handle));
-        }
-        h = curl_arrow_handle;
-    }
+    if (!h) h = curl_builtin_handle(id);
     ret_l(h);
 }
 void t_GetCCursor(uint32_t op) {
