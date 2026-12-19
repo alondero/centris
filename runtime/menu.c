@@ -441,3 +441,284 @@ int menu_popup_select(uint32_t m, Rect control, int cur) {
     item = (p.v - top) / ITEM_H + 1;
     return item <= n && item_enabled(m, item) && !is_separator(m, item) ? item : 0;
 }
+
+/* ---- PopUpMenuSelect ------------------------------------------------------------------------- */
+/* A pop-up menu is shown on a screen-sized overlay copied from the current screen. Standard
+ * menus are drawn by the runtime; custom 68k 'MDEF' resources are recompiled and called with
+ * the Menu Manager messages (mSizeMsg, mPopUpMsg, mDrawMsg, mChooseMsg). */
+enum { mDrawMsg = 0, mChooseMsg = 1, mSizeMsg = 2, mPopUpMsg = 3 };
+
+static uint32_t overlay_begin(int *ok) {
+    *ok = 0;
+    wm_overlay_hide();
+    uint32_t rectp = mm_new_ptr(8), outp = mm_new_ptr(4);
+    if (!rectp || !outp) {
+        if (rectp) mm_dispose_ptr(rectp);
+        if (outp) mm_dispose_ptr(outp);
+        return 0;
+    }
+    wr_rect(rectp, mkrect(0, 0, SCREEN_H, SCREEN_W));
+    int depth = display_depth();
+    uint32_t ctab = depth <= 8 ? qd_display_ctab() : 0;
+    int16_t err = qd_new_gworld(outp, depth, rectp, ctab, 0, 0);
+    uint32_t port = RD32(outp);
+    mm_dispose_ptr(rectp);
+    mm_dispose_ptr(outp);
+    if (err || !port) return 0;
+    Surface s = port_surface(port);
+    for (int y = 0; y < SCREEN_H; y++)
+        for (int x = 0; x < SCREEN_W; x++) {
+            uint32_t rgb = wm_screen_pixel(x, y) & 0xFFFFFF;
+            qd_surface_put_raw(&s, x - s.bounds.left, y - s.bounds.top,
+                               qd_rgb_to_raw(s.depth, s.ctab, rgb));
+        }
+    wm_overlay_show(&s);
+    wm_overlay_dirty();
+    *ok = 1;
+    return port;
+}
+
+static void overlay_end(uint32_t saved_port, uint32_t port) {
+    qd_set_port(saved_port);
+    wm_overlay_hide();
+    wm_overlay_dirty();
+    if (port) qd_dispose_gworld(port);
+}
+
+typedef struct {
+    void *ctx;
+    int (*update)(void *ctx, Point p);
+} PopupTrack;
+
+static int popup_track(PopupTrack *t) {
+    if (!plat_button()) {
+        /* A scripted click delivers its mouse-down and mouse-up together: if the release that
+         * belongs to the click is still queued, it ends the menu as soon as it opens. */
+        if (ev_popup_take_mouse_up()) {
+            return t->update(t->ctx, plat_mouse());
+        }
+        /* Opened without a press in progress: keep the menu up until the next click or Escape. */
+        while (!plat_button()) {
+            if (ev_popup_take_escape()) return 0;
+            if (ev_popup_take_mouse_down()) break;
+            wm_track_pump();
+        }
+    }
+    for (;;) {
+        t->update(t->ctx, plat_mouse());
+        if (ev_popup_take_escape()) return 0;
+        if (!plat_button()) {
+            ev_popup_take_mouse_up();
+            return t->update(t->ctx, plat_mouse());
+        }
+        wm_track_pump();
+        if (ev_popup_take_mouse_up()) return t->update(t->ctx, plat_mouse());
+    }
+}
+
+/* ---- standard menu drawing and tracking ------------------------------------------------------- */
+typedef struct {
+    uint32_t menu;
+    int n, hover;
+    Rect list;
+} StdPopup;
+
+static void std_draw(StdPopup *s, uint32_t port) {
+    DrawCtx c;
+    ctx_from_port(&c, port);
+    ctx_solid_rect(&c, s->list, 0xFFFFFF);
+    ctx_frame_rect(&c, s->list, 1, 1, 0x000000);
+    for (int i = 1; i <= s->n; i++) {
+        int y = s->list.top + 1 + (i - 1) * ITEM_H;
+        Rect row = mkrect(y, s->list.left + 1, y + ITEM_H, s->list.right - 1);
+        if (is_separator(s->menu, i)) {
+            ctx_solid_rect(&c, mkrect(y + 7, s->list.left + 6, y + 8, s->list.right - 6), 0x808080);
+            continue;
+        }
+        int enabled = item_enabled(s->menu, i);
+        int hi = i == s->hover && enabled;
+        uint32_t fg = enabled ? 0x000000 : 0x808080;
+        uint32_t bg = 0xFFFFFF;
+        if (hi) {
+            bg = 0x000000;
+            fg = 0xFFFFFF;
+            ctx_solid_rect(&c, row, bg);
+        }
+        c.fg = fg;
+        c.bk = bg;
+        uint32_t p = item_ptr(s->menu, i);
+        if (p && RD8(p + RD8(p) + 3))
+            ctx_solid_rect(&c, mkrect(y + 5, s->list.left + 8, y + 10, s->list.left + 13), fg);
+        char text[256];
+        item_text(s->menu, i, text, sizeof text);
+        ctx_draw_text(&c, s->list.left + 18, y + 13, (const uint8_t *)text, (int)strlen(text),
+                      BAR_FONT, 12, 0, 0);
+    }
+    ctx_free(&c);
+}
+
+static int std_item_at(StdPopup *s, Point p) {
+    if (p.v < s->list.top + 1 || p.v >= s->list.bottom - 1) return 0;
+    if (p.h < s->list.left + 1 || p.h >= s->list.right - 1) return 0;
+    int row = (p.v - (s->list.top + 1)) / ITEM_H;
+    if (row < 0 || row >= s->n) return 0;
+    int item = row + 1;
+    if (is_separator(s->menu, item) || !item_enabled(s->menu, item)) return 0;
+    return item;
+}
+
+static int std_update(void *ctx, Point p) {
+    StdPopup *s = (StdPopup *)ctx;
+    int item = std_item_at(s, p);
+    if (item != s->hover) {
+        s->hover = item;
+        std_draw(s, qd_port());
+        wm_overlay_dirty();
+    }
+    return s->hover;
+}
+
+static int popup_standard(uint32_t m, int top, int left, int init) {
+    calc_size(m);
+    int n = count_items(m);
+    if (n <= 0) return 0;
+    int sel = init > 0 ? init : 1;
+    if (sel > n) sel = n;
+    int w = (int16_t)RD16(mp(m) + 2);
+    if (w < 40) w = 60;
+    int lh = n * ITEM_H + 2;
+    Rect list = mkrect(top - 1 - (sel - 1) * ITEM_H, left - 1,
+                       top - 1 - (sel - 1) * ITEM_H + lh, left - 1 + w);
+    int ok = 0;
+    uint32_t saved = qd_port();
+    uint32_t port = overlay_begin(&ok);
+    if (!ok) {
+        wm_overlay_hide();
+        return 0;
+    }
+    qd_set_port(port);
+    StdPopup s = {m, n, sel, list};
+    std_draw(&s, port);
+    wm_overlay_dirty();
+    PopupTrack t = {&s, std_update};
+    int result = popup_track(&t);
+    overlay_end(saved, port);
+    return result > 0 ? result : 0;
+}
+
+/* ---- custom MDEF menus ------------------------------------------------------------------------ */
+static uint32_t mdef_entry(uint32_t m) {
+    uint32_t proc = RD32(mp(m) + 6);
+    if (!proc) return 0;
+    uint32_t type = 0;
+    int16_t id = 0;
+    if (!rsrc_info_by_handle(proc, &type, &id) || type != FOURCC('M', 'D', 'E', 'F')) return 0;
+    for (int i = 0; i < rt_mdef_count; i++)
+        if (rt_mdefs[i].id == id) return rt_mdefs[i].base;
+    return 0;
+}
+
+static void mdef_call(uint32_t entry, int msg, uint32_t menu, uint32_t rectp, uint32_t hit,
+                      uint32_t whichp) {
+    guest_call(entry, 'V', "WLLLL", (uint32_t)(uint16_t)msg, menu, rectp, hit, whichp);
+}
+
+typedef struct {
+    uint32_t menu, entry, rectp, whichp;
+    int which;
+} MDefPopup;
+
+static int mdef_update(void *ctx, Point p) {
+    MDefPopup *s = (MDefPopup *)ctx;
+    WR16(s->whichp, (uint16_t)s->which);
+    mdef_call(s->entry, mChooseMsg, s->menu, s->rectp, pt_to_l(p), s->whichp);
+    int w = (int16_t)RD16(s->whichp);
+    if (w != s->which) {
+        s->which = w;
+        wm_overlay_dirty();
+    }
+    return s->which;
+}
+
+static int popup_mdef(uint32_t m, uint32_t entry, int top, int left, int init) {
+    int ok = 0;
+    uint32_t saved = qd_port();
+    uint32_t port = overlay_begin(&ok);
+    if (!ok) {
+        wm_overlay_hide();
+        return 0;
+    }
+    uint32_t rectp = mm_new_ptr(8), whichp = mm_new_ptr(2);
+    if (!rectp || !whichp) {
+        if (rectp) mm_dispose_ptr(rectp);
+        if (whichp) mm_dispose_ptr(whichp);
+        overlay_end(saved, port);
+        return 0;
+    }
+    qd_set_port(port);
+    int sel = init > 0 ? init : 1;
+    wr_rect(rectp, mkrect(0, 0, 0, 0));
+    WR16(whichp, (uint16_t)sel);
+    mdef_call(entry, mSizeMsg, m, rectp, 0, whichp);
+    uint32_t hit = ((uint32_t)(uint16_t)left << 16) | (uint16_t)top;
+    WR16(whichp, (uint16_t)sel);
+    mdef_call(entry, mPopUpMsg, m, rectp, hit, whichp);
+    mdef_call(entry, mDrawMsg, m, rectp, 0, whichp);
+    wm_overlay_dirty();
+    MDefPopup s = {m, entry, rectp, whichp, 0};
+    WR16(whichp, 0);
+    PopupTrack t = {&s, mdef_update};
+    int result = popup_track(&t);
+    mm_dispose_ptr(rectp);
+    mm_dispose_ptr(whichp);
+    overlay_end(saved, port);
+    return result > 0 ? result : 0;
+}
+
+/* A custom menu whose definition procedure is not available (for example a PowerPC program
+ * with a 68k MDEF) still shows a popup frame and can be dismissed, instead of leaving the icon
+ * unresponsive. */
+typedef struct { Rect box; } FallbackPopup;
+
+static int fallback_update(void *ctx, Point p) {
+    FallbackPopup *s = (FallbackPopup *)ctx;
+    return pt_in_rect(p, s->box) ? 1 : 0;
+}
+
+static int popup_fallback(uint32_t m, int top, int left) {
+    int ok = 0;
+    uint32_t saved = qd_port();
+    uint32_t port = overlay_begin(&ok);
+    if (!ok) {
+        wm_overlay_hide();
+        return 0;
+    }
+    qd_set_port(port);
+    int w = (int16_t)RD16(mp(m) + 2);
+    int h = (int16_t)RD16(mp(m) + 4);
+    if (w < 40 || w > SCREEN_W) w = 80;
+    if (h < ITEM_H || h > SCREEN_H) h = ITEM_H + 2;
+    Rect box = mkrect(top, left, top + h, left + w);
+    DrawCtx c;
+    ctx_from_port(&c, port);
+    ctx_solid_rect(&c, box, 0xFFFFFF);
+    ctx_frame_rect(&c, box, 1, 1, 0x000000);
+    ctx_free(&c);
+    wm_overlay_dirty();
+    FallbackPopup s = {box};
+    PopupTrack t = {&s, fallback_update};
+    popup_track(&t);
+    overlay_end(saved, port);
+    return 0;
+}
+
+int menu_popup_select_at(uint32_t m, int top, int left, int item) {
+    if (!m || !deref(m)) return 0;
+    uint32_t entry = mdef_entry(m);
+    if (entry) return popup_mdef(m, entry, top, left, item);
+    if (RD32(mp(m) + 6)) {
+        if (count_items(m) > 0) return popup_standard(m, top, left, item);
+        return popup_fallback(m, top, left);
+    }
+    return popup_standard(m, top, left, item);
+}

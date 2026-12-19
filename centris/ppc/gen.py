@@ -44,6 +44,8 @@ def generate(game, pef_bytes, rsrc_path, out_dir, layout):
     img += [f"    {c_string(name)}," for name in an.import_names]
     img.append("};")
     img.append(f"const int rt_import_count = {len(an.import_names)};")
+    img.append("const MdefEntry rt_mdefs[] = {{ 0, 0 }};")
+    img.append("const int rt_mdef_count = 0;")
     w.write("image.c", "\n".join(img) + "\n")
 
     blobs = [("code", layout.CODE_BASE, an.code), ("data", layout.DATA_BASE, an.data)]

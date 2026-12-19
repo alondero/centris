@@ -16,8 +16,9 @@ from .decode import s16
 
 
 class Segment:
-    def __init__(self, num, base, data):
+    def __init__(self, num, base, data, mdef_id=None):
         self.num, self.base, self.data = num, base, data
+        self.mdef_id = mdef_id
 
     @property
     def end(self):
@@ -62,6 +63,17 @@ class Program:
                 self._apply_crel(data, crel[num].data)
             self.segments[num] = Segment(num, base, data)
             base = (base + len(data) + 0xFF) & ~0xFF
+        # Custom menu definition functions are standalone 68k code resources. Recompile every
+        # MDEF in the application's resource fork so PopUpMenuSelect can call it like the Menu
+        # Manager does, placing the segments in the code area after the CODE segments.
+        self.mdefs = {}
+        for mid, res in sorted(rsrc.by_type(self.resources, b"MDEF").items()):
+            if not res.data:
+                continue
+            data = bytearray(res.data)
+            self.mdefs[mid] = Segment(None, base, data, mdef_id=mid)
+            base = (base + len(data) + 0xFF) & ~0xFF
+        self._all_segments = list(self.segments.values()) + list(self.mdefs.values())
         self.code_end = base
         layout.fit_code(base)
         self._apply_patches(patches)
@@ -100,7 +112,7 @@ class Program:
             data[off:off + 4] = struct.pack(">I", (old + add) & 0xFFFFFFFF)
 
     def segment_at(self, addr):
-        for s in self.segments.values():
+        for s in self._all_segments:
             if s.base <= addr < s.end:
                 return s
         return None

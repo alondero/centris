@@ -19,6 +19,7 @@ from centris import config, extract, scaffold, survey, traps  # noqa: E402
 from centris.formats import archive, rsrc  # noqa: E402
 from centris.layout import Layout  # noqa: E402
 from centris.m68k import decode as m68k  # noqa: E402
+from centris.m68k import gen as m68k_gen  # noqa: E402
 from centris.ppc.decode import decode as ppc_decode  # noqa: E402
 
 MINIMAL = '[game]\nname = "Test Game"\nexe = "testgame"\n'
@@ -361,6 +362,35 @@ class DecoderTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             ppc_decode(0, 0x00000000)
 
+
+class MdefTest(unittest.TestCase):
+    def test_mdef_resources_are_recompiled_and_registered(self):
+        code0 = struct.pack(">IIII", 0, 0, 8, 0) + struct.pack(">HHHH", 0, 0, 1, 0)
+        code1 = b"\0\0\0\0\x4e\x75"             # four-byte segment header, rts
+        mdef = b"\x4e\x75"                       # rts
+        fork = resource_fork([(b"CODE", 0, code0), (b"CODE", 1, code1), (b"MDEF", 128, mdef)])
+        with tempfile.TemporaryDirectory() as tmp:
+            game = config.load(game_dir(tmp))
+            fork_path = os.path.join(tmp, "app.rsrc")
+            with open(fork_path, "wb") as f:
+                f.write(fork)
+            out = os.path.join(tmp, "gen")
+            prog, an, funcs = m68k_gen.generate(game, fork, fork_path, out, Layout())
+            self.assertEqual(list(prog.mdefs), [128])
+            seg = prog.mdefs[128]
+            self.assertEqual((seg.num, seg.mdef_id), (None, 128))
+            self.assertEqual(seg.base, prog.segments[1].base + 0x100)
+            self.assertIs(prog.segment_at(seg.base), seg)
+            self.assertIn(seg.base, funcs)
+            with open(os.path.join(out, "image.c"), encoding="utf-8") as f:
+                image = f.read()
+            self.assertIn(f"{{ 128, 0x{seg.base:08X}u }},", image)
+            self.assertIn("const int rt_mdef_count = 1;", image)
+            self.assertTrue(os.path.exists(os.path.join(out, "mdef_0128.c")))
+            self.assertTrue(os.path.exists(os.path.join(out, "mdef0128.bin")))
+            with open(os.path.join(out, "blobs.c"), encoding="utf-8") as f:
+                blobs = f.read()
+            self.assertIn("rt_blob_mdef0128", blobs)
 
 class SurveyTest(unittest.TestCase):
     def test_trap_numbers_are_normalised_like_the_dispatcher(self):

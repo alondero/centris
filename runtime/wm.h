@@ -61,6 +61,14 @@ int wm_is_fullscreen(uint32_t w);
 void wm_note_mouse_down(const HostEvent *e);
 uint32_t wm_take_menu_choice(Point where);
 
+/* A screen-sized overlay drawn above every window (open pop-up menus). The surface is read
+ * directly by screenshots and composited by the native window presenters. */
+void wm_overlay_show(const Surface *s);
+void wm_overlay_hide(void);
+int wm_overlay_active(void);
+int wm_overlay_pixel(int h, int v, uint32_t *rgb);
+void wm_overlay_dirty(void);
+
 /* controls (control.c) */
 void ctl_draw_all(uint32_t w);
 void ctl_dispose_all(uint32_t w);
@@ -72,6 +80,10 @@ void dialog_draw(uint32_t w);
 /* events (event.c) */
 int ev_get(uint16_t mask, uint32_t ev, int remove);
 int ev_wait(uint16_t mask, uint32_t ev, uint32_t sleep_ticks);
+/* Menu tracking consumes the press/release or Escape that belongs to an open pop-up menu. */
+int ev_popup_take_mouse_up(void);
+int ev_popup_take_mouse_down(void);
+int ev_popup_take_escape(void);
 
 /* text layout shared by dialogs and TextEdit (te.c) */
 void text_box(DrawCtx *c, Rect r, const uint8_t *s, int n, int font, int size, int face);
@@ -79,6 +91,9 @@ void text_box(DrawCtx *c, Rect r, const uint8_t *s, int n, int font, int size, i
 /* popup menus (menu.c) */
 uint32_t menu_load(int16_t id);
 int menu_popup_select(uint32_t m, Rect control, int cur);
+/* PopUpMenuSelect: show menu m with item (1-based; 0 means the first) at global top-left,
+ * track the mouse and return the chosen item, or 0 when cancelled. */
+int menu_popup_select_at(uint32_t m, int top, int left, int item);
 
 /* controls used by dialogs (control.c) */
 int ctl_track(uint32_t c, Point pt);
