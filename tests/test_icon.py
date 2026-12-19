@@ -186,6 +186,37 @@ class IconExtractTest(unittest.TestCase):
         self.assertEqual(tuple(images[0].rgba[0:4]), (0, 0, 0, 255))
         self.assertEqual(tuple(images[0].rgba[4:8]), (1, 1, 1, 255))
 
+    def test_icns_rgb_without_8bit_mask_uses_1bit_mask(self):
+        n = 32 * 32
+        il32 = rle_solid(0x10, n) + rle_solid(0x20, n) + rle_solid(0x30, n)
+        payload = icns_element(b"il32", il32) + icns_element(
+            b"ICN#", icon_list(32, 32, mask_clear={(0, 0), (3, 4)}))
+        data = b"icns" + struct.pack(">I", len(payload) + 8) + payload
+        fork = resource_fork([(b"icns", 128, data)])
+        images = icon.application_icon(fork)
+        self.assertEqual([(im.width, im.height) for im in images], [(32, 32)])
+        rgba = images[0].rgba
+        self.assertEqual(tuple(rgba[0:4]), (0x10, 0x20, 0x30, 0))
+        self.assertEqual(tuple(rgba[4:8]), (0x10, 0x20, 0x30, 255))
+        off = (4 * 32 + 3) * 4
+        self.assertEqual(rgba[off + 3], 0)
+
+    def test_icns_uncompressed_32bit_argb_pixels(self):
+        n = 16 * 16
+        payload = icns_element(b"is32", bytes((128, 10, 20, 30)) * n)
+        fork = resource_fork([(b"icns", 128, payload)])
+        images = icon.application_icon(fork)
+        self.assertEqual([(im.width, im.height) for im in images], [(16, 16)])
+        self.assertEqual(tuple(images[0].rgba[0:4]), (10, 20, 30, 128))
+
+    def test_icns_uncompressed_32bit_xrgb_pixels_are_opaque(self):
+        n = 16 * 16
+        payload = icns_element(b"is32", bytes((0, 40, 50, 60)) * n)
+        fork = resource_fork([(b"icns", 128, payload)])
+        images = icon.application_icon(fork)
+        self.assertEqual([(im.width, im.height) for im in images], [(16, 16)])
+        self.assertEqual(tuple(images[0].rgba[0:4]), (40, 50, 60, 255))
+
     def test_custom_icon_is_fallback_without_bundle(self):
         mono = icon_list(32, 32, set_pixels={(31, 31)})
         fork = resource_fork([(b"ICN#", -16455, mono)])

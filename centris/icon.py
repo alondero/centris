@@ -66,6 +66,21 @@ def _mask_from_list(data, width, height):
     return data[n:2 * n]
 
 
+def _expand_mask(mask, width, height):
+    row_bytes = (width + 7) // 8
+    if mask is None or len(mask) < row_bytes * height:
+        return None
+    out = bytearray(width * height)
+    o = 0
+    for y in range(height):
+        row = y * row_bytes
+        for x in range(width):
+            bit = 0x80 >> (x & 7)
+            out[o] = 255 if (mask[row + (x >> 3)] & bit) else 0
+            o += 1
+    return bytes(out)
+
+
 def _decode_mono(bitmap, mask, width, height):
     if bitmap is None:
         return None
@@ -151,12 +166,29 @@ def _decode_rgb24(data, width, height, mask, header=0):
         return None
     payload = data[header:]
     n = width * height
-    planes = _decode_rle_channels(payload, n)
-    if planes is None:
-        if len(payload) != 3 * n:
-            return None
-        planes = (payload[:n], payload[n:2 * n], payload[2 * n:])
     mask_ok = mask is not None and len(mask) >= n
+    if len(payload) == 4 * n:
+        # Uncompressed ARGB or XRGB pixels; a zero padding byte means XRGB.
+        has_alpha = any(payload[0::4])
+        out = bytearray(n * 4)
+        for i in range(n):
+            off = i * 4
+            out[off] = payload[off + 1]
+            out[off + 1] = payload[off + 2]
+            out[off + 2] = payload[off + 3]
+            if mask_ok:
+                out[off + 3] = mask[i]
+            elif has_alpha:
+                out[off + 3] = payload[off]
+            else:
+                out[off + 3] = 255
+        return IconImage(width, height, bytes(out))
+    if len(payload) == 3 * n:
+        planes = (payload[:n], payload[n:2 * n], payload[2 * n:])
+    else:
+        planes = _decode_rle_channels(payload, n)
+        if planes is None:
+            return None
     out = bytearray(n * 4)
     o = 0
     for i in range(n):
@@ -209,7 +241,12 @@ def _decode_icns(data):
         if image is not None:
             out[size] = image
 
-    # 24-bit RGB elements override the indexed/1-bit versions of the same size.
+    # 24-bit RGB elements override the indexed/1-bit versions of the same size.  Without an
+    # 8-bit mask, fall back to the 1-bit mask from the matching 1-bit icon element.
+    mono_masks = {
+        size: _expand_mask(_mask_from_list(elements.get(mono_type), size, size), size, size)
+        for mono_type, size in ((b"ics#", 16), (b"ICN#", 32), (b"ich#", 48))
+    }
     for rgb_type, mask_type, size, header in (
         (b"is32", b"s8mk", 16, 0),
         (b"il32", b"l8mk", 32, 0),
@@ -219,8 +256,8 @@ def _decode_icns(data):
         if rgb_type not in elements:
             continue
         mask = elements.get(mask_type)
-        if mask is not None and len(mask) < size * size:
-            mask = None
+        if mask is None or len(mask) < size * size:
+            mask = mono_masks.get(size)
         image = _decode_rgb24(elements[rgb_type], size, size, mask, header=header)
         if image is not None:
             out[size] = image

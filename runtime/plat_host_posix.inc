@@ -990,6 +990,32 @@ static uint32_t game_menu_choice(const char *item) {
     return choice;
 }
 
+/* ---- application icon ---------------------------------------------------------------------- */
+static SDL_Surface *app_icon_surface;
+
+static void create_app_icon_surface(void) {
+    if (!rt_game.icons || rt_game.icon_count <= 0) return;
+    const RtIcon *best = NULL;
+    int best_diff = 0;
+    for (int i = 0; i < rt_game.icon_count; i++) {
+        const RtIcon *ic = &rt_game.icons[i];
+        if (!ic->rgba || ic->width <= 0 || ic->height <= 0) continue;
+        int diff = ic->width > 48 ? ic->width - 48 : 48 - ic->width;
+        if (!best || diff < best_diff || (diff == best_diff && ic->width > best->width)) {
+            best = ic;
+            best_diff = diff;
+        }
+    }
+    if (!best) return;
+#if SDL_BYTEORDER == SDL_BIG_ENDIAN
+    Uint32 rmask = 0xFF000000u, gmask = 0x00FF0000u, bmask = 0x0000FF00u, amask = 0x000000FFu;
+#else
+    Uint32 rmask = 0x000000FFu, gmask = 0x0000FF00u, bmask = 0x00FF0000u, amask = 0xFF000000u;
+#endif
+    app_icon_surface = SDL_CreateRGBSurfaceFrom((void *)best->rgba, best->width, best->height, 32,
+                                               best->width * 4, rmask, gmask, bmask, amask);
+}
+
 /* ---- window management --------------------------------------------------------------------- */
 int plat_win_create(uint32_t macw, int proc, int go_away, const char *title) {
     if (plat_headless) return 0;
@@ -1479,32 +1505,6 @@ void plat_set_ui_scale(int s) {
         place(hw);
         hw->dirty = 1;
     }
-}
-
-/* ---- application icon ---------------------------------------------------------------------- */
-static SDL_Surface *app_icon_surface;
-
-static void create_app_icon_surface(void) {
-    if (!rt_game.icons || rt_game.icon_count <= 0) return;
-    const RtIcon *best = NULL;
-    int best_diff = 0;
-    for (int i = 0; i < rt_game.icon_count; i++) {
-        const RtIcon *ic = &rt_game.icons[i];
-        if (!ic->rgba || ic->width <= 0 || ic->height <= 0) continue;
-        int diff = ic->width > 48 ? ic->width - 48 : 48 - ic->width;
-        if (!best || diff < best_diff || (diff == best_diff && ic->width > best->width)) {
-            best = ic;
-            best_diff = diff;
-        }
-    }
-    if (!best) return;
-#if SDL_BYTEORDER == SDL_BIG_ENDIAN
-    Uint32 rmask = 0xFF000000u, gmask = 0x00FF0000u, bmask = 0x0000FF00u, amask = 0x000000FFu;
-#else
-    Uint32 rmask = 0x000000FFu, gmask = 0x0000FF00u, bmask = 0x00FF0000u, amask = 0xFF000000u;
-#endif
-    app_icon_surface = SDL_CreateRGBSurfaceFrom((void *)best->rgba, best->width, best->height, 32,
-                                               best->width * 4, rmask, gmask, bmask, amask);
 }
 
 void plat_init(bool headless, int sc) {
