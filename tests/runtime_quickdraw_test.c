@@ -1902,6 +1902,22 @@ static void test_devices_and_gray(void) {
     mm_dispose_ptr(rp); mm_dispose_ptr(out);
 }
 
+static void check_std_cursor(uint32_t stdh, uint32_t curh, uint32_t arrow) {
+    CHECK(stdh != 0 && stdh != curh && stdh != arrow);
+    CHECK(deref(stdh) != 0);
+    CHECK_EQ(mm_handle_size(stdh), 68u);
+    uint32_t sp = deref(stdh);
+    int nonzero_data = 0, nonzero_mask = 0;
+    for (int j = 0; j < 16; j++) {
+        if (RD16(sp + (uint32_t)(j * 2))) nonzero_data = 1;
+        if (RD16(sp + 32u + (uint32_t)(j * 2))) nonzero_mask = 1;
+    }
+    CHECK(nonzero_data);
+    CHECK(nonzero_mask);
+    Point shot = rd_pt(sp + 64);
+    CHECK(shot.v >= 0 && shot.v < 16 && shot.h >= 0 && shot.h < 16);
+}
+
 static void test_cursors(void) {
     Point m = plat_mouse();
     CHECK_EQ(m.v, 300);
@@ -1926,6 +1942,19 @@ static void test_cursors(void) {
     CHECK_EQ(RD16(deref(arrow) + 32), 0xC000);
     Point ahot = rd_pt(deref(arrow) + 64);
     CHECK(ahot.v == 1 && ahot.h == 1);
+    /* Standard system cursors are always available even with no CURS resources embedded. */
+    uint32_t std_cursors[4];
+    for (int i = 0; i < 4; i++) {
+        int16_t id = (int16_t)(i + 1);
+        uint32_t stdh = call_trap(0xA9B9, 'L', "W", (uint16_t)id);
+        std_cursors[i] = stdh;
+        check_std_cursor(stdh, curh, arrow);
+        CHECK_EQ(call_trap(0xA9B9, 'L', "W", (uint16_t)id), stdh);
+    }
+    for (int i = 0; i < 4; i++) {
+        for (int j = i + 1; j < 4; j++) CHECK(std_cursors[i] != std_cursors[j]);
+    }
+    CHECK_EQ(call_trap(0xA9B9, 'L', "W", 128), arrow);
     CHECK_EQ(call_trap(0xA9B9, 'L', "W", 129), 0);
     CHECK_EQ(call_trap(0xAA1B, 'L', "W", 128), 0); /* GetCCursor, empty resource fork */
 
@@ -3230,6 +3259,19 @@ static void ppc_test_cursors(void) {
     CHECK_EQ(RD16(deref(arrow) + 32), 0xC000u);
     Point ahot = rd_pt(deref(arrow) + 64);
     CHECK(ahot.v == 1 && ahot.h == 1);
+    /* Standard system cursors are always available even with no CURS resources embedded. */
+    uint32_t std_cursors[4];
+    for (int i = 0; i < 4; i++) {
+        int16_t id = (int16_t)(i + 1);
+        uint32_t stdh = import_call("GetCursor", 'L', "W", (uint16_t)id);
+        std_cursors[i] = stdh;
+        check_std_cursor(stdh, curh, arrow);
+        CHECK_EQ(import_call("GetCursor", 'L', "W", (uint16_t)id), stdh);
+    }
+    for (int i = 0; i < 4; i++) {
+        for (int j = i + 1; j < 4; j++) CHECK(std_cursors[i] != std_cursors[j]);
+    }
+    CHECK_EQ(import_call("GetCursor", 'L', "W", 128), arrow);
     CHECK_EQ(import_call("GetCursor", 'L', "W", 129), 0u);
     CHECK_EQ(import_call("GetCCursor", 'L', "W", 128), 0u);
     import_call("HideCursor", 'V', "");
