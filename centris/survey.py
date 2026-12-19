@@ -16,10 +16,24 @@ from .traps import trap_name
 
 RUNTIME = build_mod.RUNTIME
 
-# traps whose routine selector is pushed as the last word argument
-STACK_SELECTOR = {0xA9E7, 0xA9EA, 0xA9EB, 0xA9EE, 0xA9ED, 0xA82E}
+# traps whose routine selector is pushed as the last argument (word or long)
+STACK_SELECTOR = {0xA9E7, 0xA9EA, 0xA9EB, 0xA9EE, 0xA9ED, 0xA82E, 0xA8B5}
 # traps whose selector is in D0
-D0_SELECTOR = {0xAB1D, 0xAA52, 0xA060, 0xA8B5, 0xA0DD, 0xAAA2, 0xAAAA, 0xAAA3}
+D0_SELECTOR = {0xAB1D, 0xAA52, 0xA060, 0xA8B5, 0xA0DD, 0xAAA2, 0xAAAA, 0xAAA3, 0xA831}
+
+
+def selector_name(trap, sel):
+    """Routine name for a dispatcher selector, or None when it has no known name."""
+    if trap is None:
+        return None
+    return traps.selector_name(trap, sel)
+
+
+def format_selector(trap, sel):
+    if sel is None:
+        return "?"
+    name = selector_name(trap, sel)
+    return f"{sel:X}({name})" if name else hex(sel)
 
 
 def _selector(f, addrs, i, trap):
@@ -27,9 +41,9 @@ def _selector(f, addrs, i, trap):
         if i - back < 0:
             break
         p = f.insns[addrs[i - back]]
-        if trap in STACK_SELECTOR and p.op == "move" and p.sz == 2 and p.src.mode == "imm" \
+        if trap in STACK_SELECTOR and p.op == "move" and p.sz in (2, 4) and p.src.mode == "imm" \
                 and p.dst.mode == "pd" and p.dst.reg == 7:
-            return p.src.imm
+            return p.src.imm if p.sz == 2 else p.src.imm & 0xFFFFFFFF
         if trap in D0_SELECTOR and p.op in ("moveq", "move") and p.dst.mode == "dn" and p.dst.reg == 0 \
                 and p.src.mode == "imm":
             return p.src.imm & 0xFFFFFFFF
@@ -131,14 +145,7 @@ def report(game, source=None, show_all=False):
         print(f"{game.name}: 68k, {len(used)} traps used, {len(missing)} not implemented")
         for trap in sorted(used):
             if show_all or trap in missing:
-                parts = []
-                for x in sorted(used[trap], key=lambda v: -1 if v is None else v):
-                    if x is None:
-                        parts.append("?")
-                    else:
-                        n = traps.selector_name(trap, x)
-                        parts.append(f"{x:X}({n})" if n else hex(x))
-                sels = " ".join(parts)
+                sels = " ".join(format_selector(trap, x) for x in sorted(used[trap], key=lambda v: -1 if v is None else v))
                 print(f"  {'MISSING' if trap in missing else 'ok     '} {trap:04X} {trap_name(trap):24s} {sels}")
     errors = analysis_errors(funcs) if funcs is not None else []
     if errors:

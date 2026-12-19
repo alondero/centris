@@ -103,7 +103,7 @@ static void t_FixRatio(uint32_t op) {
 static void t_HiWord(uint32_t op) { (void)op; ret_w(pop_l() >> 16); }
 static void t_LoWord(uint32_t op) { (void)op; ret_w(pop_l() & 0xFFFF); }
 
-static void t_MovePortTo(uint32_t op) {
+void t_MovePortTo(uint32_t op) {
     (void)op;
     int16_t v = pop_w(), h = pop_w();
     uint32_t port = qd_port();
@@ -192,16 +192,6 @@ static void t_TextDispatch(uint32_t op) {
     else rt_fatal("unimplemented ScriptUtil selector %08X", sel);
 }
 
-static void t_GetCCursor(uint32_t op) {
-    (void)op;
-    int16_t id = pop_w();
-    uint32_t h = rsrc_get(FOURCC('c', 'r', 's', 'r'), id);
-    if (!h) h = rsrc_get(FOURCC('C', 'U', 'R', 'S'), id);
-    ret_l(h);
-}
-static void t_SetCCursor(uint32_t op) { (void)op; pop_l(); }
-static void t_HiliteColor(uint32_t op) { (void)op; pop_l(); }
-
 static void t_AliasDispatch(uint32_t op) {
     (void)op;
     if ((D(0) & 0xFFFF) == 0) {   /* FindFolder */
@@ -217,6 +207,7 @@ static void t_AliasDispatch(uint32_t op) {
     }
     rt_fatal("AliasDispatch selector %04X not implemented", D(0) & 0xFFFF);
 }
+
 
 #define D_ITEMS 156
 static uint32_t mono_item_at(uint32_t d, int item) {
@@ -386,9 +377,6 @@ void extras_register(void) {
     TB(0xA86B, t_LoWord);
     TB(0xA877, t_MovePortTo);
     TB(0xA8B5, t_TextDispatch);
-    TB(0xAA1B, t_GetCCursor);
-    TB(0xAA1C, t_SetCCursor);
-    TB(0xAA22, t_HiliteColor);
     TB(0xA827, t_HideDialogItem);
     TB(0xA828, t_ShowDialogItem);
     TB(0xA984, t_FindDialogItem);

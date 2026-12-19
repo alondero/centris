@@ -117,16 +117,6 @@ void ppc_custom_TextFace(void) {
     if (p) WR8(p + PORT_TXFACE, (uint8_t)face);
     qd_pict_text_byte(0x0004, (int)face);
 }
-void ppc_custom_SetPortBits(void) {
-    uint32_t port = qd_port(), bm = ppc.r[3];
-    if (!port || !bm) return;
-    if (port_is_color(port)) {
-        uint32_t pm = deref(RD32(port + CPORT_PIXMAP));
-        if (pm) memcpy(mem + pm, mem + bm, 14);
-    } else {
-        memcpy(mem + port + 2, mem + bm, 14);
-    }
-}
 void ppc_custom_GetGrayRgn(void) { ppc.r[3] = RD32(LM_GrayRgn); }
 void ppc_custom_LMGetGrayRgn(void) { ppc.r[3] = RD32(LM_GrayRgn); }
 void ppc_custom_LMSetGrayRgn(void) { WR32(LM_GrayRgn, ppc.r[3]); }
@@ -134,9 +124,6 @@ void ppc_custom_LMGetMBarHeight(void) {
     ppc.r[3] = (uint32_t)(int32_t)(int16_t)RD16(LM_MBarHeight);
 }
 void ppc_custom_LMSetMBarHeight(void) { WR16(LM_MBarHeight, (uint16_t)ppc.r[3]); }
-void ppc_custom_GetCCursor(void) { ppc.r[3] = 0; }
-void ppc_custom_SetCCursor(void) {}
-void ppc_custom_DisposeCCursor(void) {}
 void ppc_custom_HasDepth(void) {
     /* HasDepth(GDHandle, short depth, short whichFlags, short wantFlags) -> short mode/Boolean */
     ppc.r[3] = (uint32_t)(int32_t)qd_has_depth(ppc.r[3], (int16_t)ppc.r[4], (int16_t)ppc.r[5],
@@ -209,6 +196,7 @@ void ppc_custom_SetGWorld(void) {
     if (gdh) qd_set_gdevice(gdh);
 }
 void ppc_custom_GetGWorldDevice(void) { ppc.r[3] = qd_gworld_device(ppc.r[3]); }
+void ppc_custom_QDDone(void) { ppc.r[3] = 1; }
 void ppc_custom_GetGWorldPixMap(void) { ppc.r[3] = qd_gworld_pixmap(ppc.r[3]); }
 void ppc_custom_LockPixels(void) { ppc.r[3] = qd_lock_pixels(ppc.r[3]) ? 1u : 0u; }
 void ppc_custom_UnlockPixels(void) { qd_unlock_pixels(ppc.r[3]); }
@@ -237,8 +225,46 @@ void ppc_custom_NewTempScreenBuffer(void) {
     ppc.r[3] = (uint32_t)(int32_t)qd_new_screen_buffer(rect, purge, gdhp, pmp);
 }
 void ppc_custom_DisposeScreenBuffer(void) { qd_dispose_screen_buffer(ppc.r[3]); }
-void ppc_custom_ObscureCursor(void) {}
 void ppc_custom_GetDblTime(void) { ppc.r[3] = 60; }
+
+/* Colour search, change notifications and Picture Utilities. */
+void ppc_custom_GetGray(void) {
+    ppc.r[3] = qd_get_gray(ppc.r[3], ppc.r[4], ppc.r[5]) ? 1u : 0u;
+}
+void ppc_custom_CTabChanged(void) { qd_ctab_changed(ppc.r[3]); }
+void ppc_custom_PixPatChanged(void) { qd_pixpat_changed(ppc.r[3]); }
+void ppc_custom_PortChanged(void) { qd_port_changed(ppc.r[3]); }
+void ppc_custom_GDeviceChanged(void) { qd_gdevice_changed(ppc.r[3]); }
+void ppc_custom_GetPictInfo(void) {
+    ppc.r[3] = (uint32_t)(int32_t)qd_get_pict_info(ppc.r[3], ppc.r[4], (int16_t)ppc.r[5],
+                                                   (int16_t)ppc.r[6], (int16_t)ppc.r[7],
+                                                   (int16_t)ppc.r[8]);
+}
+void ppc_custom_GetPixMapInfo(void) {
+    ppc.r[3] = (uint32_t)(int32_t)qd_get_pixmap_info(ppc.r[3], ppc.r[4], (int16_t)ppc.r[5],
+                                                     (int16_t)ppc.r[6], (int16_t)ppc.r[7],
+                                                     (int16_t)ppc.r[8]);
+}
+void ppc_custom_NewPictInfo(void) {
+    ppc.r[3] = (uint32_t)(int32_t)qd_new_pict_info(ppc.r[3], (int16_t)ppc.r[4],
+                                                   (int16_t)ppc.r[5], (int16_t)ppc.r[6],
+                                                   (int16_t)ppc.r[7]);
+}
+void ppc_custom_RecordPictInfo(void) {
+    ppc.r[3] = (uint32_t)(int32_t)qd_record_pict_info(ppc.r[3], ppc.r[4]);
+}
+void ppc_custom_RecordPixMapInfo(void) {
+    ppc.r[3] = (uint32_t)(int32_t)qd_record_pixmap_info(ppc.r[3], ppc.r[4]);
+}
+void ppc_custom_RetrievePictInfo(void) {
+    ppc.r[3] = (uint32_t)(int32_t)qd_retrieve_pict_info(ppc.r[3], ppc.r[4], (int16_t)ppc.r[5]);
+}
+void ppc_custom_DisposePictInfo(void) {
+    ppc.r[3] = (uint32_t)(int32_t)qd_dispose_pict_info(ppc.r[3]);
+}
+void ppc_custom_DisposPictInfo(void) {
+    ppc.r[3] = (uint32_t)(int32_t)qd_dispose_pict_info(ppc.r[3]);
+}
 
 /* ---- windows, controls, dialogs, menus ------------------------------------------- */
 void ppc_custom_GetNewCWindow(void) { ppc_bridge(t_GetNewCWindow, "WLL", 'L'); }

@@ -27,6 +27,8 @@ Rect hr_bbox(const HRgn *r);
 int hr_contains(const HRgn *r, int h, int v);
 void hr_sect_rect(HRgn *r, Rect rc);
 void hr_map(HRgn *out, const HRgn *in, Rect src, Rect dst);
+void hr_from_bitmap(HRgn *r, uint32_t base, int row_bytes, Rect bounds);
+int hr_to_mac_checked(const HRgn *r, uint32_t rgnh);
 
 /* Mac region handles */
 uint32_t rgn_new(void);
@@ -62,6 +64,10 @@ typedef struct {
     Surface s;
     HRgn clip;           /* local coordinates */
     uint32_t fg, bk;     /* 0xRRGGBB */
+    uint16_t op[3];      /* rgbOpColor: blend weights / addPin max / subPin min */
+    uint32_t hilite;     /* 0xRRGGBB */
+    int hilite_used;     /* a transferred highlight bit must be reset */
+    int basic;           /* GrafPort rather than CGrafPort (basic OpColor defaults) */
 } DrawCtx;
 
 /* ports */
@@ -87,6 +93,7 @@ typedef struct {
 #define CPORT_PIXMAP 2
 #define CPORT_VERSION 6
 #define CPORT_CHEXTRA 12
+#define CPORT_PNLOCFRAC 14
 #define CPORT_BKPIXPAT 32
 #define CPORT_RGBFG 36
 #define CPORT_RGBBK 42
@@ -165,6 +172,24 @@ uint32_t qd_get_device_list(void);
 uint32_t qd_get_next_device(uint32_t gdh);
 uint32_t qd_get_max_device(uint32_t rectp);
 
+/* Low-level QuickDraw routines shared by 68k traps and PowerPC imports. */
+int qd_bitmap_to_region(uint32_t rgnh, uint32_t bm);
+int qd_get_gray(uint32_t gdh, uint32_t bg_ptr, uint32_t fg_ptr);
+void qd_device_loop(uint32_t drawing_rgn, uint32_t proc, uint32_t user_data, uint32_t flags);
+void qd_ctab_changed(uint32_t ctab);
+void qd_pixpat_changed(uint32_t pixpat);
+void qd_port_changed(uint32_t port);
+void qd_gdevice_changed(uint32_t gdh);
+
+/* Picture Utilities (Pack15 selector dispatcher). Each returns an OSErr. */
+int qd_get_pict_info(uint32_t pich, uint32_t info, int verb, int colors_req, int pick, int version);
+int qd_get_pixmap_info(uint32_t pmh, uint32_t info, int verb, int colors_req, int pick, int version);
+int qd_new_pict_info(uint32_t idp, int verb, int colors_req, int pick, int version);
+int qd_record_pict_info(uint32_t id, uint32_t pich);
+int qd_record_pixmap_info(uint32_t id, uint32_t pmh);
+int qd_retrieve_pict_info(uint32_t id, uint32_t info, int colors_req);
+int qd_dispose_pict_info(uint32_t id);
+
 /* drawing helpers used by Window/Menu/Dialog managers */
 void draw_bits_from_surface(DrawCtx *dst, const Surface *src, Rect srcR, Rect dstR, int mode,
                             const HRgn *mask);
@@ -181,6 +206,24 @@ void qd_draw_picture(uint32_t pich, Rect dst);
 uint32_t qd_get_pixpat(int16_t id);
 
 /* ---- offscreen GWorld helpers (shared by 68k QDExtensions and PowerPC native imports) --- */
+/* GWorldFlags constants (Inside Macintosh: Imaging With QuickDraw, Offscreen Graphics Worlds) */
+enum {
+    GW_PIXPURGE = 1u << 0,
+    GW_NONEWDEVICE = 1u << 1,
+    GW_USETEMPMEM = 1u << 2,
+    GW_KEEPLOCAL = 1u << 3,
+    GW_PURGEABLE = 1u << 6,
+    GW_LOCKED = 1u << 7,
+    GW_MAP_PIX = 1u << 16,
+    GW_NEW_DEPTH = 1u << 17,
+    GW_ALIGN_PIX = 1u << 18,
+    GW_NEW_ROWBYTES = 1u << 19,
+    GW_REALLOC_PIX = 1u << 20,
+    GW_CLIP_PIX = 1u << 28,
+    GW_STRETCH_PIX = 1u << 29,
+    GW_DITHER_PIX = 1u << 30,
+    GW_FLAG_ERR = 1u << 31
+};
 int16_t qd_new_gworld(uint32_t out, int depth, uint32_t bounds, uint32_t ctab, uint32_t gdev, uint32_t flags);
 uint32_t qd_make_device_ctab(int depth);
 uint32_t qd_update_gworld(uint32_t out, int depth, uint32_t bounds, uint32_t ctab, uint32_t gdev, uint32_t flags);

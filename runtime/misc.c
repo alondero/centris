@@ -252,20 +252,157 @@ void t_GetScrap(uint32_t op) {
 }
 
 /* ---- cursors ------------------------------------------------------------------------------------- */
-void t_InitCursor(uint32_t op) { (void)op; }
-void t_SetCursor(uint32_t op) { (void)op; pop_l(); }
-void t_HideCursor(uint32_t op) { (void)op; }
+/* A Cursor is 68 bytes: 16 words of data, 16 words of mask and a hot spot Point. */
+static const uint16_t arrow_data[16] = {
+    0x0000, 0x4000, 0x6000, 0x7000, 0x7800, 0x7C00, 0x7E00, 0x7F00,
+    0x7F80, 0x7FC0, 0x7FE0, 0x7FF0, 0x7800, 0x6C00, 0x4600, 0x0700};
+static const uint16_t arrow_mask[16] = {
+    0xC000, 0xE000, 0xF000, 0xF800, 0xFC00, 0xFE00, 0xFF00, 0xFF80,
+    0xFFC0, 0xFFE0, 0xFFF0, 0xFFF8, 0xFC00, 0xEE00, 0xC700, 0x0780};
+
+static uint32_t curl_handle;      /* handle to the current cursor record */
+static uint32_t curl_arrow_handle; /* cached CURS 128 handle for GetCursor */
+static int curl_level;            /* 0 visible; positive = hidden that many times */
+static int curl_obscured;         /* ObscureCursor until the mouse moves */
+static Point curl_last_mouse;
+static uint32_t curl_ccursor;     /* last colour cursor installed by SetCCursor */
+
+static void curl_arrow_data(uint32_t p) {
+    memset(mem + p, 0, 68);
+    for (int i = 0; i < 16; i++) {
+        WR16(p + i * 2, arrow_data[i]);
+        WR16(p + 32 + i * 2, arrow_mask[i]);
+    }
+    WR16(p + 64, 1);
+    WR16(p + 66, 1);
+}
+
+static uint32_t curl_ensure(void) {
+    if (!curl_handle || !deref(curl_handle)) {
+        curl_handle = mm_new_handle(68);
+        if (curl_handle && deref(curl_handle)) curl_arrow_data(deref(curl_handle));
+    }
+    return curl_handle;
+}
+
+/* Publish the cursor's screen rectangle in low memory; an empty rectangle means hidden. */
+static void curl_refresh(void) {
+    Point m = plat_mouse();
+    if (curl_obscured && (m.h != curl_last_mouse.h || m.v != curl_last_mouse.v)) curl_obscured = 0;
+    curl_last_mouse = m;
+    WR32(LM_TheCrsr, curl_handle);
+    Rect r = mkrect(0, 0, 0, 0);
+    if (curl_level <= 0 && !curl_obscured && curl_handle && deref(curl_handle)) {
+        Point hot = rd_pt(deref(curl_handle) + 64);
+        if (curl_ccursor && deref(curl_ccursor) && mm_handle_size(curl_ccursor) >= 88) {
+            /* CCrsr hot spot: offset 84 (after crsr1Data and crsrMask). */
+            Point chot = rd_pt(deref(curl_ccursor) + 84);
+            if (chot.h >= 0 && chot.h < 16 && chot.v >= 0 && chot.v < 16) hot = chot;
+        }
+        r = mkrect(m.v - hot.v, m.h - hot.h, m.v - hot.v + 16, m.h - hot.h + 16);
+    }
+    wr_rect(LM_CrsrRect, r);
+}
+
+void t_InitCursor(uint32_t op) {
+    (void)op;
+    curl_ensure();
+    if (curl_handle && deref(curl_handle)) curl_arrow_data(deref(curl_handle));
+    curl_level = 0;
+    curl_obscured = 0;
+    curl_ccursor = 0;
+    curl_refresh();
+}
+void t_SetCursor(uint32_t op) {
+    (void)op;
+    uint32_t src = pop_l();
+    curl_ensure();
+    uint32_t p = curl_handle ? deref(curl_handle) : 0;
+    if (p) {
+        if (src) for (int i = 0; i < 68; i++) WR8(p + (uint32_t)i, RD8(src + (uint32_t)i));
+        curl_ccursor = 0;
+    }
+    curl_refresh();
+}
+void t_HideCursor(uint32_t op) {
+    (void)op;
+    if (curl_level < 32767) curl_level++;
+    curl_ensure();
+    curl_refresh();
+}
+void t_ShowCursor(uint32_t op) {
+    (void)op;
+    if (curl_level > 0) curl_level--;
+    curl_ensure();
+    curl_refresh();
+}
+void t_ObscureCursor(uint32_t op) {
+    (void)op;
+    curl_ensure();
+    curl_last_mouse = plat_mouse();
+    curl_obscured = 1;
+    curl_refresh();
+}
+void t_ShieldCursor(uint32_t op) {
+    (void)op;
+    (void)pop_l(); /* offset */
+    (void)pop_l(); /* shield rect */
+    curl_ensure();
+    curl_refresh();
+}
+uint32_t qd_cursor_handle(void) {
+    curl_ensure();
+    curl_refresh();
+    return curl_handle;
+}
+uint32_t qd_cursor_alloc(void) {
+    curl_ensure();
+    WR32(LM_TheCrsr, curl_handle);
+    curl_refresh();
+    return curl_handle;
+}
+uint32_t qd_cursor_current(void) { return curl_ccursor; }
+void qd_cursor_set_ccursor(uint32_t h) {
+    curl_ccursor = h;
+    curl_ensure();
+    curl_refresh();
+}
+void qd_cursor_dispose_ccursor(uint32_t h) {
+    if (!h) return;
+    if (h == curl_ccursor) curl_ccursor = 0;
+    if (mm_is_handle(h)) mm_dispose_handle(h);
+}
+int qd_cursor_level(void) { return curl_level; }
+int qd_cursor_obscured(void) { return curl_obscured; }
+
 void t_GetCursor(uint32_t op) {
     (void)op;
     int16_t id = pop_w();
     uint32_t h = rsrc_get(FOURCC('C', 'U', 'R', 'S'), id);
-    if (!h) {
-        static uint32_t dummy;
-        if (!dummy) dummy = mm_new_handle(68);
-        h = dummy;
+    if (!h && id == 128) {
+        /* The system arrow cursor is always available even when no CURS 128 resource is embedded. */
+        if (!curl_arrow_handle || !deref(curl_arrow_handle)) {
+            curl_arrow_handle = mm_new_handle(68);
+            if (curl_arrow_handle && deref(curl_arrow_handle)) curl_arrow_data(deref(curl_arrow_handle));
+        }
+        h = curl_arrow_handle;
     }
     ret_l(h);
 }
+void t_GetCCursor(uint32_t op) {
+    (void)op;
+    int16_t id = pop_w();
+    uint32_t len = 0;
+    const uint8_t *d = rsrc_raw(FOURCC('c', 'r', 's', 'r'), id, &len);
+    if (!d || len < 4) { ret_l(0); return; }
+    /* GetCCursor hands back a handle the application can release with DisposCCursor; copy
+     * the resource data so disposing it does not disturb the Resource Manager's cache. */
+    ret_l(mm_new_handle_from(d, len));
+}
+void t_SetCCursor(uint32_t op) { (void)op; qd_cursor_set_ccursor(pop_l()); }
+void t_DisposeCCursor(uint32_t op) { (void)op; qd_cursor_dispose_ccursor(pop_l()); }
+void t_AllocCursor(uint32_t op) { (void)op; qd_cursor_alloc(); }
+void t_DisposCCursor(uint32_t op) { t_DisposeCCursor(op); }
 
 /* ---- dates ----------------------------------------------------------------------------------- */
 void t_SecondsToDate(uint32_t op) {
@@ -512,9 +649,14 @@ void misc_register(void) {
     TB(0xA850, t_InitCursor);
     TB(0xA851, t_SetCursor);
     TB(0xA852, t_HideCursor);
-    TB(0xA853, t_HideCursor);
-    TB(0xA856, t_HideCursor);
+    TB(0xA853, t_ShowCursor);
+    TB(0xA855, t_ShieldCursor);
+    TB(0xA856, t_ObscureCursor);
     TB(0xA9B9, t_GetCursor);
+    TB(0xAA1B, t_GetCCursor);
+    TB(0xAA1C, t_SetCCursor);
+    TB(0xAA1D, t_AllocCursor);
+    TB(0xAA26, t_DisposeCCursor);
     TB(0xA9C6, t_SecondsToDate);
     TB(0xA9F4, t_ExitToShell);
     TB(0xA9C9, t_SysError);
