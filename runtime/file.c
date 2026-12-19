@@ -495,14 +495,14 @@ static void pb_get_vol_parms(uint32_t pb) {
     if (!buf || req < 6) { result(pb, paramErr); return; }
     WR16(buf, 1);          /* vMVersion */
     WR32(buf + 2, 0);      /* vMAttrib: no optional HFS services; callers use their fallbacks */
-    if (req >= 22) {
+    if (req >= 20) {
         WR32(buf + 6, 0);
         WR32(buf + 10, 0);
         WR32(buf + 14, 0);
         WR16(buf + 18, 0);
-        WR32(pb + IO_ACTCOUNT, 22);
+        WR32(pb + IO_ACTCOUNT, 20);
     } else {
-        WR32(pb + IO_ACTCOUNT, req < 22 ? req : 22);
+        WR32(pb + IO_ACTCOUNT, req);
     }
     result(pb, noErr);
 }

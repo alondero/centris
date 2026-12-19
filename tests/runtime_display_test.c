@@ -720,6 +720,20 @@ static void test_palettes(void) {
     CHECK_EQ(qd_raw_to_rgb(8, qd_display_ctab(), 1), orange);
     mm_dispose_ptr(specs);
 
+    /* SetEntries(-1, ...) selects entries by ColorSpec.value; negative counts are ignored. */
+    uint32_t indexed = mm_new_ptr(16);
+    WR16(indexed, 10);
+    rgb_to_mac(0x708090, indexed + 2);
+    WR16(indexed + 8, 11);
+    rgb_to_mac(0xA0B0C0, indexed + 10);
+    call_trap(0xAA3F, 'V', "WWL", -1, 1, indexed);
+    CHECK_EQ(qd_raw_to_rgb(8, qd_display_ctab(), 10), 0x708090);
+    CHECK_EQ(qd_raw_to_rgb(8, qd_display_ctab(), 11), 0xA0B0C0);
+    call_trap(0xAA3F, 'V', "WWL", 10, -1, specs);
+    CHECK_EQ(qd_raw_to_rgb(8, qd_display_ctab(), 10), 0x708090);
+    CHECK_EQ(qd_raw_to_rgb(8, qd_display_ctab(), 11), 0xA0B0C0);
+    mm_dispose_ptr(indexed);
+
     mm_dispose_ptr(scratch);
 }
 

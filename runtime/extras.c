@@ -204,7 +204,7 @@ static void t_HiliteColor(uint32_t op) { (void)op; pop_l(); }
 
 static void t_AliasDispatch(uint32_t op) {
     (void)op;
-    if (D(0) == 0) {   /* FindFolder */
+    if ((D(0) & 0xFFFF) == 0) {   /* FindFolder */
         uint32_t dirid = pop_l(), vrefout = pop_l();
         pop_uw();      /* createFolder */
         pop_l();       /* folderType */

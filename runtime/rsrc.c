@@ -816,7 +816,7 @@ void t_SetResInfo(uint32_t op) {
     RsrcEntry *e = find_handle(h);
     if (!e) { set_res_err(resNotFound); return; }
     e->id = id;
-    if (pname && RD8(pname)) pstr_to_c(pname, e->name, sizeof e->name);
+    if (pname) pstr_to_c(pname, e->name, sizeof e->name);
     if (e->file_ref) mark_dirty(e->file_ref);
     set_res_err(noErr);
 }

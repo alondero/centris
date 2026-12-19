@@ -1475,6 +1475,39 @@ class GenericRepositoryTest(unittest.TestCase):
 
 
 class FlatLoadTest(unittest.TestCase):
+    def compressed_fork(self, code1, code3):
+        chunk0 = struct.pack(">i", 0x20) + bytes([0x87]) + bytes(8) + b"\0"
+        chunk1 = struct.pack(">i", 0) + b"\0"
+        chunk2 = struct.pack(">i", 0) + b"\0"
+        reloc = 4 + len(chunk0) + len(chunk1) + len(chunk2)
+        data0 = struct.pack(">I", reloc) + chunk0 + chunk1 + chunk2 + bytes(12)
+        code0 = struct.pack(">IIII", 0x40, 0x100, 8, 0x20)
+        return resource_fork([(b"CODE", 0, code0), (b"CODE", 1, code1),
+                              (b"CODE", 3, code3), (b"DATA", 0, data0)])
+
+    def compressed_segment(self):
+        seg = bytearray(24)
+        struct.pack_into(">I", seg, 4, 0x20)   # jump table starts at A5 + 0x20
+        struct.pack_into(">I", seg, 8, 12)     # three empty relocation streams follow
+        return bytes(seg)
+
+    def test_flat_loader_derives_code1_base_global_from_the_loader(self):
+        # lea -2(pc),a0 (loads CODE 1 base); move.l a0,-0x20(a5); rts
+        code1 = bytes.fromhex("00000000 41fafffa 2b48ffe0 4e75")
+        prog = Program(self.compressed_fork(code1, self.compressed_segment()), Layout())
+        layout = Layout()
+        self.assertEqual(prog.a5_image[0x100 - 0x20:0x100 - 0x1C], struct.pack(">I", layout.CODE_BASE))
+        self.assertEqual(prog.entry_point, prog.segments[3].base)
+        self.assertEqual(prog.jt[0][2], prog.segments[3].base)
+        self.assertEqual(prog.resolve_jt(prog.jt[0][1]), prog.segments[3].base)
+
+    def test_flat_loader_rejects_corrupt_segment_relocations(self):
+        code1 = bytes.fromhex("00000000 41fafffa 2b48ffe0 4e75")
+        bad = bytearray(12)
+        struct.pack_into(">I", bad, 8, 12)  # relocation stream starts at EOF
+        with self.assertRaisesRegex(ValueError, "relocation offset"):
+            Program(self.compressed_fork(code1, bytes(bad)), Layout())
+
     def test_unpacks_compressed_chunks_and_zero_count_relocations(self):
         compressed = (
             struct.pack(">i", -4) + bytes([0x83]) + b"abcd" + b"\0"

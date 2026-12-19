@@ -9,12 +9,11 @@ so every address is known when the code is recompiled:
   STRS string pool); those are applied here.
 - Patches from game.toml replace bytes of the loaded image before analysis.
 """
-import contextlib
 import struct
 
 from ..formats import rsrc
 from . import flatload
-from .decode import s16
+from .decode import DecodeError, Decoder, s16
 
 
 class Segment:
@@ -148,9 +147,35 @@ class Program:
         for num, seg in self.segments.items():
             if num == 1:
                 continue
-            with contextlib.suppress(ValueError):
-                segments[num] = flatload.segment_relocations(seg.data)
-        return (flat, segments) if segments else None
+            segments[num] = flatload.segment_relocations(seg.data)
+        if not segments:
+            return None
+        return flat, segments
+
+    def _flat_code1_base_global(self, code1, scan_len):
+        """A5-relative offset where CODE 1's loader stores its own base address."""
+        dec = Decoder(self.read16)
+        loaded = {}
+        pos = code1.base
+        end = code1.base + min(len(code1.data), scan_len)
+        while pos < end:
+            try:
+                ins = dec.decode(pos)
+            except DecodeError:
+                pos += 2
+                loaded.clear()
+                continue
+            if (ins.op == "lea" and ins.sz == 4 and ins.src.mode == "pcd"
+                    and ins.src.addr == code1.base and ins.dst.mode == "an"):
+                loaded[ins.dst.reg] = True
+            elif (ins.op == "move" and ins.sz == 4 and ins.src.mode == "an"
+                    and loaded.get(ins.src.reg) and ins.dst.mode == "d16"
+                    and ins.dst.reg == 5):
+                return ins.dst.disp
+            elif ins.dst is not None and ins.dst.mode == "an" and ins.dst.reg in loaded:
+                loaded.pop(ins.dst.reg, None)
+            pos += ins.length
+        raise ValueError("compressed loader does not store CODE 1 base in the A5 world")
 
     def _load_flat(self, flat, segment_relocations):
         """Apply the compressed format's loader statically and build its A5 world."""
@@ -179,10 +204,12 @@ class Program:
                 raise ValueError("compressed DATA writes outside the A5 world")
             image[at:at + len(out)] = out
 
-        # CODE 1's startup stores its own base at this fixed global before running the program.
-        code1_global = self.below_a5 - 0x2CEA
-        if code1_global < 0:
-            raise ValueError("A5 world is too small for the compressed loader globals")
+        # CODE 1's startup stores its own base at an A5 global before running the program.
+        entry_offset = flat.relocations[1][0] - 2 if flat.relocations[1] else len(code1.data)
+        code1_disp = self._flat_code1_base_global(code1, entry_offset)
+        code1_global = self.below_a5 + code1_disp
+        if code1_global < 0 or code1_global + 4 > len(image):
+            raise ValueError("compressed loader's CODE 1 base global is outside the A5 world")
         image[code1_global:code1_global + 4] = struct.pack(">I", code1.base)
 
         self.jt = []
