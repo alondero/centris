@@ -880,14 +880,20 @@ static void fill_popup(HMENU pm, uint32_t m) {
 
 #define ID_UI_SCALE_2X 0xF001
 #define ID_UI_SCALE_3X 0xF002
+#define ID_UI_SCALE_4X 0xF003
+#define ID_UI_SCALE_5X 0xF004
 
 /* Runtime-owned Enhancements menu (shown before Help) for games that ask for it. */
 static void append_enhancements(HMENU bar) {
     HMENU scale_menu = CreatePopupMenu();
     AppendMenuW(scale_menu, MF_STRING, ID_UI_SCALE_2X, L"&2x");
     AppendMenuW(scale_menu, MF_STRING, ID_UI_SCALE_3X, L"&3x");
-    if (scale == 2) CheckMenuRadioItem(scale_menu, ID_UI_SCALE_2X, ID_UI_SCALE_3X, ID_UI_SCALE_2X, MF_BYCOMMAND);
-    else if (scale == 3) CheckMenuRadioItem(scale_menu, ID_UI_SCALE_2X, ID_UI_SCALE_3X, ID_UI_SCALE_3X, MF_BYCOMMAND);
+    AppendMenuW(scale_menu, MF_STRING, ID_UI_SCALE_4X, L"&4x");
+    AppendMenuW(scale_menu, MF_STRING, ID_UI_SCALE_5X, L"&5x");
+    if (scale == 2) CheckMenuRadioItem(scale_menu, ID_UI_SCALE_2X, ID_UI_SCALE_5X, ID_UI_SCALE_2X, MF_BYCOMMAND);
+    else if (scale == 3) CheckMenuRadioItem(scale_menu, ID_UI_SCALE_2X, ID_UI_SCALE_5X, ID_UI_SCALE_3X, MF_BYCOMMAND);
+    else if (scale == 4) CheckMenuRadioItem(scale_menu, ID_UI_SCALE_2X, ID_UI_SCALE_5X, ID_UI_SCALE_4X, MF_BYCOMMAND);
+    else if (scale == 5) CheckMenuRadioItem(scale_menu, ID_UI_SCALE_2X, ID_UI_SCALE_5X, ID_UI_SCALE_5X, MF_BYCOMMAND);
     HMENU enh = CreatePopupMenu();
     AppendMenuW(enh, MF_POPUP, (UINT_PTR)scale_menu, L"UI &Scale");
     AppendMenuW(bar, MF_POPUP, (UINT_PTR)enh, L"&Enhancements");
@@ -948,7 +954,7 @@ static int load_saved_ui_scale(void) {
     int saved = 0;
     while (fgets(line, sizeof line, f)) {
         int v = 0;
-        if (sscanf(line, "ui_scale=%d", &v) == 1 && (v == 2 || v == 3)) saved = v;
+        if (sscanf(line, "ui_scale=%d", &v) == 1 && v >= 2 && v <= 5) saved = v;
     }
     fclose(f);
     return saved;
@@ -966,7 +972,7 @@ static void save_ui_scale(int s) {
 /* Change the UI scale live: every native window keeps its Mac coordinates and is resized and
  * repositioned to the new pixel scale. */
 void plat_set_ui_scale(int s) {
-    if (s != 2 && s != 3) return;
+    if (s < 2 || s > 5) return;
     int changed = s != scale;
     scale = s;
     save_ui_scale(s);
@@ -986,6 +992,8 @@ void plat_set_ui_scale(int s) {
 static int run_menu_command(UINT id) {
     if (id == ID_UI_SCALE_2X) { plat_set_ui_scale(2); return 1; }
     if (id == ID_UI_SCALE_3X) { plat_set_ui_scale(3); return 1; }
+    if (id == ID_UI_SCALE_4X) { plat_set_ui_scale(4); return 1; }
+    if (id == ID_UI_SCALE_5X) { plat_set_ui_scale(5); return 1; }
     if (id >= 0x100) {
         plat_post_mouse_down((Point){0, 0}, 0, inMenuBar, ((uint32_t)(id >> 8) << 16) | (uint32_t)(id & 0xFF));
         return 1;
