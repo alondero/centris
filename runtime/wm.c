@@ -55,6 +55,10 @@ static struct {
     uint32_t result;
 } click;
 
+/* A screen overlay (open pop-up menu) drawn above every window and the desktop. */
+static Surface overlay;
+static int overlay_active;
+
 static WinInfo *info(uint32_t w) {
     for (int i = 0; i < nwins; i++)
         if (wins[i].w == w) return &wins[i];
@@ -178,8 +182,34 @@ static uint32_t front_page_pixel(int h, int v) {
     return qd_raw_to_rgb(display_depth(), qd_display_ctab(), raw) & 0xFFFFFF;
 }
 
+int wm_overlay_active(void) { return overlay_active; }
+
+int wm_overlay_pixel(int h, int v, uint32_t *rgb) {
+    if (!overlay_active || !overlay.base) return 0;
+    Rect b = overlay.bounds;
+    if (h < b.left || h >= b.right || v < b.top || v >= b.bottom) return 0;
+    uint32_t raw = qd_surface_get_raw(&overlay, h - b.left, v - b.top);
+    if (rgb) *rgb = qd_raw_to_rgb(overlay.depth, overlay.ctab, raw) & 0xFFFFFF;
+    return 1;
+}
+
+void wm_overlay_show(const Surface *s) {
+    if (!s || !s->base) return;
+    overlay = *s;
+    overlay_active = 1;
+}
+
+void wm_overlay_hide(void) { overlay_active = 0; }
+
+void wm_overlay_dirty(void) {
+    for (int i = 0; i < nwins; i++)
+        if (wins[i].host && !wins[i].background && RD8(wins[i].w + W_VISIBLE)) plat_win_dirty(wins[i].host);
+}
+
 /* what a Mac screen would show: the frontmost window's content, otherwise the screen itself */
 uint32_t wm_screen_pixel(int h, int v) {
+    uint32_t ov;
+    if (wm_overlay_pixel(h, v, &ov)) return ov;
     for (uint32_t w = RD32(LM_WindowList); w; w = RD32(w + W_NEXT)) {
         WinInfo *wi = info(w);
         if (!wi || wi->background || !RD8(w + W_VISIBLE)) continue;

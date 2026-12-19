@@ -185,6 +185,31 @@ static int mouse_up_queued(void) {
     return 0;
 }
 
+static int take_event(int what) {
+    drain_host();
+    for (int i = 0; i < neq; i++)
+        if (eq[i].what == what) {
+            memmove(&eq[i], &eq[i + 1], sizeof(HostEvent) * (neq - i - 1));
+            neq--;
+            return 1;
+        }
+    return 0;
+}
+
+int ev_popup_take_mouse_up(void) { return take_event(evMouseUp); }
+int ev_popup_take_mouse_down(void) { return take_event(evMouseDown); }
+
+int ev_popup_take_escape(void) {
+    drain_host();
+    for (int i = 0; i < neq; i++)
+        if (eq[i].what == evKeyDown && (eq[i].message & 0xFF) == 0x1B) {
+            memmove(&eq[i], &eq[i + 1], sizeof(HostEvent) * (neq - i - 1));
+            neq--;
+            return 1;
+        }
+    return 0;
+}
+
 /* Some games wait in `while (!Button())` loops that the user could otherwise not leave through
  * the window's close button or the menu bar; such a game sets this from its init hook. */
 int rt_button_breaks_waits;

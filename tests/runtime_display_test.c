@@ -1,6 +1,7 @@
 /* Deterministic headless coverage of the display model, full-screen windows, page flips and
  * Palette Manager, built and run against the runtime for both 68k and PowerPC. */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "runtime.h"
 #include "display.h"
@@ -23,6 +24,8 @@ const FuncEntry rt_functions[] = {{0, NULL}};
 const int rt_function_count = 0;
 const ImageBlob rt_blobs[] = {{0, 0, NULL}};
 const int rt_blob_count = 0;
+const MdefEntry rt_mdefs[] = {{0, 0}};
+const int rt_mdef_count = 0;
 const uint32_t rt_entry_point = 0;
 
 #define EMPTY_RSRC_FORK_BYTES \
@@ -527,6 +530,66 @@ static void test_pixel_arena_surfaces(void) {
     CHECK_EQ(wm_front(), 0);
 }
 
+static uint32_t write_popup_script(const char *path)
+{
+    FILE *f = fopen(path, "w");
+    if (!f) return 0;
+    fputs("mousedown 110 105\nwait 2\nmousemove 110 140\nwait 2\nmouseup\n", f);
+    fclose(f);
+    return 1;
+}
+
+static uint32_t write_popup_cancel_script(const char *path)
+{
+    FILE *f = fopen(path, "w");
+    if (!f) return 0;
+    fputs("mousedown 110 105\nwait 2\nmousemove 300 300\nwait 2\nmouseup\n", f);
+    fclose(f);
+    return 1;
+}
+
+static void test_popup_menu_select(void)
+{
+    const char *dir = getenv("TEMP");
+    if (!dir || !*dir) dir = getenv("TMPDIR");
+    if (!dir || !*dir) dir = ".";
+    char script[512];
+#if RT_CPU_PPC
+    snprintf(script, sizeof script, "%s/centris_popup_ppc.txt", dir);
+#else
+    snprintf(script, sizeof script, "%s/centris_popup_m68k.txt", dir);
+#endif
+
+    uint32_t title = mm_new_ptr(32), items = mm_new_ptr(128);
+    c_to_pstr("Popup", title);
+    c_to_pstr("Alpha;Beta;Gamma", items);
+    uint32_t menu = call_trap(0xA931, 'L', "WL", 0x0123u, title); /* NewMenu */
+    CHECK(menu != 0);
+    call_trap(0xA933, 'V', "LL", menu, items); /* AppendMenu */
+    CHECK_EQ(call_trap(0xA950, 'W', "L", menu), 3); /* CountMItems */
+
+    /* Invalid handles return 0 instead of dereferencing them. */
+    CHECK_EQ(call_trap(0xA80B, 'L', "LWWW", 0, 100, 100, 1), 0);
+
+    /* Choosing the third item returns (menuID << 16) | item. */
+    CHECK(write_popup_script(script));
+    script_load(script);
+    uint32_t picked = call_trap(0xA80B, 'L', "LWWW", menu, 100, 100, 1);
+    CHECK_EQ(picked, (0x0123u << 16) | 3u);
+    plat_flush_events();
+
+    /* Releasing outside the menu cancels with 0. */
+    CHECK(write_popup_cancel_script(script));
+    script_load(script);
+    CHECK_EQ(call_trap(0xA80B, 'L', "LWWW", menu, 100, 100, 1), 0);
+    plat_flush_events();
+
+    remove(script);
+    call_trap(0xA932, 'V', "L", menu); /* DisposeMenu */
+    mm_dispose_ptr(items);
+    mm_dispose_ptr(title);
+}
+
 static void test_palettes(void) {
     CHECK_EQ(display_depth(), 8);
     Rect bounds = display_bounds();
@@ -843,6 +906,7 @@ int main(void) {
     test_fullscreen_and_flips();
     test_pixel_arena_surfaces();
     test_palettes();
+    test_popup_menu_select();
 #if RT_CPU_PPC
     test_ppc();
 #endif

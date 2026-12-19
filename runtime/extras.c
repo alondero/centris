@@ -285,11 +285,20 @@ static void t_Pack7(uint32_t op) {
 
 static void t_PopUpMenuSelect(uint32_t op) {
     (void)op;
-    pop_w();
+    int16_t item = pop_w();
     int16_t left = pop_w(), top = pop_w();
-    pop_l();
-    Point p = {top, left};
-    ret_l(wm_take_menu_choice(p));
+    uint32_t menu = pop_l();
+    if (!menu || !deref(menu)) {
+        ret_l(0);
+        return;
+    }
+    int16_t id = (int16_t)RD16(deref(menu));
+    int chosen = menu_popup_select_at(menu, top, left, item);
+    if (chosen <= 0) {
+        ret_l(0);
+        return;
+    }
+    ret_l(((uint32_t)(uint16_t)id << 16) | (uint32_t)(uint16_t)chosen);
 }
 
 static void t_SetItemCmd(uint32_t op) {

@@ -21,6 +21,10 @@ extern const FuncEntry rt_functions[];
 extern const int rt_function_count;
 extern const ImageBlob rt_blobs[];          /* code, data and tables copied into guest memory */
 extern const int rt_blob_count;
+/* Recompiled 'MDEF' resources: resource id -> entry point of the custom menu definition. */
+typedef struct { int16_t id; uint32_t base; } MdefEntry;
+extern const MdefEntry rt_mdefs[];
+extern const int rt_mdef_count;
 extern const uint32_t rt_entry_point;
 extern const uint8_t rt_rsrc_fork[], rt_rsrc_fork_end[];
 #if RT_CPU_PPC

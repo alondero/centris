@@ -504,6 +504,15 @@ static void blit(HostWin *hw) {
     const uint8_t *pixels = host_pixel_base(hw, depth, &row_bytes);
     if (!pixels) return;
     qd_decode_rows(depth, hw->ctab, pixels, row_bytes, hw->pw, hw->ph, hw->conv);
+    if (wm_overlay_active()) {
+        for (int y = 0; y < hw->ph; y++) {
+            uint32_t *row = hw->conv + (size_t)y * (size_t)hw->pw;
+            for (int x = 0; x < hw->pw; x++) {
+                uint32_t rgb;
+                if (wm_overlay_pixel(hw->content.left + x, hw->content.top + y, &rgb)) row[x] = rgb;
+            }
+        }
+    }
     for (int i = 0; i < n; i++) hw->conv[i] |= 0xFF000000u;
     SDL_UpdateTexture(hw->texture, NULL, hw->conv, hw->pw * 4);
     RECT cr;
@@ -552,6 +561,15 @@ static void blit(HostWin *hw, HDC dc) {
     const uint8_t *pixels = host_pixel_base(hw, depth, &row_bytes);
     if (!pixels) return;
     qd_decode_rows(depth, hw->ctab, pixels, row_bytes, hw->pw, hw->ph, hw->conv);
+    if (wm_overlay_active()) {
+        for (int y = 0; y < hw->ph; y++) {
+            uint32_t *row = hw->conv + (size_t)y * (size_t)hw->pw;
+            for (int x = 0; x < hw->pw; x++) {
+                uint32_t rgb;
+                if (wm_overlay_pixel(hw->content.left + x, hw->content.top + y, &rgb)) row[x] = rgb;
+            }
+        }
+    }
     int dx = 0, dy = 0, dw = hw->pw * scale, dh = hw->ph * scale;
     if (!dest_rect(hw, cr, &dx, &dy, &dw, &dh)) return;
     BITMAPINFO bi;

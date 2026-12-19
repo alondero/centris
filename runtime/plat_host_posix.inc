@@ -600,6 +600,15 @@ static void draw_window_base(HostWin *hw) {
     if (bar) draw_bar_pixels(hw->conv, hw->pw);
     uint32_t *dst = hw->conv + (size_t)bar * (size_t)hw->pw;
     qd_decode_rows(depth, hw->ctab, pixels, row_bytes, hw->pw, hw->ph, dst);
+    if (wm_overlay_active()) {
+        for (int y = 0; y < hw->ph; y++) {
+            uint32_t *row = dst + (size_t)y * (size_t)hw->pw;
+            for (int x = 0; x < hw->pw; x++) {
+                uint32_t rgb;
+                if (wm_overlay_pixel(hw->content.left + x, hw->content.top + y, &rgb)) row[x] = rgb;
+            }
+        }
+    }
     int count = hw->pw * hw->ph;
     for (int i = 0; i < count; i++) dst[i] |= 0xFF000000u;
     SDL_UpdateTexture(hw->texture, NULL, hw->conv, tw * 4);
