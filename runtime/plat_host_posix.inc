@@ -2102,3 +2102,75 @@ void plat_beep(void) {
     for (int i = 0; i < 40 && SDL_GetQueuedAudioSize(dev) > 0; i++) SDL_Delay(5);
     SDL_CloseAudioDevice(dev);
 }
+
+static int run_alert_tool(char *const argv[], int *status) {
+    pid_t pid = fork();
+    if (pid < 0) return 0;
+    if (pid == 0) {
+        int dn = open("/dev/null", O_WRONLY);
+        if (dn >= 0) {
+            dup2(dn, STDOUT_FILENO);
+            dup2(dn, STDERR_FILENO);
+            close(dn);
+        }
+        execvp(argv[0], argv);
+        _exit(127);
+    }
+    int st = 0;
+    while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+    if (!WIFEXITED(st)) { *status = -1; return 1; }
+    *status = WEXITSTATUS(st);
+    return 1;
+}
+
+int plat_alert(int type, const char *title, const char *text,
+               const char *const *buttons, int nbuttons, int default_button) {
+    if (nbuttons < 1) nbuttons = 1;
+    if (default_button < 1 || default_button > nbuttons) default_button = 1;
+    if (plat_headless) return default_button;
+    char *za[12];
+    int zi = 0, status = 127;
+    za[zi++] = "zenity";
+    za[zi++] = nbuttons <= 1 ? (type == 0 ? "--error" : type == 2 ? "--warning" : "--info")
+                             : "--question";
+    za[zi++] = "--title";
+    za[zi++] = (char *)(title && *title ? title : "Alert");
+    za[zi++] = "--text";
+    za[zi++] = (char *)(text ? text : "");
+    if (nbuttons > 1 && buttons && buttons[0]) {
+        za[zi++] = "--ok-label";
+        za[zi++] = (char *)buttons[0];
+    }
+    if (nbuttons > 1 && buttons && buttons[1]) {
+        za[zi++] = "--cancel-label";
+        za[zi++] = (char *)buttons[1];
+    }
+    za[zi++] = NULL;
+    if (run_alert_tool(za, &status) && status != 127 && status != 126) {
+        if (nbuttons <= 1) return 1;
+        if (status == 0) return 1;
+        if (status == 1) return 2;
+        return default_button;
+    }
+    char *ka[10];
+    int ki = 0;
+    ka[ki++] = "kdialog";
+    ka[ki++] = "--title";
+    ka[ki++] = (char *)(title && *title ? title : "Alert");
+    if (nbuttons <= 1) {
+        ka[ki++] = type == 2 ? "--msgbox" : "--sorry";
+        ka[ki++] = (char *)(text ? text : "");
+    } else {
+        ka[ki++] = "--yesnocancel";
+        ka[ki++] = (char *)(text ? text : "");
+    }
+    ka[ki++] = NULL;
+    if (run_alert_tool(ka, &status) && status != 127 && status != 126) {
+        if (nbuttons <= 1) return 1;
+        if (status == 0) return 1;
+        if (status == 3) return 2;
+        if (status == 1) return 3;
+        return default_button;
+    }
+    return default_button;
+}

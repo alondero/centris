@@ -697,6 +697,120 @@ void t_ModalDialog(uint32_t op) {
 }
 
 void t_DrawDialog(uint32_t op) { (void)op; dialog_draw(pop_l()); }
+
+/* ---- Alert Manager -------------------------------------------------------------------------- */
+static int be16(const uint8_t *p) { return (p[0] << 8) | p[1]; }
+
+static void alert_append(char *out, int *len, int max, const char *s) {
+    if (*len && *len < max - 1) out[(*len)++] = '\n';
+    for (; *s && *len < max - 1; s++) out[(*len)++] = *s;
+    out[*len] = 0;
+}
+
+/* Read the text and button titles from a DITL resource without building a dialog window. */
+static int alert_read_ditl(int16_t id, char *text, int textmax, char labels[3][64], int *nbuttons) {
+    uint32_t len;
+    const uint8_t *d = rsrc_raw(FOURCC('D', 'I', 'T', 'L'), id, &len);
+    int n = (int)(text ? (int)strlen(text) : 0);
+    *nbuttons = 0;
+    if (!d || len < 2) return 0;
+    int count = (int16_t)be16(d) + 1;
+    uint32_t off = 2;
+    for (int i = 1; i <= count && off + 14 <= len; i++) {
+        const uint8_t *q = d + off;
+        int type = q[12] & 0x7F, tlen = q[13];
+        if (off + 14 + (uint32_t)tlen > len) break;
+        if (type == statText) {
+            char raw[1024], sub[1024];
+            int l = tlen < (int)sizeof raw - 1 ? tlen : (int)sizeof raw - 1;
+            memcpy(raw, q + 14, (size_t)l);
+            raw[l] = 0;
+            param_subst(raw, sub, sizeof sub);
+            if (sub[0]) alert_append(text, &n, textmax, sub);
+        } else if ((type == btnCtrl || type == chkCtrl || type == radCtrl) && *nbuttons < 3) {
+            int l = tlen < 63 ? tlen : 63;
+            memcpy(labels[*nbuttons], q + 14, (size_t)l);
+            labels[*nbuttons][l] = 0;
+            (*nbuttons)++;
+        } else if (type == resCtrl && *nbuttons < 3) {
+            int16_t cid = (int16_t)be16(q + 14);
+            uint32_t clen;
+            const uint8_t *cd = rsrc_raw(FOURCC('C', 'N', 'T', 'L'), cid, &clen);
+            if (cd && clen > 23) {
+                int l = cd[22];
+                if (l > 63) l = 63;
+                if ((uint32_t)l + 23 > clen) l = (int)clen - 23;
+                memcpy(labels[*nbuttons], cd + 23, (size_t)l);
+                labels[*nbuttons][l] = 0;
+                (*nbuttons)++;
+            }
+        }
+        off += 14 + (uint32_t)tlen + (uint32_t)(tlen & 1);
+    }
+    return 1;
+}
+
+static void alert_common(int type) {
+    uint32_t filter = pop_l();
+    int16_t id = pop_w();
+    (void)filter;
+    uint32_t len;
+    const uint8_t *alt = rsrc_raw(FOURCC('A', 'L', 'R', 'T'), id, &len);
+    if (!alt || len < 12) {
+        if (rt_trace_traps) rt_log("Alert %d missing ALRT resource", id);
+        ret_w((uint16_t)-1);
+        return;
+    }
+    int16_t ditl_id = (int16_t)be16(alt + 8);
+    uint16_t stages = (uint16_t)be16(alt + 10);
+    int stage = (int16_t)RD16(LM_ACount);
+    if (stage < 0) stage = 0;
+    int nib = (stages >> (4 * stage)) & 0xF;
+    if (nib == 0) nib = 4; /* unset/zeroed stage shows the default alert */
+    stage++;
+    if (stage > 3) stage = 3;
+    WR16(LM_ACount, (uint16_t)stage);
+    if (nib & 3) plat_beep();
+    if (!(nib & 4)) {
+        ret_w((uint16_t)-1);
+        return;
+    }
+    int def = 1 + ((nib & 8) >> 3);
+    char text[2048] = "";
+    char labels[3][64] = {{0}};
+    int nbuttons = 0;
+    if (!alert_read_ditl(ditl_id, text, (int)sizeof text, labels, &nbuttons)) {
+        if (rt_trace_traps) rt_log("Alert %d missing DITL resource %d", id, ditl_id);
+        ret_w((uint16_t)-1);
+        return;
+    }
+    if (nbuttons && def > nbuttons) def = nbuttons;
+    int hit;
+    if (plat_headless) {
+        hit = nbuttons ? def : 1;
+        if (rt_trace_traps)
+            rt_log("Alert %d (%s) headless -> item %d \"%s\"", id,
+                   type == 0 ? "stop" : type == 1 ? "note" : type == 2 ? "caution" : "alert", hit, text);
+    } else {
+        char title[256];
+        pstr_to_c(LM_CurApName, title, sizeof title);
+        if (!title[0]) snprintf(title, sizeof title, "%s", rt_game.name ? rt_game.name : "Alert");
+        const char *bp[3] = {labels[0], labels[1], labels[2]};
+        hit = plat_alert(type, title, text, bp, nbuttons, def);
+        if (hit < 1 || (nbuttons && hit > nbuttons)) hit = def;
+    }
+    ret_w((uint16_t)hit);
+}
+
+void t_Alert(uint32_t op) { (void)op; alert_common(3); }
+void t_StopAlert(uint32_t op) { (void)op; alert_common(0); }
+void t_NoteAlert(uint32_t op) { (void)op; alert_common(1); }
+void t_CautionAlert(uint32_t op) { (void)op; alert_common(2); }
+void t_CouldAlert(uint32_t op) { (void)op; pop_w(); }
+void t_FreeAlert(uint32_t op) { (void)op; pop_w(); }
+void t_CouldDialog(uint32_t op) { (void)op; pop_w(); }
+void t_FreeDialog(uint32_t op) { (void)op; pop_w(); }
+void t_ErrorSound(uint32_t op) { (void)op; pop_l(); }
 void t_IsDialogEvent(uint32_t op) {
     (void)op;
     uint32_t ev = pop_l();
@@ -725,6 +839,15 @@ void dialog_register(void) {
     TB(0xA981, t_DrawDialog);
     TB(0xA97F, t_IsDialogEvent);
     TB(0xA980, t_DialogSelect);
+    TB(0xA985, t_Alert);
+    TB(0xA986, t_StopAlert);
+    TB(0xA987, t_NoteAlert);
+    TB(0xA988, t_CautionAlert);
+    TB(0xA989, t_CouldAlert);
+    TB(0xA98A, t_FreeAlert);
+    TB(0xA98C, t_ErrorSound);
+    TB(0xA979, t_CouldDialog);
+    TB(0xA97A, t_FreeDialog);
 }
 
 /* The item under a point in the dialog's local coordinates, 0 when there is none. */

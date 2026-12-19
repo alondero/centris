@@ -256,11 +256,6 @@ void ppc_custom_FindDialogItem(void) {
     Point p = pt_from_l(ppc.r[4]);
     ppc.r[3] = (uint32_t)(int32_t)dialog_find_item(ppc.r[3], p);
 }
-void ppc_custom_StopAlert(void) {
-    if (rt_trace_traps) rt_log("StopAlert id=%d", (int)(int16_t)ppc.r[3]);
-    plat_beep();
-    ppc.r[3] = 1;
-}
 void ppc_custom_DrawMenuBar(void) { plat_menu_changed(); }
 
 /* ---- TextEdit ---------------------------------------------------------------- */

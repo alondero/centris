@@ -1125,6 +1125,40 @@ class SurveyTest(unittest.TestCase):
         self.assertIn("NewPtr", imports)
         self.assertGreater(len(imports), 200)
 
+    def test_standard_alert_resource_menu_and_text_traps_are_registered(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            g = config.load(game_dir(tmp))
+            found = survey.implemented_traps(g)
+        standard = {
+            0xA985: "Alert", 0xA986: "StopAlert", 0xA987: "NoteAlert",
+            0xA988: "CautionAlert", 0xA995: "InitResources", 0xA9BA: "GetString",
+            0xA9C0: "GetNewMBar", 0xA9D6: "TECut",
+            0xA800: "SoundDispatch", 0xA802: "SndAddModifier", 0xA806: "SndControl",
+            0xA89F: "Unimplemented", 0xA9E8: "Pack1", 0xA9E9: "Pack2", 0xA9EC: "Pack5",
+            0xA9F0: "LoadSeg", 0xA9F1: "UnloadSeg", 0xA9F5: "GetAppParms",
+        }
+        for op, name in standard.items():
+            with self.subTest(op=f"{op:04X}", name=name):
+                self.assertIn(op, found)
+                self.assertEqual(traps.trap_name(op), name)
+
+    def test_every_registered_trap_has_a_specific_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            g = config.load(game_dir(tmp))
+            found = survey.implemented_traps(g)
+        unnamed = sorted(op for op in found
+                         if traps.trap_name(op).startswith(("Toolbox_", "OS_")))
+        self.assertEqual(unnamed, [])
+
+    def test_trap_name_tables_cover_network_and_quicktime_dispatches(self):
+        for op, name in ((0xAAAA, "QuickTime"), (0xAAA3, "CodecDispatch"),
+                         (0xAAA4, "ALMDispatch"), (0xA08B, "CommToolboxDispatch"),
+                         (0xA06E, "SlotManager"), (0xA9C0, "GetNewMBar")):
+            with self.subTest(op=f"{op:04X}"):
+                self.assertEqual(traps.trap_name(op), name)
+        self.assertEqual(traps.selector_name(0xAAAA, 1), "EnterMovies")
+        self.assertEqual(traps.selector_name(0xAAA3, 0), "CodecManagerVersion")
+
     def test_quickdraw_gworld_coverage_is_registered_for_both_cpus(self):
         with tempfile.TemporaryDirectory() as tmp:
             g = config.load(game_dir(tmp))

@@ -549,6 +549,19 @@ void t_UseResFile(uint32_t op) {
     else set_res_err(rfNumErr);
 }
 void t_SetResLoad(uint32_t op) { (void)op; res_load = pop_bool(); WR8(LM_ResLoad, res_load); }
+void t_InitResources(uint32_t op) {
+    (void)op;
+    cur_ref = 1;
+    res_load = 1;
+    WR8(LM_ResLoad, 1);
+    set_res_err(noErr);
+    ret_w((uint16_t)cur_ref);
+}
+void t_GetString(uint32_t op) {
+    (void)op;
+    int16_t id = pop_w();
+    ret_l(rsrc_get(FOURCC('S', 'T', 'R', ' '), id));
+}
 void t_CountResources(uint32_t op) {
     (void)op;
     uint32_t type = pop_l();
@@ -781,6 +794,8 @@ void rsrc_register(void) {
     TB(0xA9A8, t_GetResInfo);
     TB(0xA9A6, t_GetResAttrs);
     TB(0xA997, t_OpenResFile);
+    TB(0xA995, t_InitResources);
+    TB(0xA9BA, t_GetString);
     TB(0xA999, t_UpdateResFile);
     TB(0xA9B1, t_CreateResFile);
     TB(0xA9AB, t_AddResource);

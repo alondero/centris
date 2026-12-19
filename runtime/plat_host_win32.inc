@@ -1468,6 +1468,32 @@ void plat_beep(void) {
     if (!plat_headless) MessageBeep(MB_OK);
 }
 
+int plat_alert(int type, const char *title, const char *text,
+               const char *const *buttons, int nbuttons, int default_button) {
+    (void)buttons;
+    if (nbuttons < 1) nbuttons = 1;
+    if (default_button < 1 || default_button > nbuttons) default_button = 1;
+    if (plat_headless) return default_button;
+    UINT flags = MB_SETFOREGROUND | MB_TASKMODAL;
+    if (nbuttons <= 1) flags |= MB_OK;
+    else if (nbuttons == 2) flags |= MB_OKCANCEL;
+    else flags |= MB_YESNOCANCEL;
+    if (default_button == 2) flags |= MB_DEFBUTTON2;
+    else if (default_button == 3) flags |= MB_DEFBUTTON3;
+    if (type == 0) flags |= MB_ICONSTOP;
+    else if (type == 1) flags |= MB_ICONINFORMATION;
+    else if (type == 2) flags |= MB_ICONWARNING;
+    HWND owner = GetActiveWindow();
+    if (!owner) owner = main_hwnd();
+    int r = MessageBoxA(owner, text && *text ? text : "", title && *title ? title : "", flags);
+    if (nbuttons <= 1) return 1;
+    if (nbuttons == 2) return r == IDCANCEL ? 2 : 1;
+    if (r == IDYES) return 1;
+    if (r == IDNO) return 2;
+    if (r == IDCANCEL) return 3;
+    return default_button;
+}
+
 static char **script_lines;
 
 int plat_file_dialog(int save, const char *prompt, const char *defname, char *out, int outlen) {

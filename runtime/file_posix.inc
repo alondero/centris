@@ -480,6 +480,25 @@ void t_SetEOF(uint32_t op) {
 
 void t_FlushVol(uint32_t op) { (void)op; result(A(0), noErr); }
 
+void t_GetFPos(uint32_t op) {
+    (void)op;
+    uint32_t pb = A(0);
+    HostFile *f = file_of((int16_t)RD16(pb + IO_REFNUM));
+    if (!f) { result(pb, rfNumErr); return; }
+    off_t pos = lseek(f->fd, 0, SEEK_CUR);
+    if (pos < 0) { result(pb, ioErr); return; }
+    WR32(pb + IO_POSOFFSET, (uint32_t)pos);
+    result(pb, noErr);
+}
+
+void t_SetFPos(uint32_t op) {
+    (void)op;
+    uint32_t pb = A(0);
+    int16_t err = ppc_SetFPos((int16_t)RD16(pb + IO_REFNUM), (int16_t)RD16(pb + IO_POSMODE),
+                              (int32_t)RD32(pb + IO_POSOFFSET));
+    result(pb, err);
+}
+
 void t_FSDispatch(uint32_t op) {
     (void)op;
     uint32_t pb = A(0);
@@ -568,11 +587,14 @@ void file_register(void) {
     TB(0xA003, t_Write);
     TB(0xA008, t_Create);
     TB(0xA009, t_Delete);
+    TB(0xA00A, t_Open);
     TB(0xA00C, t_GetFileInfo);
     TB(0xA00D, t_SetFileInfo);
     TB(0xA011, t_GetEOF);
     TB(0xA012, t_SetEOF);
     TB(0xA013, t_FlushVol);
+    TB(0xA018, t_GetFPos);
+    TB(0xA044, t_SetFPos);
     TB(0xA060, t_FSDispatch);
     TB(0xAA52, t_HighLevelFSDispatch);
     TB(0xA9EA, t_Pack3);

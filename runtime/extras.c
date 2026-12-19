@@ -255,6 +255,26 @@ static void t_Enqueue(uint32_t op) { (void)op; D(0) = 0; }
 static void t_InfoScrap(uint32_t op) { (void)op; ret_l(0x960); }
 static void t_UnloadScrap(uint32_t op) { (void)op; }
 
+static void t_Pack1(uint32_t op) {
+    (void)op;
+    pop_uw();
+    ret_w(0);
+}
+
+/* Disk Initialization dispatches through Pack2; keep the entry points harmless. */
+static void t_Pack2(uint32_t op) {
+    (void)op;
+    uint16_t sel = pop_uw();
+    if (rt_trace_traps) rt_log("Pack2 selector %04X", sel);
+    ret_w(0);
+}
+
+static void t_Pack5(uint32_t op) {
+    (void)op;
+    pop_uw();
+    ret_w(0);
+}
+
 static void t_Pack6(uint32_t op) {
     (void)op;
     uint16_t sel = pop_uw();
@@ -343,6 +363,9 @@ void extras_register(void) {
     TB(0xA96F, t_Enqueue);
     TB(0xA9F9, t_InfoScrap);
     TB(0xA9FA, t_UnloadScrap);
+    TB(0xA9E8, t_Pack1);
+    TB(0xA9E9, t_Pack2);
+    TB(0xA9EC, t_Pack5);
     TB(0xA9ED, t_Pack6);
     TB(0xA9EE, t_Pack7);
     TB(0xA80B, t_PopUpMenuSelect);
