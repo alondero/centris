@@ -708,7 +708,8 @@ static void alert_append(char *out, int *len, int max, const char *s) {
 }
 
 /* Read the text and button titles from a DITL resource without building a dialog window. */
-static int alert_read_ditl(int16_t id, char *text, int textmax, char labels[3][64], int *nbuttons) {
+static int alert_read_ditl(int16_t id, char *text, int textmax, char labels[3][64],
+                           int button_items[3], int *nbuttons) {
     uint32_t len;
     const uint8_t *d = rsrc_raw(FOURCC('D', 'I', 'T', 'L'), id, &len);
     int n = (int)(text ? (int)strlen(text) : 0);
@@ -731,8 +732,9 @@ static int alert_read_ditl(int16_t id, char *text, int textmax, char labels[3][6
             int l = tlen < 63 ? tlen : 63;
             memcpy(labels[*nbuttons], q + 14, (size_t)l);
             labels[*nbuttons][l] = 0;
+            button_items[*nbuttons] = i;
             (*nbuttons)++;
-        } else if (type == resCtrl && *nbuttons < 3) {
+        } else if (type == resCtrl && *nbuttons < 3 && tlen >= 2) {
             int16_t cid = (int16_t)be16(q + 14);
             uint32_t clen;
             const uint8_t *cd = rsrc_raw(FOURCC('C', 'N', 'T', 'L'), cid, &clen);
@@ -742,6 +744,7 @@ static int alert_read_ditl(int16_t id, char *text, int textmax, char labels[3][6
                 if ((uint32_t)l + 23 > clen) l = (int)clen - 23;
                 memcpy(labels[*nbuttons], cd + 23, (size_t)l);
                 labels[*nbuttons][l] = 0;
+                button_items[*nbuttons] = i;
                 (*nbuttons)++;
             }
         }
@@ -765,6 +768,7 @@ static void alert_common(int type) {
     uint16_t stages = (uint16_t)be16(alt + 10);
     int stage = (int16_t)RD16(LM_ACount);
     if (stage < 0) stage = 0;
+    if (stage > 3) stage = 3;
     int nib = (stages >> (4 * stage)) & 0xF;
     if (nib == 0) nib = 4; /* unset/zeroed stage shows the default alert */
     stage++;
@@ -778,28 +782,32 @@ static void alert_common(int type) {
     int def = 1 + ((nib & 8) >> 3);
     char text[2048] = "";
     char labels[3][64] = {{0}};
+    int button_items[3] = {0};
     int nbuttons = 0;
-    if (!alert_read_ditl(ditl_id, text, (int)sizeof text, labels, &nbuttons)) {
+    if (!alert_read_ditl(ditl_id, text, (int)sizeof text, labels, button_items, &nbuttons)) {
         if (rt_trace_traps) rt_log("Alert %d missing DITL resource %d", id, ditl_id);
         ret_w((uint16_t)-1);
         return;
     }
     if (nbuttons && def > nbuttons) def = nbuttons;
-    int hit;
+    int hit_button;
     if (plat_headless) {
-        hit = nbuttons ? def : 1;
-        if (rt_trace_traps)
-            rt_log("Alert %d (%s) headless -> item %d \"%s\"", id,
-                   type == 0 ? "stop" : type == 1 ? "note" : type == 2 ? "caution" : "alert", hit, text);
+        hit_button = nbuttons ? def : 1;
     } else {
         char title[256];
         pstr_to_c(LM_CurApName, title, sizeof title);
         if (!title[0]) snprintf(title, sizeof title, "%s", rt_game.name ? rt_game.name : "Alert");
         const char *bp[3] = {labels[0], labels[1], labels[2]};
-        hit = plat_alert(type, title, text, bp, nbuttons, def);
-        if (hit < 1 || (nbuttons && hit > nbuttons)) hit = def;
+        hit_button = plat_alert(type, title, text, bp, nbuttons, def);
+        if (hit_button < 1 || (nbuttons && hit_button > nbuttons)) hit_button = def;
     }
-    ret_w((uint16_t)hit);
+    int item = (nbuttons && hit_button >= 1 && hit_button <= nbuttons)
+                   ? button_items[hit_button - 1] : hit_button;
+    if (rt_trace_traps)
+        rt_log("Alert %d (%s)%s -> item %d \"%s\"", id,
+               type == 0 ? "stop" : type == 1 ? "note" : type == 2 ? "caution" : "alert",
+               plat_headless ? " [headless]" : "", item, text);
+    ret_w((uint16_t)item);
 }
 
 void t_Alert(uint32_t op) { (void)op; alert_common(3); }

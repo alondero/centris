@@ -257,22 +257,43 @@ static void t_UnloadScrap(uint32_t op) { (void)op; }
 
 static void t_Pack1(uint32_t op) {
     (void)op;
-    pop_uw();
-    ret_w(0);
+    uint16_t sel = pop_uw();
+    rt_fatal("Pack1 selector %04X not implemented", sel);
 }
 
-/* Disk Initialization dispatches through Pack2; keep the entry points harmless. */
+/* Disk Initialization dispatches through Pack2 with the selector on the stack. */
 static void t_Pack2(uint32_t op) {
     (void)op;
     uint16_t sel = pop_uw();
     if (rt_trace_traps) rt_log("Pack2 selector %04X", sel);
-    ret_w(0);
+    switch (sel) {
+    case 0x0002: /* DILoad */
+    case 0x0004: /* DIUnload */
+        break;
+    case 0x0000: /* DIBadMount(Point pt, LONGINT evtmess) -> INTEGER */
+        pop_l();
+        pop_l();
+        ret_w((uint16_t)-1);
+        break;
+    case 0x0006: /* DIFormat(INTEGER dn) -> OSErr */
+    case 0x0008: /* DIVerify(INTEGER dn) -> OSErr */
+        pop_w();
+        ret_w(0);
+        break;
+    case 0x000A: /* DIZero(INTEGER dn, StringPtr vname) -> OSErr */
+        pop_l();
+        pop_w();
+        ret_w(0);
+        break;
+    default:
+        rt_fatal("Pack2 selector %04X not implemented", sel);
+    }
 }
 
 static void t_Pack5(uint32_t op) {
     (void)op;
-    pop_uw();
-    ret_w(0);
+    uint16_t sel = pop_uw();
+    rt_fatal("Pack5 selector %04X not implemented", sel);
 }
 
 static void t_Pack6(uint32_t op) {

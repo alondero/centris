@@ -208,7 +208,7 @@ TB = {
 # Dispatched routines: trap word -> selector value -> routine name.
 SELECTORS = {
     0xAAAA: {  # QuickTime
-    0x001: "EnterMovies", 0x002: "ExitMovies", 0x003: "GetMoviesError",
+        0x001: "EnterMovies", 0x002: "ExitMovies", 0x003: "GetMoviesError",
         0x004: "GetMoviesStickyError", 0x005: "MoviesTask", 0x006: "PrerollMovie",
         0x007: "LoadMovieIntoRam", 0x008: "LoadMediaIntoRam", 0x009: "SetMovieActive",
         0x00A: "GetMovieActive", 0x00B: "StartMovie", 0x00C: "StopMovie",
@@ -303,7 +303,7 @@ SELECTORS = {
         0x1D0: "SetMediaSampleDescription",
     },
     0xAAA3: {  # CodecDispatch
-    0x000: "CodecManagerVersion", 0x001: "GetCodecNameList", 0x003: "GetCodecInfo",
+        0x000: "CodecManagerVersion", 0x001: "GetCodecNameList", 0x003: "GetCodecInfo",
         0x004: "GetMaxCompressionSize", 0x005: "GetCompressionTime", 0x006: "CompressImage",
         0x007: "FCompressImage", 0x008: "GetBestDeviceRect", 0x009: "FDecompressImage",
         0x00A: "CompressSequenceBegin", 0x00B: "CompressSequenceFrame", 0x00C: "NewImageGWorld",

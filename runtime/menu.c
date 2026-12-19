@@ -429,7 +429,6 @@ void menu_register(void) {
     TB(0xA93E, t_MenuKey);
     TB(0xA93C, t_SetMenuBar);
     TB(0xA93B, t_GetMenuBar);
-    TB(0xA93C, t_SetMenuBar);
     TB(0xA9C0, t_GetNewMBar);
 }
 

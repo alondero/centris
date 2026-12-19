@@ -342,7 +342,9 @@ void t_SndDoCommand(uint32_t op) {
  * arguments in Pascal form. The common version and status calls cover startup checks. */
 void t_SoundDispatch(uint32_t op) {
     (void)op;
-    uint32_t selector = D(0) >> 16;
+    uint32_t raw = D(0);
+    uint32_t selector = raw >> 16;
+    if (!selector) selector = raw & 0xFFFF;
     switch (selector) {
     case 0x000C: /* SndSoundManagerVersion */
     case 0x0010: /* MACEVersion */

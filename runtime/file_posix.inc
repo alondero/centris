@@ -480,6 +480,14 @@ void t_SetEOF(uint32_t op) {
 
 void t_FlushVol(uint32_t op) { (void)op; result(A(0), noErr); }
 
+void t_OpenRF(uint32_t op) {
+    (void)op;
+    uint32_t pb = A(0);
+    if (!pb) { D(0) = (uint32_t)(int32_t)fnfErr; return; }
+    WR16(pb + IO_REFNUM, 0);
+    result(pb, fnfErr);
+}
+
 void t_GetFPos(uint32_t op) {
     (void)op;
     uint32_t pb = A(0);
@@ -587,7 +595,7 @@ void file_register(void) {
     TB(0xA003, t_Write);
     TB(0xA008, t_Create);
     TB(0xA009, t_Delete);
-    TB(0xA00A, t_Open);
+    TB(0xA00A, t_OpenRF);
     TB(0xA00C, t_GetFileInfo);
     TB(0xA00D, t_SetFileInfo);
     TB(0xA011, t_GetEOF);

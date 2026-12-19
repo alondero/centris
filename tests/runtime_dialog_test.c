@@ -307,7 +307,8 @@ static void test_dialog_select(void) {
     mm_dispose_ptr(ev);
 }
 
-static uint8_t test_alrt[12], test_ditl[64], test_str[8], test_mbar[8];
+static uint8_t test_alrt[12], test_ditl[64], test_alrt2[12], test_ditl2[96];
+static uint8_t test_str[8], test_mbar[8];
 static uint8_t test_menu[20], test_menu2[20];
 
 static void put16(uint8_t *p, int v) { p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)v; }
@@ -333,6 +334,17 @@ static void add_test_resources(void) {
     off += put_item_raw(test_ditl + off, 40, 10, 60, 80, 4, "OK");
     rsrc_add_system(FOURCC('D', 'I', 'T', 'L'), 128, test_ditl, (uint32_t)off);
 
+    memset(test_alrt2, 0, sizeof test_alrt2);
+    put16(test_alrt2 + 8, 129); /* DITL id */
+    put16(test_alrt2 + 10, 0x000C); /* display, second button default */
+    rsrc_add_system(FOURCC('A', 'L', 'R', 'T'), 129, test_alrt2, sizeof test_alrt2);
+    off = 0;
+    put16(test_ditl2, 2); off += 2; /* three items */
+    off += put_item_raw(test_ditl2 + off, 10, 10, 30, 200, 8, "Choose");
+    off += put_item_raw(test_ditl2 + off, 40, 10, 60, 80, 4, "Cancel");
+    off += put_item_raw(test_ditl2 + off, 40, 90, 60, 160, 4, "OK");
+    rsrc_add_system(FOURCC('D', 'I', 'T', 'L'), 129, test_ditl2, (uint32_t)off);
+
     test_str[0] = 5;
     memcpy(test_str + 1, "hello", 5);
     rsrc_add_system(FOURCC('S', 'T', 'R', ' '), 128, test_str, 6);
@@ -356,15 +368,17 @@ static void add_test_resources(void) {
 
 static void test_standard_traps(void) {
     add_test_resources();
-    /* Alert family returns the default button deterministically in headless mode. */
+    /* Alert family returns the default button's DITL item number in headless mode. */
     WR16(0xA9A, 0);
-    CHECK_EQ(call_trap(0xA985, 'W', "WL", 128, 0), 1);
+    CHECK_EQ(call_trap(0xA985, 'W', "WL", 128, 0), 2); /* item 1 is text, item 2 is OK */
     WR16(0xA9A, 0);
-    CHECK_EQ(call_trap(0xA986, 'W', "WL", 128, 0), 1);
+    CHECK_EQ(call_trap(0xA986, 'W', "WL", 128, 0), 2);
     WR16(0xA9A, 0);
-    CHECK_EQ(call_trap(0xA987, 'W', "WL", 128, 0), 1);
+    CHECK_EQ(call_trap(0xA987, 'W', "WL", 128, 0), 2);
     WR16(0xA9A, 0);
-    CHECK_EQ(call_trap(0xA988, 'W', "WL", 128, 0), 1);
+    CHECK_EQ(call_trap(0xA988, 'W', "WL", 128, 0), 2);
+    WR16(0xA9A, 0);
+    CHECK_EQ(call_trap(0xA985, 'W', "WL", 129, 0), 3); /* second button is item 3 */
     WR16(0xA9A, 0);
     CHECK_EQ((int16_t)call_trap(0xA985, 'W', "WL", 999, 0), -1);
 
@@ -410,6 +424,50 @@ static void test_standard_traps(void) {
     CHECK_EQ((int16_t)RD16(0xAB0), 3);
     CHECK_EQ(RD8(deref(scrap)), 'e');
     mm_dispose_ptr(view); mm_dispose_ptr(dest); mm_dispose_ptr(text);
+
+    /* Void traps must not write a return value over the caller's stack. */
+    uint32_t saved_a7 = cpu.a[7];
+    WR32(saved_a7, 0xDEADBEEFu);
+    WR32(saved_a7 + 4, 0xCAFEBABEu);
+    PUSH16(1);
+    TRAP(0xA9F0); /* LoadSeg */
+    CHECK_EQ(cpu.a[7], saved_a7);
+    CHECK_EQ(RD32(saved_a7), 0xDEADBEEFu);
+    CHECK_EQ(RD32(saved_a7 + 4), 0xCAFEBABEu);
+    PUSH16(2);
+    TRAP(0xA9E9); /* Pack2 DILoad */
+    CHECK_EQ(cpu.a[7], saved_a7);
+    CHECK_EQ(RD32(saved_a7), 0xDEADBEEFu);
+    CHECK_EQ(RD32(saved_a7 + 4), 0xCAFEBABEu);
+    cpu.a[7] = saved_a7;
+
+    /* OpenRF must not silently open the data fork. */
+    uint32_t pb = mm_new_ptr(40);
+    memset(mem + pb, 0, 40);
+    WR16(pb + 24, 1);
+    uint32_t saved_a0 = cpu.a[0];
+    cpu.a[0] = pb;
+    TRAP(0xA00A);
+    cpu.a[0] = saved_a0;
+    CHECK_EQ((int16_t)RD16(pb + 16), -43); /* fnfErr */
+    CHECK_EQ((int16_t)RD16(pb + 24), 0);
+    mm_dispose_ptr(pb);
+
+    /* Sound Manager version selectors are passed in the low word for MACE/SPB. */
+    saved_a7 = cpu.a[7];
+    PUSH32(0);
+    cpu.d[0] = 0x00000010;
+    TRAP(0xA800);
+    CHECK_EQ(POP32(), 0x00030001u);
+    PUSH32(0);
+    cpu.d[0] = 0x00000014;
+    TRAP(0xA800);
+    CHECK_EQ(POP32(), 0x00030001u);
+    PUSH32(0);
+    cpu.d[0] = 0x000C0008;
+    TRAP(0xA800);
+    CHECK_EQ(POP32(), 0x00030001u);
+    cpu.a[7] = saved_a7;
 }
 
 int main(int argc, char **argv) {

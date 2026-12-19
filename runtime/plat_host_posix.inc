@@ -2128,7 +2128,7 @@ int plat_alert(int type, const char *title, const char *text,
     if (nbuttons < 1) nbuttons = 1;
     if (default_button < 1 || default_button > nbuttons) default_button = 1;
     if (plat_headless) return default_button;
-    char *za[12];
+    char *za[14];
     int zi = 0, status = 127;
     za[zi++] = "zenity";
     za[zi++] = nbuttons <= 1 ? (type == 0 ? "--error" : type == 2 ? "--warning" : "--info")
@@ -2145,11 +2145,16 @@ int plat_alert(int type, const char *title, const char *text,
         za[zi++] = "--cancel-label";
         za[zi++] = (char *)buttons[1];
     }
+    if (nbuttons > 2 && buttons && buttons[2]) {
+        za[zi++] = "--extra-button";
+        za[zi++] = (char *)buttons[2];
+    }
     za[zi++] = NULL;
     if (run_alert_tool(za, &status) && status != 127 && status != 126) {
         if (nbuttons <= 1) return 1;
         if (status == 0) return 1;
         if (status == 1) return 2;
+        if (status == 2 || status == 3) return 3;
         return default_button;
     }
     char *ka[10];
@@ -2168,8 +2173,8 @@ int plat_alert(int type, const char *title, const char *text,
     if (run_alert_tool(ka, &status) && status != 127 && status != 126) {
         if (nbuttons <= 1) return 1;
         if (status == 0) return 1;
-        if (status == 3) return 2;
-        if (status == 1) return 3;
+        if (status == 1) return 2;
+        if (status == 2) return 3;
         return default_button;
     }
     return default_button;

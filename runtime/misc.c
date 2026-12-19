@@ -325,7 +325,6 @@ void t_LoadSeg(uint32_t op) {
     (void)op;
     int16_t seg = pop_w();
     if (rt_trace_traps) rt_log("LoadSeg(%d)", seg);
-    ret_l(0);
 }
 
 void t_UnloadSeg(uint32_t op) {
