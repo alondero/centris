@@ -324,6 +324,85 @@ static void apply_title(HostWin *hw) {
     syncing--;
 }
 
+/* ---- application icon ---------------------------------------------------------------------- */
+static HICON app_icon_big, app_icon_small;
+
+/* Build an icon resource image (BITMAPINFOHEADER + bottom-up BGRA + 1-bit AND mask) so
+ * CreateIconFromResourceEx can turn it into a native taskbar and title-bar icon. */
+static HICON make_app_hicon(const RtIcon *ic) {
+    if (!ic || !ic->rgba || ic->width <= 0 || ic->height <= 0 || ic->width > 256 || ic->height > 256) return NULL;
+    int w = ic->width, h = ic->height;
+    int mask_stride = ((w + 31) / 32) * 4;
+    size_t xor_bytes = (size_t)w * (size_t)h * 4;
+    size_t and_bytes = (size_t)mask_stride * (size_t)h;
+    size_t total = sizeof(BITMAPINFOHEADER) + xor_bytes + and_bytes;
+    uint8_t *buf = (uint8_t *)calloc(1, total);
+    if (!buf) return NULL;
+    BITMAPINFOHEADER bi;
+    memset(&bi, 0, sizeof bi);
+    bi.biSize = sizeof(BITMAPINFOHEADER);
+    bi.biWidth = w;
+    bi.biHeight = h * 2;
+    bi.biPlanes = 1;
+    bi.biBitCount = 32;
+    bi.biCompression = BI_RGB;
+    memcpy(buf, &bi, sizeof bi);
+    uint8_t *xor = buf + sizeof(BITMAPINFOHEADER);
+    uint8_t *and_mask = xor + xor_bytes;
+    for (int y = 0; y < h; y++) {
+        const uint8_t *src = ic->rgba + (size_t)(h - 1 - y) * (size_t)w * 4;
+        uint8_t *dst = xor + (size_t)y * (size_t)w * 4;
+        uint8_t *arow = and_mask + (size_t)y * (size_t)mask_stride;
+        for (int x = 0; x < w; x++) {
+            uint8_t r = src[x * 4], g = src[x * 4 + 1], b = src[x * 4 + 2], a = src[x * 4 + 3];
+            dst[x * 4] = b;
+            dst[x * 4 + 1] = g;
+            dst[x * 4 + 2] = r;
+            dst[x * 4 + 3] = a;
+            if (a < 128) arow[x >> 3] |= (uint8_t)(0x80u >> (x & 7));
+        }
+    }
+    HICON hicon = CreateIconFromResourceEx(buf, (DWORD)total, TRUE, 0x00030000, w, h, LR_DEFAULTCOLOR);
+    free(buf);
+    return hicon;
+}
+
+static const RtIcon *pick_app_icon(int target) {
+    const RtIcon *best = NULL;
+    int best_diff = 0;
+    for (int i = 0; i < rt_game.icon_count; i++) {
+        const RtIcon *ic = &rt_game.icons[i];
+        if (!ic->rgba || ic->width <= 0 || ic->height <= 0) continue;
+        int diff = ic->width > target ? ic->width - target : target - ic->width;
+        if (!best || diff < best_diff || (diff == best_diff && ic->width > best->width)) {
+            best = ic;
+            best_diff = diff;
+        }
+    }
+    return best;
+}
+
+static void create_app_icons(void) {
+    if (!rt_game.icons || rt_game.icon_count <= 0) return;
+    int small_px = GetSystemMetrics(SM_CXSMICON);
+    int big_px = GetSystemMetrics(SM_CXICON);
+    if (small_px <= 0) small_px = 16;
+    if (big_px <= 0) big_px = 32;
+    const RtIcon *small_src = pick_app_icon(small_px);
+    const RtIcon *big_src = pick_app_icon(big_px);
+    if (small_src) app_icon_small = make_app_hicon(small_src);
+    if (big_src == small_src) app_icon_big = app_icon_small;
+    else if (big_src) app_icon_big = make_app_hicon(big_src);
+    if (!app_icon_small) app_icon_small = app_icon_big;
+    if (!app_icon_big) app_icon_big = app_icon_small;
+}
+
+static void apply_icon(HostWin *hw) {
+    if (!hw || !hw->hwnd) return;
+    if (app_icon_small) SendMessageW(hw->hwnd, WM_SETICON, ICON_SMALL, (LPARAM)app_icon_small);
+    if (app_icon_big) SendMessageW(hw->hwnd, WM_SETICON, ICON_BIG, (LPARAM)app_icon_big);
+}
+
 /* Where the pixels are drawn inside the client area: the window's own scaled frame, or a
  * borderless full-screen view fitted to the client area with its aspect ratio kept. */
 static int dest_rect(const HostWin *hw, RECT cr, int *dx, int *dy, int *dw, int *dh) {
@@ -682,6 +761,7 @@ int plat_win_create(uint32_t macw, int proc, int go_away, const char *title) {
     if (main_hwnd()) SetWindowLongPtrW(hw->hwnd, GWLP_HWNDPARENT, (LONG_PTR)main_hwnd());
     restyle(hw);
     apply_title(hw);
+    apply_icon(hw);
     return id;
 }
 
@@ -1274,6 +1354,7 @@ void plat_init(bool headless, int sc) {
     mouse.h = (int16_t)(SCREEN_W / 2);
     mouse.v = (int16_t)(SCREEN_H / 2);
     if (headless) return;
+    create_app_icons();
 #if HOST_BACKEND_SDL
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "0");
     if (!SDL_WasInit(SDL_INIT_VIDEO) && SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS) != 0)
@@ -1285,7 +1366,7 @@ void plat_init(bool headless, int sc) {
     wc.hInstance = GetModuleHandleW(NULL);
     wc.lpszClassName = CLASS_NAME;
     wc.hCursor = LoadCursor(NULL, IDC_ARROW);
-    wc.hIcon = LoadIcon(wc.hInstance, MAKEINTRESOURCE(1));
+    wc.hIcon = app_icon_big ? app_icon_big : LoadIcon(wc.hInstance, MAKEINTRESOURCE(1));
     RegisterClassW(&wc);
 #endif
 }
@@ -1294,6 +1375,9 @@ void plat_shutdown(void) {
     for (int i = 0; i < MAXHOST; i++)
         if (hosts[i].hwnd) plat_win_destroy(i + 1);
     main_id = 0;
+    if (app_icon_small && app_icon_small != app_icon_big) DestroyIcon(app_icon_small);
+    if (app_icon_big) DestroyIcon(app_icon_big);
+    app_icon_small = app_icon_big = NULL;
 #if HOST_BACKEND_SDL
     if (SDL_WasInit(SDL_INIT_VIDEO)) SDL_Quit();
 #endif

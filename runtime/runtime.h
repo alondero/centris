@@ -16,6 +16,8 @@
 typedef void (*GuestFn)(void);
 typedef struct { uint32_t addr; GuestFn fn; } FuncEntry;                 /* sorted by address */
 typedef struct { uint32_t base; uint32_t size; const uint8_t *data; } ImageBlob;
+/* A width x height icon image, RGBA bytes in row-major order (top row first). */
+typedef struct { int width; int height; const uint8_t *rgba; } RtIcon;
 
 extern const FuncEntry rt_functions[];
 extern const int rt_function_count;
@@ -46,6 +48,8 @@ typedef struct RtGame {
     int enhancements_menu;     /* 1: add the runtime's own Enhancements menu (UI scale) */
     int screen_depth;          /* depth of the screen the game is told about: 8 (indexed) or 32 */
     int screen_w, screen_h;    /* fixed screen geometry, or 0 to fill the desktop work area */
+    const RtIcon *icons;       /* application icon images, smallest first; NULL if none was extracted */
+    int icon_count;
     void (*init)(void);        /* optional hook, run after the library registered its traps */
 } RtGame;
 extern const RtGame rt_game;
