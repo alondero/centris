@@ -119,6 +119,22 @@ static int16_t call_hl(uint16_t selector, const char *sig, ...) {
     return err;
 }
 
+/* Call a void HighLevelFSDispatch procedure (no Pascal return slot on the stack). */
+static void call_hl_void(uint16_t selector, const char *sig, ...) {
+    uint32_t save = cpu.a[7];
+    va_list ap;
+    va_start(ap, sig);
+    for (int i = 0; sig[i]; i++) {
+        uint32_t v = va_arg(ap, uint32_t);
+        if (sig[i] == 'L') PUSH32(v);
+        else PUSH16(v & 0xFFFFu);
+    }
+    va_end(ap);
+    cpu.d[0] = selector;
+    TRAP(0xAA52);
+    cpu.a[7] = save;
+}
+
 static uint32_t pstr_at(uint32_t p, const char *s) {
     c_to_pstr(s, p);
     return p;
@@ -631,9 +647,23 @@ static void test_hfs_and_fsdispatch(const char *dir) {
     call_trap(0xA81B, 'V', "WLL", (uint32_t)(int16_t)-1, 2, name); /* HCreateResFile */
     CHECK_EQ((int16_t)RD16(0xA60), 0);
     CHECK(host_exists(dir, ".ResExisting.rsrc"));
+    WR16(0xA60, 0);
+    call_trap(0xA81B, 'V', "WLL", (uint32_t)(int16_t)-1, 2, name); /* existing map -> dupFNErr */
+    CHECK_EQ((int16_t)RD16(0xA60), dupFNErr);
     uint16_t rref1 = (uint16_t)call_trap(0xA997, 'W', "L", name); /* OpenResFile */
     CHECK(rref1 >= 2);
     if (rref1 >= 2) call_trap(0xA99A, 'V', "W", (uint32_t)rref1);
+
+    /* HCreateResFile / HOpenResFile honour a non-root directory ID. */
+    pstr_at(name, "SubRes");
+    WR16(0xA60, 0);
+    call_trap(0xA81B, 'V', "WLL", (uint32_t)(int16_t)-1, sub_id, name);
+    CHECK_EQ((int16_t)RD16(0xA60), 0);
+    CHECK(host_exists(dir, "Sub/SubRes"));
+    CHECK(host_exists(dir, "Sub/.SubRes.rsrc"));
+    uint16_t rref2 = (uint16_t)call_trap(0xA81A, 'W', "WLLW", (uint32_t)(int16_t)-1, sub_id, name, 3);
+    CHECK(rref2 >= 2);
+    if (rref2 >= 2) call_trap(0xA99A, 'V', "W", (uint32_t)rref2);
 
     pstr_at(name, "Macintosh HD");
     memset(mem + pb, 0, 256);
@@ -748,25 +778,63 @@ static void test_highlevel_dispatch(const char *dir) {
     uint32_t dir_id = RD32(createdp);
     CHECK(dir_id > 2);
 
+    /* FSpCatMove moves a file into the destination directory, keeping its own name. */
     make_spec_buf(spec, -1, 2, "Fancy2");
-    pstr_at(name, "Moved");
-    make_spec_buf(spec2, -1, (int32_t)dir_id, "Moved");
+    make_spec_buf(spec2, -1, 2, "Folder");
     CHECK_EQ(call_hl(0x000C, "LL", spec, spec2), 0);
-    CHECK(host_exists(dir, "Folder/Moved"));
+    CHECK(host_exists(dir, "Folder/Fancy2"));
     CHECK(!host_exists(dir, "Fancy2"));
+    make_spec_buf(spec2, -1, 2, "Fancy2");
+    CHECK_EQ(call_hl(0x000C, "LL", spec, spec2), fnfErr); /* destination must be a directory */
 
     /* FSpSetFLock / FSpRstFLock / FSpDelete. */
-    make_spec_buf(spec, -1, (int32_t)dir_id, "Moved");
+    make_spec_buf(spec, -1, (int32_t)dir_id, "Fancy2");
     CHECK_EQ(call_hl(0x0009, "L", spec), 0);
     CHECK_EQ(call_hl(0x0006, "L", spec), fLckdErr);
     CHECK_EQ(call_hl(0x000A, "L", spec), 0);
     CHECK_EQ(call_hl(0x0006, "L", spec), 0);
-    CHECK(!host_exists(dir, "Folder/Moved"));
+    CHECK(!host_exists(dir, "Folder/Fancy2"));
 
-    /* FSpCreateResFile + Resource Manager write/read cycle. */
+    /* FSpOpenDF/FSpOpenRF resolve FSSpec parID, not just vRefNum. */
+    make_spec_buf(spec, -1, 2, "Same");
+    make_spec_buf(spec2, -1, (int32_t)dir_id, "Same");
+    CHECK_EQ(call_hl(0x0004, "LLLW", spec, 0, 0, 0), 0);
+    CHECK_EQ(call_hl(0x0004, "LLLW", spec2, 0, 0, 0), 0);
+    CHECK_EQ(call_hl(0x0002, "LWL", spec2, 3, refp), 0);
+    int16_t same_ref = (int16_t)RD16(refp);
+    CHECK(same_ref >= 10);
+    WR32(buf + 32, 3);
+    memcpy(mem + buf, "sub", 3);
+    CHECK_EQ(ppc_FSWrite(same_ref, buf + 32, buf), 0);
+    ppc_FSClose(same_ref);
+    CHECK_EQ(call_hl(0x0003, "LWL", spec2, 3, rrefp), 0);
+    int16_t same_rref = (int16_t)RD16(rrefp);
+    CHECK(same_rref >= 10);
+    WR32(rcount, 2);
+    memcpy(mem + rbuf, "RR", 2);
+    CHECK_EQ(ppc_FSWrite(same_rref, rcount, rbuf), 0);
+    ppc_FSClose(same_rref);
+    host_read(dir, "Folder/Same", data, sizeof data);
+    CHECK(!strcmp(data, "sub"));
+    CHECK(host_exists(dir, "Folder/.Same.rsrc"));
+    host_read(dir, "Same", data, sizeof data);
+    CHECK(!strcmp(data, ""));
+    CHECK(!host_exists(dir, ".Same.rsrc"));
+    CHECK_EQ(call_hl(0x0006, "L", spec), 0);
+    CHECK_EQ(call_hl(0x0006, "L", spec2), 0);
+
+    /* FSpCreateResFile is a void 68k procedure that reports errors through ResError. */
     make_spec_buf(spec, -1, 2, "ResFile");
-    CHECK_EQ(call_hl(0x000E, "LLLW", spec, FOURCC('T', 'E', 'S', 'T'), FOURCC('R', 'S', 'R', 'C'), 0), 0);
+    WR16(0xA60, 0);
+    uint32_t stack_sentinel_addr = cpu.a[7];
+    WR16(stack_sentinel_addr, 0xABCD);
+    call_hl_void(0x000E, "LLLW", spec, FOURCC('T', 'E', 'S', 'T'), FOURCC('R', 'S', 'R', 'C'), 0);
+    CHECK_EQ((int16_t)RD16(0xA60), 0);
+    CHECK_EQ(RD16(stack_sentinel_addr), 0xABCDu);
     CHECK(host_exists(dir, "ResFile"));
+    WR16(0xA60, 0);
+    call_hl_void(0x000E, "LLLW", spec, FOURCC('T', 'E', 'S', 'T'), FOURCC('R', 'S', 'R', 'C'), 0);
+    CHECK_EQ((int16_t)RD16(0xA60), dupFNErr);
     int16_t rref2 = call_hl(0x000D, "LW", spec, 3);
     CHECK(rref2 >= 2);
 
@@ -868,6 +936,16 @@ static void test_ppc_imports(const char *dir) {
     CHECK_EQ((int32_t)ppc.r[3], 0);
     int16_t ref = (int16_t)RD16(refp);
     CHECK(ref >= 10);
+    /* Volume wrappers reuse shared helpers instead of growing the SYS arena. */
+    uint32_t vrefp = new_buf(2);
+    for (int i = 0; i < 10000; i++) {
+        ppc.r[3] = 0;
+        ppc.r[4] = vrefp;
+        ppc_call_import((unsigned)import_index("GetVol"));
+        if ((int32_t)ppc.r[3] != 0) { CHECK_EQ((int32_t)ppc.r[3], 0); break; }
+    }
+    CHECK_EQ((int16_t)RD16(vrefp), -1);
+    mm_dispose_ptr(vrefp);
     uint32_t cnt = new_buf(4), wb = new_buf(32);
     WR32(cnt, 4); memcpy(mem + wb, "abcd", 4);
     ppc.r[3] = (uint32_t)(int16_t)ref; ppc.r[4] = cnt; ppc.r[5] = wb;
@@ -928,6 +1006,18 @@ static void test_ppc_imports(const char *dir) {
 }
 #endif
 
+static void test_bit9_non_hfs_os_trap_fallback(void) {
+    /* 0xA31E is NewPtrClear: bit 9 is an OS-trap modifier, not an HFS File Manager trap. */
+    CHECK(trap_is_registered(0xA31E));
+    uint32_t saved_a0 = A(0), saved_d0 = D(0);
+    D(0) = 32;
+    TRAP(0xA31E);
+    uint32_t p = A(0);
+    CHECK(p != 0);
+    A(0) = saved_a0;
+    D(0) = saved_d0;
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
         fprintf(stderr, "file tests: need a temporary directory\n");
@@ -935,6 +1025,7 @@ int main(int argc, char **argv) {
     }
     rt_init(true, 1, NULL);
     plat_set_data_dir(argv[1]);
+    test_bit9_non_hfs_os_trap_fallback();
     test_old_traps(argv[1]);
     test_hfs_and_fsdispatch(argv[1]);
     test_highlevel_dispatch(argv[1]);

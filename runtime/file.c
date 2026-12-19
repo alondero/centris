@@ -663,6 +663,18 @@ int host_mac_path_resolve(int16_t vref, const char *name, char *out, int max, in
     return mac_path_c(vref, name, out, max, create_parents);
 }
 
+int host_mac_path_resolve_dir(int16_t vref, int32_t dirID, const char *name, char *out, int max,
+                              int create_parents) {
+    sync_env();
+    char full[RT_PATH_MAX], parent[RT_PATH_MAX], leaf[256];
+    int exists = 0;
+    int err = build_path_ex(vref, dirID, name, create_parents, full, sizeof full, parent, sizeof parent,
+                            leaf, sizeof leaf, &exists, NULL, NULL);
+    if (err != noErr) return err;
+    snprintf(out, (size_t)max, "%s", full);
+    return noErr;
+}
+
 /* Wrapper implementations live in the per-platform include so the POSIX backend keeps its
  * documented host_mac_path_vref entry point. */
 static void file_mac_path_vref(int16_t vref, const char *name, char *out, int max) {
@@ -1449,7 +1461,8 @@ static void fill_volume_info(uint32_t pb, int hfs, int vi) {
     WR32(pb + IO_VOLLSMOD, st.mddate);
     uint16_t atrb = 0;
     if (volumes[vi].ref == default_vref || (default_vref == -1 && volumes[vi].is_default)) atrb |= 0x20;
-    if (any_open("", NULL, NULL, NULL)) atrb |= 0x40;
+    for (int i = 0; i < MAXFILES; i++)
+        if (files[i].used && files[i].vol == vi) { atrb |= 0x40; break; }
     WR16(pb + IO_VOLATRB, atrb);
     WR16(pb + IO_VOLNMFLS, (uint16_t)nfiles);
     WR16(pb + IO_VOLBITMAP, 0);
@@ -1713,55 +1726,40 @@ void t_SetEOF(uint32_t op) {
     finish_pb(pb, do_set_eof(f, (int32_t)RD32(pb + IO_MISC)));
 }
 
-void t_FlushVol(uint32_t op) {
-    (void)op;
-    sync_env();
-    uint32_t pb = A(0);
-    int vi = volume_from_pb(pb, NULL);
-    if (vi < 0) { finish_pb(pb, nsvErr); return; }
+static int16_t do_flush_volume(int vi) {
+    if (vi < 0) return nsvErr;
     for (int i = 0; i < MAXFILES; i++)
         if (files[i].used && files[i].fp) fflush(files[i].fp);
-    finish_pb(pb, noErr);
+    return noErr;
 }
 
-void t_GetVol(uint32_t op) {
-    (void)op;
-    sync_env();
-    uint32_t pb = A(0);
+static int16_t do_get_vol(uint32_t nameptr, int16_t *out_vref) {
     int vi = default_is_wd && wd_of(default_vref) ? wd_of(default_vref)->vol : volume_find_ref(default_vref);
     if (vi < 0 || !volumes[vi].used || !volumes[vi].mounted) {
         int alt = -1;
         for (int i = 0; i < MAXVOLS; i++) if (volumes[i].used && volumes[i].mounted) { alt = i; break; }
-        if (alt < 0) { finish_pb(pb, nsvErr); return; }
+        if (alt < 0) return nsvErr;
         default_vref = volumes[alt].ref;
         default_is_wd = 0;
         vi = alt;
     }
-    uint32_t np = RD32(pb + IO_NAMEPTR);
-    if (np) {
+    if (nameptr) {
         if (default_is_wd && wd_of(default_vref)) {
             char p[RT_PATH_MAX], parent[RT_PATH_MAX], leaf[256];
             snprintf(p, sizeof p, "%s", wd_of(default_vref)->path);
             path_parent_leaf(p, parent, sizeof parent, leaf, sizeof leaf);
-            c_to_pstr(leaf, np);
+            c_to_pstr(leaf, nameptr);
         } else {
-            c_to_pstr(volumes[vi].name, np);
+            c_to_pstr(volumes[vi].name, nameptr);
         }
     }
-    WR16(pb + IO_VREFNUM, (uint16_t)default_vref);
-    finish_pb(pb, noErr);
+    if (out_vref) *out_vref = default_vref;
+    return noErr;
 }
 
-void t_SetVol(uint32_t op) {
-    (void)op;
-    sync_env();
-    uint32_t pb = A(0);
-    int16_t vref = (int16_t)RD16(pb + IO_VREFNUM);
-    uint32_t np = RD32(pb + IO_NAMEPTR);
+static int16_t do_set_vol(const char *name, int16_t vref) {
     int vi = -1;
-    if (np && RD8(np)) {
-        char name[256];
-        pstr_to_c(np, name, sizeof name);
+    if (name && *name) {
         vi = volume_find_name(name);
         if (vi >= 0 && !volumes[vi].mounted) vi = -1;
     } else if (vref <= -100) {
@@ -1771,19 +1769,45 @@ void t_SetVol(uint32_t op) {
             default_is_wd = 1;
             snprintf(default_dir, sizeof default_dir, "%s", w->path);
             default_dir_id = w->dir_id;
-            finish_pb(pb, noErr);
-            return;
+            return noErr;
         }
     } else {
         vi = volume_find_ref(vref);
         if (vi >= 0 && !volumes[vi].mounted) vi = -1;
     }
-    if (vi < 0) { finish_pb(pb, nsvErr); return; }
+    if (vi < 0) return nsvErr;
     default_vref = volumes[vi].ref;
     default_is_wd = 0;
     snprintf(default_dir, sizeof default_dir, "%s", volume_root_path(vi));
     default_dir_id = 2;
-    finish_pb(pb, noErr);
+    return noErr;
+}
+
+void t_FlushVol(uint32_t op) {
+    (void)op;
+    sync_env();
+    uint32_t pb = A(0);
+    finish_pb(pb, do_flush_volume(volume_from_pb(pb, NULL)));
+}
+
+void t_GetVol(uint32_t op) {
+    (void)op;
+    sync_env();
+    uint32_t pb = A(0);
+    int16_t vref = 0;
+    int16_t err = do_get_vol(RD32(pb + IO_NAMEPTR), &vref);
+    if (err == noErr) WR16(pb + IO_VREFNUM, (uint16_t)vref);
+    finish_pb(pb, err);
+}
+
+void t_SetVol(uint32_t op) {
+    (void)op;
+    sync_env();
+    uint32_t pb = A(0);
+    char name[256] = "";
+    uint32_t np = RD32(pb + IO_NAMEPTR);
+    if (np) pstr_to_c(np, name, sizeof name);
+    finish_pb(pb, do_set_vol(name, (int16_t)RD16(pb + IO_VREFNUM)));
 }
 
 void t_GetVolInfo(uint32_t op) {
@@ -2133,48 +2157,36 @@ void t_HGetVInfo(uint32_t op) {
     finish_pb(pb, noErr);
 }
 
-void t_HGetVol(uint32_t op) {
-    (void)op;
-    sync_env();
-    uint32_t pb = A(0);
+static int16_t do_h_get_vol(uint32_t nameptr, int16_t *out_vref, int16_t *out_wdvref, uint32_t *out_dirid) {
     int vi = default_is_wd && wd_of(default_vref) ? wd_of(default_vref)->vol : volume_find_ref(default_vref);
     if (vi < 0 || !volumes[vi].mounted) {
         vi = -1;
         for (int i = 0; i < MAXVOLS; i++) if (volumes[i].used && volumes[i].mounted) { vi = i; break; }
-        if (vi < 0) { finish_pb(pb, nsvErr); return; }
+        if (vi < 0) return nsvErr;
         default_vref = volumes[vi].ref;
         default_is_wd = 0;
     }
-    uint32_t np = RD32(pb + IO_NAMEPTR);
-    if (np) c_to_pstr(volumes[vi].name, np);
-    WR16(pb + IO_VREFNUM, (uint16_t)volumes[vi].ref);
-    WR16(pb + IO_WDVREFNUM, (uint16_t)volumes[vi].ref);
-    WR32(pb + IO_WDDIRID, default_dir_id ? default_dir_id : 2);
-    finish_pb(pb, noErr);
+    if (nameptr) c_to_pstr(volumes[vi].name, nameptr);
+    if (out_vref) *out_vref = volumes[vi].ref;
+    if (out_wdvref) *out_wdvref = volumes[vi].ref;
+    if (out_dirid) *out_dirid = default_dir_id ? default_dir_id : 2;
+    return noErr;
 }
 
-void t_HSetVol(uint32_t op) {
-    (void)op;
-    sync_env();
-    uint32_t pb = A(0);
-    int16_t vref = (int16_t)RD16(pb + IO_VREFNUM);
-    int32_t dirID = (int32_t)RD32(pb + IO_WDDIRID);
-    uint32_t np = RD32(pb + IO_NAMEPTR);
+static int16_t do_h_set_vol(const char *name, int16_t vref, int32_t dirID) {
     int vol = 0;
     const char *base = NULL;
     uint32_t base_id = 2;
-    if (np && RD8(np)) {
-        char name[256];
-        pstr_to_c(np, name, sizeof name);
+    if (name && *name) {
         int vi = volume_find_name(name);
-        if (vi < 0 || !volumes[vi].mounted) { finish_pb(pb, nsvErr); return; }
+        if (vi < 0 || !volumes[vi].mounted) return nsvErr;
         vref = volumes[vi].ref;
     }
     int err = resolve_vol_base(vref, &vol, &base, &base_id);
-    if (err != noErr) { finish_pb(pb, (int16_t)err); return; }
+    if (err != noErr) return (int16_t)err;
     char dir[RT_PATH_MAX];
     if (dirID != 0) {
-        if (!path_for_id(vol, (uint32_t)dirID, dir, sizeof dir, NULL)) { finish_pb(pb, dirNFErr); return; }
+        if (!path_for_id(vol, (uint32_t)dirID, dir, sizeof dir, NULL)) return dirNFErr;
     } else if (vref <= -100 && wd_of(vref)) {
         snprintf(dir, sizeof dir, "%s", wd_of(vref)->path);
         dirID = (int32_t)wd_of(vref)->dir_id;
@@ -2186,7 +2198,32 @@ void t_HSetVol(uint32_t op) {
     default_is_wd = 0;
     snprintf(default_dir, sizeof default_dir, "%s", dir);
     default_dir_id = (uint32_t)dirID;
-    finish_pb(pb, noErr);
+    return noErr;
+}
+
+void t_HGetVol(uint32_t op) {
+    (void)op;
+    sync_env();
+    uint32_t pb = A(0);
+    int16_t vref = 0, wdvref = 0;
+    uint32_t dirid = 2;
+    int16_t err = do_h_get_vol(RD32(pb + IO_NAMEPTR), &vref, &wdvref, &dirid);
+    if (err == noErr) {
+        WR16(pb + IO_VREFNUM, (uint16_t)vref);
+        WR16(pb + IO_WDVREFNUM, (uint16_t)wdvref);
+        WR32(pb + IO_WDDIRID, dirid);
+    }
+    finish_pb(pb, err);
+}
+
+void t_HSetVol(uint32_t op) {
+    (void)op;
+    sync_env();
+    uint32_t pb = A(0);
+    char name[256] = "";
+    uint32_t np = RD32(pb + IO_NAMEPTR);
+    if (np) pstr_to_c(np, name, sizeof name);
+    finish_pb(pb, do_h_set_vol(name, (int16_t)RD16(pb + IO_VREFNUM), (int32_t)RD32(pb + IO_WDDIRID)));
 }
 
 /* ---- trap handlers: FSDispatch selectors ------------------------------------------------ */
@@ -2194,50 +2231,42 @@ static int known_vref(int16_t vref) {
     return vref == 0 || vref == -1 || volume_find_ref(vref) >= 0 || wd_of(vref) != NULL;
 }
 
-static void pb_open_wd(uint32_t pb) {
-    int16_t vref = (int16_t)RD16(pb + IO_VREFNUM);
-    int32_t dirID = (int32_t)RD32(pb + IO_WDDIRID);
-    int32_t procID = (int32_t)RD32(pb + IO_WDPROCID);
-    uint32_t np = RD32(pb + IO_NAMEPTR);
-    char name[256] = "";
-    if (np) pstr_to_c(np, name, sizeof name);
+static int16_t do_open_wd(int16_t vref, int32_t dirID, int32_t procID, const char *name,
+                          int16_t *out_ref, uint32_t *out_dirid) {
     int vol = 0;
     const char *base = NULL;
     uint32_t base_id = 2;
     int err = resolve_vol_base(vref, &vol, &base, &base_id);
-    if (err != noErr) { finish_pb(pb, (int16_t)err); return; }
+    if (err != noErr) return (int16_t)err;
     char dir[RT_PATH_MAX];
     uint32_t id = dirID ? (uint32_t)dirID : base_id;
     if (dirID != 0) {
-        if (!path_for_id(vol, (uint32_t)dirID, dir, sizeof dir, NULL)) { finish_pb(pb, fnfErr); return; }
+        if (!path_for_id(vol, (uint32_t)dirID, dir, sizeof dir, NULL)) return fnfErr;
     } else {
         snprintf(dir, sizeof dir, "%s", base);
     }
-    if (name[0]) {
+    if (name && name[0]) {
         char full[RT_PATH_MAX], parent[RT_PATH_MAX], leaf[256];
         int exists = 0;
         int e2 = build_path_ex((int16_t)volumes[vol].ref, (int32_t)id, name, 0, full, sizeof full,
                                parent, sizeof parent, leaf, sizeof leaf, &exists, &vol, NULL);
-        if (e2 != noErr) { finish_pb(pb, (int16_t)e2); return; }
-        if (!exists) { finish_pb(pb, fnfErr); return; }
+        if (e2 != noErr) return (int16_t)e2;
+        if (!exists) return fnfErr;
         PlatFsInfo st;
-        if (plat_fs_stat(full, &st) != noErr || !st.is_dir) { finish_pb(pb, fnfErr); return; }
+        if (plat_fs_stat(full, &st) != noErr || !st.is_dir) return fnfErr;
         snprintf(dir, sizeof dir, "%s", full);
         id = id_for_path(vol, dir, 1, 1);
     }
-    /* If the target is the volume root, PBOpenWD returns the volume reference number. */
     if (id == 2 && path_eq(dir, volume_root_path(vol))) {
-        WR16(pb + IO_VREFNUM, (uint16_t)volumes[vol].ref);
-        WR32(pb + IO_WDDIRID, 2);
-        finish_pb(pb, noErr);
-        return;
+        if (out_ref) *out_ref = volumes[vol].ref;
+        if (out_dirid) *out_dirid = 2;
+        return noErr;
     }
     for (int i = 0; i < MAXWD; i++) {
         if (wds[i].used && wds[i].vol == vol && path_eq(wds[i].path, dir) && wds[i].proc_id == procID) {
-            WR16(pb + IO_VREFNUM, (uint16_t)wds[i].ref);
-            WR32(pb + IO_WDDIRID, wds[i].dir_id);
-            finish_pb(pb, noErr);
-            return;
+            if (out_ref) *out_ref = wds[i].ref;
+            if (out_dirid) *out_dirid = wds[i].dir_id;
+            return noErr;
         }
     }
     for (int i = 0; i < MAXWD; i++) {
@@ -2249,30 +2278,24 @@ static void pb_open_wd(uint32_t pb) {
         wds[i].proc_id = procID;
         wds[i].dir_id = id;
         snprintf(wds[i].path, sizeof wds[i].path, "%s", dir);
-        WR16(pb + IO_VREFNUM, (uint16_t)wds[i].ref);
-        WR32(pb + IO_WDDIRID, id);
-        finish_pb(pb, noErr);
-        return;
+        if (out_ref) *out_ref = wds[i].ref;
+        if (out_dirid) *out_dirid = id;
+        return noErr;
     }
-    finish_pb(pb, tmwdoErr);
+    return tmwdoErr;
 }
 
-static void pb_close_wd(uint32_t pb) {
-    int16_t vref = (int16_t)RD16(pb + IO_VREFNUM);
+static int16_t do_close_wd(int16_t vref) {
     WorkDir *w = wd_of(vref);
-    if (!w) {
-        if (volume_find_ref(vref) >= 0) { finish_pb(pb, noErr); return; }
-        finish_pb(pb, rfNumErr);
-        return;
-    }
+    if (!w) return volume_find_ref(vref) >= 0 ? noErr : rfNumErr;
     if (default_is_wd && default_vref == vref) { default_is_wd = 0; default_vref = volumes[w->vol].ref; }
     w->used = 0;
-    finish_pb(pb, noErr);
+    return noErr;
 }
 
-static void pb_get_wd_info(uint32_t pb) {
-    int16_t vref = (int16_t)RD16(pb + IO_VREFNUM);
-    int16_t index = (int16_t)RD16(pb + IO_WDINDEX);
+static int16_t do_get_wd_info(int16_t vref, int16_t index, uint32_t nameptr,
+                              int16_t *out_vref, int16_t *out_wdvref, uint32_t *out_dirid,
+                              int32_t *out_procid) {
     WorkDir *w = NULL;
     int vi = -1;
     if (index > 0) {
@@ -2282,14 +2305,12 @@ static void pb_get_wd_info(uint32_t pb) {
             if (!volumes[i].used || !volumes[i].mounted) continue;
             if (filter >= 0 && filter != i) continue;
             if (++seen == index) {
-                vi = i;
-                WR16(pb + IO_VREFNUM, (uint16_t)volumes[i].ref);
-                WR16(pb + IO_WDVREFNUM, (uint16_t)volumes[i].ref);
-                WR32(pb + IO_WDDIRID, 2);
-                WR32(pb + IO_WDPROCID, 0);
-                if (RD32(pb + IO_NAMEPTR)) c_to_pstr(volumes[i].name, RD32(pb + IO_NAMEPTR));
-                finish_pb(pb, noErr);
-                return;
+                if (nameptr) c_to_pstr(volumes[i].name, nameptr);
+                if (out_vref) *out_vref = volumes[i].ref;
+                if (out_wdvref) *out_wdvref = volumes[i].ref;
+                if (out_dirid) *out_dirid = 2;
+                if (out_procid) *out_procid = 0;
+                return noErr;
             }
         }
         for (int i = 0; i < MAXWD; i++) {
@@ -2297,33 +2318,66 @@ static void pb_get_wd_info(uint32_t pb) {
             if (filter >= 0 && filter != wds[i].vol) continue;
             if (++seen == index) { w = &wds[i]; vi = w->vol; break; }
         }
-        if (!w && vi < 0) { finish_pb(pb, nsvErr); return; }
+        if (!w && vi < 0) return nsvErr;
     } else if (vref <= -100) {
         w = wd_of(vref);
-        if (!w) { finish_pb(pb, rfNumErr); return; }
+        if (!w) return rfNumErr;
         vi = w->vol;
     } else if (known_vref(vref)) {
         vi = volume_find_ref(vref);
         if (vi < 0 && default_is_wd && wd_of(default_vref)) vi = wd_of(default_vref)->vol;
         if (vi < 0) vi = 0;
     } else {
-        finish_pb(pb, nsvErr);
-        return;
+        return nsvErr;
     }
-    if (vi < 0 || !volumes[vi].used || !volumes[vi].mounted) { finish_pb(pb, nsvErr); return; }
-    uint32_t np = RD32(pb + IO_NAMEPTR);
-    if (np) c_to_pstr(volumes[vi].name, np);
+    if (vi < 0 || !volumes[vi].used || !volumes[vi].mounted) return nsvErr;
+    if (nameptr) c_to_pstr(volumes[vi].name, nameptr);
     if (w) {
-        WR16(pb + IO_VREFNUM, (uint16_t)w->ref);
-        WR16(pb + IO_WDVREFNUM, (uint16_t)volumes[vi].ref);
-        WR32(pb + IO_WDDIRID, w->dir_id);
-        WR32(pb + IO_WDPROCID, (uint32_t)w->proc_id);
+        if (out_vref) *out_vref = w->ref;
+        if (out_wdvref) *out_wdvref = volumes[vi].ref;
+        if (out_dirid) *out_dirid = w->dir_id;
+        if (out_procid) *out_procid = w->proc_id;
     } else {
-        WR16(pb + IO_VREFNUM, (uint16_t)volumes[vi].ref);
-        WR16(pb + IO_WDVREFNUM, (uint16_t)volumes[vi].ref);
-        WR32(pb + IO_WDDIRID, 2);
+        if (out_vref) *out_vref = volumes[vi].ref;
+        if (out_wdvref) *out_wdvref = volumes[vi].ref;
+        if (out_dirid) *out_dirid = 2;
+        if (out_procid) *out_procid = 0;
     }
-    finish_pb(pb, noErr);
+    return noErr;
+}
+
+static void pb_open_wd(uint32_t pb) {
+    char name[256] = "";
+    uint32_t np = RD32(pb + IO_NAMEPTR);
+    if (np) pstr_to_c(np, name, sizeof name);
+    int16_t ref = 0;
+    uint32_t dirid = 2;
+    int16_t err = do_open_wd((int16_t)RD16(pb + IO_VREFNUM), (int32_t)RD32(pb + IO_WDDIRID),
+                             (int32_t)RD32(pb + IO_WDPROCID), name, &ref, &dirid);
+    if (err == noErr) {
+        WR16(pb + IO_VREFNUM, (uint16_t)ref);
+        WR32(pb + IO_WDDIRID, dirid);
+    }
+    finish_pb(pb, err);
+}
+
+static void pb_close_wd(uint32_t pb) {
+    finish_pb(pb, do_close_wd((int16_t)RD16(pb + IO_VREFNUM)));
+}
+
+static void pb_get_wd_info(uint32_t pb) {
+    int16_t vref = 0, wdvref = 0;
+    uint32_t dirid = 2;
+    int32_t procid = 0;
+    int16_t err = do_get_wd_info((int16_t)RD16(pb + IO_VREFNUM), (int16_t)RD16(pb + IO_WDINDEX),
+                                 RD32(pb + IO_NAMEPTR), &vref, &wdvref, &dirid, &procid);
+    if (err == noErr) {
+        WR16(pb + IO_VREFNUM, (uint16_t)vref);
+        WR16(pb + IO_WDVREFNUM, (uint16_t)wdvref);
+        WR32(pb + IO_WDDIRID, dirid);
+        WR32(pb + IO_WDPROCID, (uint32_t)procid);
+    }
+    finish_pb(pb, err);
 }
 
 static void pb_get_fcb_info(uint32_t pb) {
@@ -2751,11 +2805,12 @@ void t_HighLevelFSDispatch(uint32_t op) {
         D(0) = (uint32_t)(int32_t)ref;
         return;
     }
-    case 0x000E: { /* FSpCreateResFile(spec, creator, fileType, scriptTag) */
+    case 0x000E: { /* FSpCreateResFile(spec, creator, fileType, scriptTag): void, errors via ResError */
         int16_t script = pop_w();
         uint32_t ftype = pop_l(), creator = pop_l(), spec = pop_l();
         err = ppc_FSpCreateResFile(spec, creator, ftype, script);
-        break;
+        D(0) = (uint32_t)(int32_t)err;
+        return;
     }
     case 0x000F: { /* FSpExchangeFiles(source, dest) */
         uint32_t dest = pop_l(), src = pop_l();
@@ -2922,23 +2977,12 @@ static int spec_resolve(uint32_t spec, char *full, int max, int *vol, int *exist
 }
 
 static int16_t fsp_open(uint32_t spec, int perm, uint32_t refp, int fork) {
-    char full[RT_PATH_MAX];
-    int vol = 0, exists = 0;
-    int err = spec_resolve(spec, full, sizeof full, &vol, &exists, 0);
-    if (err == noErr && !exists) err = fnfErr;
-    int16_t ref = 0, oerr = noErr;
-    if (err == noErr) {
-        int16_t vref = (int16_t)RD16(spec);
-        (void)vref;
-        /* Open using the exact resolved parent directory and leaf name. */
-        char parent[RT_PATH_MAX], leaf[256];
-        path_parent_leaf(full, parent, sizeof parent, leaf, sizeof leaf);
-        int pv = vol >= 0 ? (int)volumes[vol].ref : -1;
-        HostFile *f = open_fork((int16_t)pv, 0, leaf, perm, fork, &ref, &oerr);
-        if (!f) err = oerr;
-    }
+    char name[256];
+    pstr_to_c(spec + 6, name, sizeof name);
+    int16_t ref = 0, err = noErr;
+    open_fork((int16_t)RD16(spec), (int32_t)RD32(spec + 2), name, perm, fork, &ref, &err);
     if (refp) WR16(refp, err == noErr ? (uint16_t)ref : 0);
-    return err == noErr ? noErr : (int16_t)err;
+    return err;
 }
 
 int16_t ppc_FSMakeFSSpec(int16_t vref, int32_t dirID, uint32_t pname, uint32_t spec) {
@@ -3074,10 +3118,30 @@ int16_t ppc_FSpRename(uint32_t spec, uint32_t pnewname) {
 
 int16_t ppc_FSpCatMove(uint32_t src, uint32_t dst) {
     sync_env();
-    char oldn[256], newn[256];
-    pstr_to_c(src + 6, oldn, sizeof oldn);
-    pstr_to_c(dst + 6, newn, sizeof newn);
-    return do_catmove((int16_t)RD16(src), (int32_t)RD32(src + 2), oldn, (int32_t)RD32(dst + 2), newn);
+    char srcname[256], dstname[256];
+    pstr_to_c(src + 6, srcname, sizeof srcname);
+    pstr_to_c(dst + 6, dstname, sizeof dstname);
+    int16_t srcvref = (int16_t)RD16(src), dstvref = (int16_t)RD16(dst);
+    int32_t srcpar = (int32_t)RD32(src + 2), dstpar = (int32_t)RD32(dst + 2);
+    char full[RT_PATH_MAX], parent[RT_PATH_MAX], leaf[256];
+    int src_exists = 0, dst_exists = 0, src_vol = 0, dst_vol = 0;
+    int err = build_path_ex(srcvref, srcpar, srcname, 0, full, sizeof full, parent, sizeof parent,
+                            leaf, sizeof leaf, &src_exists, &src_vol, NULL);
+    if (err != noErr) return (int16_t)err;
+    if (!src_exists) return fnfErr;
+    char srcleaf[256];
+    snprintf(srcleaf, sizeof srcleaf, "%s", rt_path_base(full));
+    err = build_path_ex(dstvref, dstpar, dstname, 0, full, sizeof full, parent, sizeof parent,
+                        leaf, sizeof leaf, &dst_exists, &dst_vol, NULL);
+    if (err != noErr) return (int16_t)err;
+    if (!dst_exists) return fnfErr;
+    if (src_vol != dst_vol) return diffVolErr;
+    PlatFsInfo st;
+    if (plat_fs_stat(full, &st) != noErr) return fnfErr;
+    if (!st.is_dir) return dirNFErr;
+    uint32_t destID = id_for_path(dst_vol, full, 1, 1);
+    if (!destID) return ioErr;
+    return do_catmove(srcvref, srcpar, srcname, (int32_t)destID, srcleaf);
 }
 
 static int16_t resource_path_open(uint32_t spec, char *out, int max, int create) {
@@ -3148,24 +3212,43 @@ int16_t ppc_FSpCreateResFile(uint32_t spec, uint32_t creator, uint32_t ftype, in
     char data[RT_PATH_MAX];
     int vol = 0, exists = 0;
     int err = spec_resolve(spec, data, sizeof data, &vol, &exists, 1);
-    if (err != noErr) return (int16_t)err;
+    if (err != noErr) { WR16(LM_ResErr, (uint16_t)err); return (int16_t)err; }
     char path[RT_PATH_MAX + 64];
     host_resource_sidecar_path(data, path, sizeof path);
     PlatFsInfo ss;
-    if (plat_fs_stat(path, &ss) == noErr && ss.size > 0) return noErr; /* already has a map */
-    if (!exists) {
-        FILE *f = fopen(data, "wb");
-        if (!f) return (int16_t)err_from_errno(errno);
-        fclose(f);
+    if (plat_fs_stat(path, &ss) == noErr && ss.size > 0) {
+        WR16(LM_ResErr, (uint16_t)dupFNErr);
+        return dupFNErr;
     }
-    uint8_t info[16];
-    memset(info, 0, sizeof info);
-    info[0] = (uint8_t)(ftype >> 24); info[1] = (uint8_t)(ftype >> 16);
-    info[2] = (uint8_t)(ftype >> 8); info[3] = (uint8_t)ftype;
-    info[4] = (uint8_t)(creator >> 24); info[5] = (uint8_t)(creator >> 16);
-    info[6] = (uint8_t)(creator >> 8); info[7] = (uint8_t)creator;
-    set_meta_info_for(data, info, 0, 0, 0);
-    return (int16_t)rsrc_create_path(path);
+    if (exists) {
+        FileMeta m;
+        if (get_meta(data, &m, NULL) != noErr) {
+            WR16(LM_ResErr, (uint16_t)fnfErr);
+            return fnfErr;
+        }
+        if (m.locked) {
+            WR16(LM_ResErr, (uint16_t)fLckdErr);
+            return fLckdErr;
+        }
+    } else {
+        FILE *f = fopen(data, "wb");
+        if (!f) {
+            int e = err_from_errno(errno);
+            WR16(LM_ResErr, (uint16_t)e);
+            return (int16_t)e;
+        }
+        fclose(f);
+        uint8_t info[16];
+        memset(info, 0, sizeof info);
+        info[0] = (uint8_t)(ftype >> 24); info[1] = (uint8_t)(ftype >> 16);
+        info[2] = (uint8_t)(ftype >> 8); info[3] = (uint8_t)ftype;
+        info[4] = (uint8_t)(creator >> 24); info[5] = (uint8_t)(creator >> 16);
+        info[6] = (uint8_t)(creator >> 8); info[7] = (uint8_t)creator;
+        set_meta_info_for(data, info, 0, 0, 0);
+    }
+    err = rsrc_create_path(path);
+    WR16(LM_ResErr, (uint16_t)err);
+    return (int16_t)err;
 }
 
 int16_t ppc_FSpExchangeFiles(uint32_t src, uint32_t dst) {
@@ -3301,79 +3384,57 @@ int16_t ppc_CatMove(int16_t vref, int32_t dirID, uint32_t pold, int32_t newDirID
 
 int16_t ppc_OpenWD(int16_t vref, int32_t dirID, int32_t procID, uint32_t wdrefp) {
     sync_env();
-    uint32_t mempb = sys_alloc(64);
-    WR16(mempb + IO_VREFNUM, (uint16_t)vref);
-    WR32(mempb + IO_WDDIRID, (uint32_t)dirID);
-    WR32(mempb + IO_WDPROCID, (uint32_t)procID);
-    uint32_t saved0 = A(0);
-    A(0) = mempb;
-    pb_open_wd(mempb);
-    A(0) = saved0;
-    if (wdrefp) WR16(wdrefp, RD16(mempb + IO_VREFNUM));
-    return (int16_t)RD16(mempb + IO_RESULT);
+    int16_t ref = 0;
+    uint32_t outid = 2;
+    int16_t err = do_open_wd(vref, dirID, procID, "", &ref, &outid);
+    if (wdrefp) WR16(wdrefp, err == noErr ? (uint16_t)ref : 0);
+    return err;
 }
 
 int16_t ppc_CloseWD(int16_t wdref) {
     sync_env();
-    uint32_t mempb = sys_alloc(64);
-    WR16(mempb + IO_VREFNUM, (uint16_t)wdref);
-    uint32_t saved0 = A(0);
-    A(0) = mempb;
-    pb_close_wd(mempb);
-    A(0) = saved0;
-    return (int16_t)RD16(mempb + IO_RESULT);
+    return do_close_wd(wdref);
 }
 
 int16_t ppc_GetWDInfo(int16_t wdref, uint32_t vrefp, uint32_t diridp, uint32_t procidp) {
     sync_env();
-    uint32_t mempb = sys_alloc(64);
-    WR16(mempb + IO_VREFNUM, (uint16_t)wdref);
-    uint32_t saved0 = A(0);
-    A(0) = mempb;
-    pb_get_wd_info(mempb);
-    A(0) = saved0;
-    if (vrefp) WR16(vrefp, RD16(mempb + IO_WDVREFNUM));
-    if (diridp) WR32(diridp, RD32(mempb + IO_WDDIRID));
-    if (procidp) WR32(procidp, RD32(mempb + IO_WDPROCID));
-    return (int16_t)RD16(mempb + IO_RESULT);
+    int16_t vref = 0, wdvref = 0;
+    uint32_t dirid = 2;
+    int32_t procid = 0;
+    int16_t err = do_get_wd_info(wdref, 0, 0, &vref, &wdvref, &dirid, &procid);
+    if (err == noErr) {
+        if (vrefp) WR16(vrefp, (uint16_t)wdvref);
+        if (diridp) WR32(diridp, dirid);
+        if (procidp) WR32(procidp, (uint32_t)procid);
+    }
+    return err;
 }
 
 int16_t ppc_HGetVol(uint32_t namep, uint32_t vrefp, uint32_t diridp) {
     sync_env();
-    uint32_t mempb = sys_alloc(64);
-    if (namep) WR32(mempb + IO_NAMEPTR, namep);
-    uint32_t saved0 = A(0);
-    A(0) = mempb;
-    t_HGetVol(0);
-    A(0) = saved0;
-    if (vrefp) WR16(vrefp, RD16(mempb + IO_VREFNUM));
-    if (diridp) WR32(diridp, RD32(mempb + IO_WDDIRID));
-    return (int16_t)RD16(mempb + IO_RESULT);
+    int16_t vref = 0, wdvref = 0;
+    uint32_t dirid = 2;
+    int16_t err = do_h_get_vol(namep, &vref, &wdvref, &dirid);
+    if (err == noErr) {
+        if (vrefp) WR16(vrefp, (uint16_t)vref);
+        if (diridp) WR32(diridp, dirid);
+    }
+    return err;
 }
 
 int16_t ppc_HSetVol(uint32_t namep, int16_t vref, int32_t dirID) {
     sync_env();
-    uint32_t mempb = sys_alloc(64);
-    if (namep) WR32(mempb + IO_NAMEPTR, namep);
-    WR16(mempb + IO_VREFNUM, (uint16_t)vref);
-    WR32(mempb + IO_WDDIRID, (uint32_t)dirID);
-    uint32_t saved0 = A(0);
-    A(0) = mempb;
-    t_HSetVol(0);
-    A(0) = saved0;
-    return (int16_t)RD16(mempb + IO_RESULT);
+    char name[256] = "";
+    if (namep) pstr_to_c(namep, name, sizeof name);
+    return do_h_set_vol(name, vref, dirID);
 }
 
 int16_t ppc_GetVol(uint32_t namep, uint32_t vrefp) {
     sync_env();
-    uint32_t mempb = sys_alloc(64);
-    if (namep) WR32(mempb + IO_NAMEPTR, namep);
-    uint32_t saved0 = A(0);
-    A(0) = mempb;
-    t_GetVol(0);
-    A(0) = saved0;
-    if (vrefp) WR16(vrefp, RD16(mempb + IO_VREFNUM));
-    return (int16_t)RD16(mempb + IO_RESULT);
+    int16_t vref = 0;
+    int16_t err = do_get_vol(namep, &vref);
+    if (err == noErr && vrefp) WR16(vrefp, (uint16_t)vref);
+    return err;
 }
 
 int16_t ppc_GetVInfo(int16_t drvNum, uint32_t namep, uint32_t vrefp, uint32_t freep) {
@@ -3390,26 +3451,26 @@ int16_t ppc_GetVInfo(int16_t drvNum, uint32_t namep, uint32_t vrefp, uint32_t fr
 
 int16_t ppc_SetVol(uint32_t namep, int16_t vref) {
     sync_env();
-    uint32_t mempb = sys_alloc(64);
-    if (namep) WR32(mempb + IO_NAMEPTR, namep);
-    WR16(mempb + IO_VREFNUM, (uint16_t)vref);
-    uint32_t saved0 = A(0);
-    A(0) = mempb;
-    t_SetVol(0);
-    A(0) = saved0;
-    return (int16_t)RD16(mempb + IO_RESULT);
+    char name[256] = "";
+    if (namep) pstr_to_c(namep, name, sizeof name);
+    return do_set_vol(name, vref);
 }
 
 int16_t ppc_FlushVol(uint32_t namep, int16_t vref) {
     sync_env();
-    uint32_t mempb = sys_alloc(64);
-    if (namep) WR32(mempb + IO_NAMEPTR, namep);
-    WR16(mempb + IO_VREFNUM, (uint16_t)vref);
-    uint32_t saved0 = A(0);
-    A(0) = mempb;
-    t_FlushVol(0);
-    A(0) = saved0;
-    return (int16_t)RD16(mempb + IO_RESULT);
+    int vi;
+    if (namep && RD8(namep)) {
+        char name[256];
+        pstr_to_c(namep, name, sizeof name);
+        vi = volume_find_name(name);
+        if (vi >= 0 && !volumes[vi].mounted) vi = -1;
+    } else if (vref <= -100) {
+        WorkDir *w = wd_of(vref);
+        vi = w ? w->vol : -1;
+    } else {
+        vi = volume_find_ref(vref);
+    }
+    return do_flush_volume(vi);
 }
 
 int16_t ppc_UnmountVol(uint32_t namep, int16_t vref) {

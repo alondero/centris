@@ -690,21 +690,18 @@ static int looks_like_resource_fork(const char *path) {
            (uint64_t)map_off + map_len <= (uint64_t)size;
 }
 
-static int resolve_resource_fork(int16_t vref, const char *name, int create, char *data_out, int dmax,
+static int resolve_resource_fork(int16_t vref, int32_t dirID, const char *name, char *data_out, int dmax,
                                  char *rsrc_out, int rmax) {
-    int err = host_mac_path_resolve(vref, name, data_out, dmax, create);
+    int err = host_mac_path_resolve_dir(vref, dirID, name, data_out, dmax, 0);
     if (err != noErr) return err;
     host_resource_sidecar_path(data_out, rsrc_out, rmax);
-    if (!create) {
-        PlatFsInfo side;
-        if (plat_fs_stat(rsrc_out, &side) == noErr && !side.is_dir) return noErr;
-        if (looks_like_resource_fork(data_out)) {
-            snprintf(rsrc_out, (size_t)rmax, "%s", data_out);
-            return noErr;
-        }
-        return fnfErr;
+    PlatFsInfo side;
+    if (plat_fs_stat(rsrc_out, &side) == noErr && !side.is_dir) return noErr;
+    if (looks_like_resource_fork(data_out)) {
+        snprintf(rsrc_out, (size_t)rmax, "%s", data_out);
+        return noErr;
     }
-    return noErr;
+    return fnfErr;
 }
 
 static void open_resource_result(int ref) {
@@ -717,44 +714,44 @@ static void open_resource_result(int ref) {
     }
 }
 
-static void open_named_resource_file(uint32_t pname, int16_t vref) {
+static void open_named_resource_file(uint32_t pname, int16_t vref, int32_t dirID) {
     char name[256], data[RT_PATH_MAX], path[RT_PATH_MAX + 64];
     pstr_to_c(pname, name, sizeof name);
-    int err = resolve_resource_fork(vref, name, 0, data, sizeof data, path, sizeof path);
+    int err = resolve_resource_fork(vref, dirID, name, data, sizeof data, path, sizeof path);
     if (err != noErr) { open_resource_result(err); return; }
     open_resource_result(open_resource_file(path));
 }
 
 void t_OpenResFile(uint32_t op) {
     (void)op;
-    open_named_resource_file(pop_l(), -1);
+    open_named_resource_file(pop_l(), -1, 0);
 }
 
 void t_HOpenResFile(uint32_t op) {
     (void)op;
     pop_uw();              /* permission: the host files are opened as needed */
     uint32_t pname = pop_l();
-    pop_l();               /* dirID */
+    int32_t dirID = (int32_t)pop_l();
     int16_t vref = pop_w();
-    open_named_resource_file(pname, vref);
+    open_named_resource_file(pname, vref, dirID);
 }
 
 void t_OpenRFPerm(uint32_t op) {
     (void)op;
     pop_uw();              /* permission */
     int16_t vref = pop_w();
-    open_named_resource_file(pop_l(), vref);
+    open_named_resource_file(pop_l(), vref, 0);
 }
 
-static void create_resource_file_at(int16_t vref, uint32_t pname) {
+static void create_resource_file_at(int16_t vref, int32_t dirID, uint32_t pname) {
     char name[256], data[RT_PATH_MAX], path[RT_PATH_MAX + 64];
     pstr_to_c(pname, name, sizeof name);
-    int err = host_mac_path_resolve(vref, name, data, sizeof data, 1);
+    int err = host_mac_path_resolve_dir(vref, dirID, name, data, sizeof data, 1);
     if (err != noErr) { set_res_err((int16_t)err); return; }
     host_resource_sidecar_path(data, path, sizeof path);
     PlatFsInfo ss;
     if (plat_fs_stat(path, &ss) == noErr && ss.size > 0) {
-        set_res_err(noErr); /* already has a resource map */
+        set_res_err(dupFNErr);
         return;
     }
     PlatFsInfo ds;
@@ -769,15 +766,15 @@ static void create_resource_file_at(int16_t vref, uint32_t pname) {
 void t_CreateResFile(uint32_t op) {
     (void)op;
     uint32_t pname = pop_l();
-    create_resource_file_at(-1, pname);
+    create_resource_file_at(-1, 0, pname);
 }
 
 void t_HCreateResFile(uint32_t op) {
     (void)op;
     uint32_t pname = pop_l();
-    pop_l();               /* dirID */
+    int32_t dirID = (int32_t)pop_l();
     int16_t vref = pop_w();
-    create_resource_file_at(vref, pname);
+    create_resource_file_at(vref, dirID, pname);
 }
 
 void t_UpdateResFile(uint32_t op) {

@@ -231,7 +231,7 @@ enum { noErr = 0, memFullErr = -108, nilHandleErr = -109, memWZErr = -111, resNo
        paramErr = -50, rfNumErr = -51, tmfoErr = -42, opWrErr = -49, permErr = -54, posErr = -40,
        nsvErr = -35, bdNamErr = -37, wPrErr = -44, fLckdErr = -45, vLckdErr = -46, fBsyErr = -47,
        fsRnErr = -59, wrPermErr = -61, tmwdoErr = -121, dirNFErr = -120, badMovErr = -122,
-       userCanceledErr = -128,
+       diffVolErr = -1303, userCanceledErr = -128,
        rgnTooBigError = -147, pixMapTooDeepErr = -148, cDepthErr = -157,
        rgnTooBigErr = -500, pictInfoVersionErr = -11000, pictInfoIDErr = -11001,
        pictInfoVerbErr = -11002, cantLoadPickMethodErr = -11003, colorsRequestedErr = -11004,
@@ -347,6 +347,8 @@ void host_mac_path_vref(int16_t vref, const char *name, char *out, int max);
 void host_mac_path(const char *name, char *out, int max);
 void host_resource_sidecar_path(const char *data_path, char *out, int max);
 int host_mac_path_resolve(int16_t vref, const char *name, char *out, int max, int create_parents);
+int host_mac_path_resolve_dir(int16_t vref, int32_t dirID, const char *name, char *out, int max,
+                              int create_parents);
 void file_set_volume(int16_t vref);
 int file_add_volume(const char *name, const char *host_dir, int16_t *vref_out);
 int plat_file_dialog(int save, const char *prompt, const char *defname, char *out, int outlen);

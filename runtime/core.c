@@ -143,7 +143,7 @@ void trap_register(uint32_t op, TrapFn fn) {
 
 int trap_is_registered(uint32_t op) {
     if (op & 0x0800) return tb_traps[op & 0x3FF] != NULL;
-    if (op & 0x0200) return hfs_traps[op & 0xFF] != NULL;
+    if (op & 0x0200) return hfs_traps[op & 0xFF] != NULL || os_traps[op & 0xFF] != NULL;
     return os_traps[op & 0xFF] != NULL;
 }
 
@@ -156,6 +156,7 @@ void TRAP(uint32_t op) {
         fn(op);
     } else if (op & 0x0200) {
         TrapFn fn = hfs_traps[op & 0xFF];
+        if (!fn) fn = os_traps[op & 0xFF];
         if (!fn) rt_fatal("unimplemented OS trap %04X (%s)", op, trap_name(op));
         fn(op);
         log16(D(0));
