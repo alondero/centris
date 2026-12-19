@@ -173,9 +173,10 @@ class Program:
             old = struct.unpack(">I", data[off:off + 4])[0]
             # Apple's format documentation gives opposite polarities for jump-table and
             # global-data A5 references, but not the discriminator used by _LoadSeg.  An
-            # absolute-long JSR to a known jump-table offset is the reliable in-band sign
-            # of the former; the remaining references are treated as global data.
-            is_jt_jsr = off >= 2 and bytes(data[off - 2:off]) == b"\x4e\xb9" and old in jt_a5_offsets
+            # absolute-long JSR or JMP (a tail call) to a known jump-table offset is the
+            # reliable in-band sign of the former; the remaining references are treated as
+            # global data.
+            is_jt_jsr = off >= 2 and bytes(data[off - 2:off]) in (b"\x4e\xb9", b"\x4e\xf9") and old in jt_a5_offsets
             new = old + self.a5 if is_jt_jsr else self.a5 - old
             data[off:off + 4] = struct.pack(">I", new & 0xFFFFFFFF)
         for off in self._decode_far_relocations(data, struct.unpack(">I", data[0x1C:0x20])[0], seg.num, "PC"):

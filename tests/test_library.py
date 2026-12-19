@@ -580,6 +580,33 @@ class FpuEmitTest(unittest.TestCase):
         self.assertIn("rt_fpu_cond(14)", generated)
         self.assertIn("goto L_020006;", generated)
 
+    def test_fnop_emits_no_branch(self):
+        generated = self.emit68k("f28000004e75")  # fnop ; rts
+        self.assertNotIn("rt_fpu_cond", generated)
+
+    def test_generated_fnop_compiles_and_executes(self):
+        generated = FpuEmitTest.emit68k("f2800000702a4e75")  # fnop ; moveq #42,d0 ; rts
+        source = r'''
+#include <stdio.h>
+#include <stdint.h>
+#include "cpu.h"
+
+CPU cpu;
+static uint8_t backing[1u << 24];
+uint8_t *mem = backing;
+void rt_fatal_at(uint32_t pc, const char *msg) { (void)pc; (void)msg; }
+void rt_tail_jump(uint32_t addr) { (void)addr; }
+''' + generated + r'''
+int main(void) {
+    cpu.d[0] = 99;
+    f_020000();
+    if (cpu.d[0] != 42) return 1;
+    puts("generated fnop ok");
+    return 0;
+}
+'''
+        compile_and_run_c(source)
+
 
 class FpuRuntimeTest(unittest.TestCase):
     HARNESS = r'''
@@ -912,6 +939,46 @@ class FarModelProgramTest(unittest.TestCase):
         prog = Program(fork, layout)
         self.assertEqual(struct.unpack(">I", prog.segments[1].data[0x2A:0x2E])[0], layout.A5 + 0x2A)
         self.assertEqual(struct.unpack(">I", prog.segments[1].data[0x34:0x38])[0], layout.A5 - 4)
+
+    def test_far_model_a5_relocations_treat_jmp_tail_calls_as_code_references(self):
+        layout = Layout()
+        seg = bytearray(0x100)
+        seg[:2] = b"\xff\xff"
+        struct.pack_into(">I", seg, 0x14, 0x80)
+        struct.pack_into(">I", seg, 0x1C, 0x90)
+        # A far tail call is JMP absolute-long; like JSR its operand is relocated by adding A5.
+        seg[0x28:0x2A] = b"\x4e\xf9"
+        struct.pack_into(">I", seg, 0x2A, 0x2A)
+        seg[0x80:0x83] = bytes((0x15, 0, 0))  # relocate 0x2A
+        seg[0x90:0x92] = b"\0\0"
+        code0 = struct.pack(">IIII", 0, 0, 16, 0x20)
+        code0 += bytes.fromhex("0000ffff00000000")
+        code0 += struct.pack(">HHI", 1, 0xA9F0, 0x28)
+        fork = resource_fork([(b"CODE", 0, code0), (b"CODE", 1, bytes(seg))])
+        prog = Program(fork, layout)
+        self.assertEqual(struct.unpack(">I", prog.segments[1].data[0x2A:0x2E])[0], layout.A5 + 0x2A)
+
+    def test_fnop_analyzes_as_fall_through_without_mid_instruction_target(self):
+        layout = Layout()
+        seg = bytearray(0x100)
+        seg[:2] = b"\xff\xff"
+        struct.pack_into(">I", seg, 0x14, 0x80)
+        struct.pack_into(">I", seg, 0x1C, 0x90)
+        seg[0x28:0x2E] = bytes.fromhex("f28000004e75")  # fnop ; rts
+        seg[0x80:0x82] = b"\0\0"
+        seg[0x90:0x92] = b"\0\0"
+        code0 = struct.pack(">IIII", 0, 0, 16, 0x20)
+        code0 += bytes.fromhex("0000ffff00000000")
+        code0 += struct.pack(">HHI", 1, 0xA9F0, 0x28)
+        fork = resource_fork([(b"CODE", 0, code0), (b"CODE", 1, bytes(seg))])
+        prog = Program(fork, layout)
+        an = Analysis(prog)
+        funcs = an.run()
+        self.assertEqual({a: e for f in funcs.values() for a, e in f.errors.items()}, {})
+        main = layout.CODE_BASE + 0x28
+        self.assertIn(main, funcs)
+        self.assertNotIn(main + 2, funcs[main].branch_targets)
+        self.assertNotIn(main + 2, funcs[main].insns)
 
     def test_far_model_relocation_stream_can_move_backwards(self):
         layout = Layout()

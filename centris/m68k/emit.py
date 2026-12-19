@@ -469,9 +469,10 @@ class FuncEmitter:
             out.append(f"cpu.fpiar = {hx(ins.addr)};")
             out.append(f"rt_fpu_put({d.reg}, rt_fpu_rom({ins.extra}));")
         elif op == "fbcc":
-            if ins.target <= ins.addr:
-                out.append(f"POLL({hx(ins.addr)});")
-            out.append(f"if (rt_fpu_cond({FPU_CONDS.index(ins.cond)})) goto {label(ins.target)};")
+            if ins.cond not in ("f", "sf"):
+                if ins.target <= ins.addr:
+                    out.append(f"POLL({hx(ins.addr)});")
+                out.append(f"if (rt_fpu_cond({FPU_CONDS.index(ins.cond)})) goto {label(ins.target)};")
         elif op == "fdbcc":
             r = d.reg
             if ins.target <= ins.addr:
