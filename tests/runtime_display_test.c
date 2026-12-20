@@ -611,7 +611,7 @@ static void test_palette_allocation(void) {
 
     /* Tolerant white at entry 0 and tolerant black at entry 1 must reuse the protected
      * system white (index 0) and black (last index), not overwrite CLUT index 1. */
-    uint32_t pal = call_trap(0xAA91, 'L', "WLWW", 2, 0, 0, 0); /* NewPalette */
+    uint32_t pal = call_trap(0xAA91, 'L', "WLWW", 2, 0, 0x0002, 0); /* NewPalette(pmTolerant) */
     CHECK(pal != 0);
     uint32_t scratch = mm_new_ptr(16);
     rgb_to_mac(0xFFFFFF, scratch);
@@ -646,6 +646,89 @@ static void test_palette_allocation(void) {
     wm_dispose(win, 1);
 }
 
+static void test_palette_usage_and_aliasing(void) {
+    CHECK_EQ(display_depth(), 8);
+    Rect bounds = display_bounds();
+    uint32_t win = wm_new_window(0, bounds, "usage", 1, 0, 0xFFFFFFFFu, 0, 0, 1);
+    CHECK(win != 0);
+    qd_set_port(win);
+    uint32_t scratch = mm_new_ptr(16);
+
+    /* pmBlack (0x0020) is not pmAnimated (0x0004): exact black must still reuse the
+     * protected last index rather than being given a dedicated mutable slot. */
+    uint32_t black_pal = call_trap(0xAA91, 'L', "WLWW", 2, 0, 0x0020, 0);
+    CHECK(black_pal != 0);
+    rgb_to_mac(0x000000, scratch);
+    call_trap(0xAA9C, 'V', "LWL", black_pal, 0, scratch);
+    rgb_to_mac(0xFFFFFF, scratch);
+    call_trap(0xAA9C, 'V', "LWL", black_pal, 1, scratch);
+    call_trap(0xAA95, 'V', "LLB", win, black_pal, 1);
+    call_trap(0xAA94, 'V', "L", win);
+    uint32_t ctab = qd_display_ctab();
+    CHECK_EQ(qd_rgb_to_raw(8, ctab, 0x000000), 255);
+    CHECK_EQ(qd_rgb_to_raw(8, ctab, 0xFFFFFF), 0);
+    int black_slots = 0, white_slots = 0;
+    for (int i = 0; i < 256; i++) {
+        if (qd_raw_to_rgb(8, ctab, (uint32_t)i) == 0x000000) black_slots++;
+        if (qd_raw_to_rgb(8, ctab, (uint32_t)i) == 0xFFFFFF) white_slots++;
+    }
+    CHECK_EQ(black_slots, 1);
+    CHECK_EQ(white_slots, 1);
+    call_trap(0xAA93, 'V', "L", black_pal);
+
+    /* A tolerant entry with the same colour as an animated entry must not alias the animated
+     * entry's dedicated slot, so animating or recolouring one leaves the other untouched. */
+    uint32_t pal = call_trap(0xAA91, 'L', "WLWW", 2, 0, 0x0002, 0); /* pmTolerant */
+    CHECK(pal != 0);
+    uint32_t pp = deref(pal);
+    WR16(pp + 16 + 6, 0x0004);        /* entry 0: pmAnimated */
+    WR16(pp + 16 + 16 + 6, 0x0002);   /* entry 1: pmTolerant */
+    WR16(pp + 16 + 8, 0);
+    WR16(pp + 16 + 16 + 8, 0);
+    rgb_to_mac(0x123456, scratch);
+    call_trap(0xAA9C, 'V', "LWL", pal, 0, scratch);
+    call_trap(0xAA9C, 'V', "LWL", pal, 1, scratch);
+    call_trap(0xAA95, 'V', "LLB", win, pal, 1);
+    call_trap(0xAA94, 'V', "L", win);
+    ctab = qd_display_ctab();
+    int same_slots = 0;
+    for (int i = 0; i < 256; i++)
+        if (qd_raw_to_rgb(8, ctab, (uint32_t)i) == 0x123456) same_slots++;
+    CHECK_EQ(same_slots, 2);
+
+    rgb_to_mac(0xFF8000, scratch);
+    call_trap(0xAA99, 'V', "LWL", win, 0, scratch); /* AnimateEntry(win, 0, orange) */
+    int orange_slots = 0, color_slots = 0;
+    for (int i = 0; i < 256; i++) {
+        uint32_t c = qd_raw_to_rgb(8, ctab, (uint32_t)i);
+        if (c == 0xFF8000) orange_slots++;
+        if (c == 0x123456) color_slots++;
+    }
+    CHECK_EQ(orange_slots, 1);
+    CHECK_EQ(color_slots, 1);
+    WR32(scratch, 0);
+    call_trap(0xAA9B, 'V', "LWL", pal, 1, scratch);
+    CHECK_EQ(rgb_from_mac(scratch), 0x123456);
+
+    rgb_to_mac(0xABCDEF, scratch);
+    call_trap(0xAA9C, 'V', "LWL", pal, 1, scratch); /* SetEntryColor(active, tolerant, ...) */
+    orange_slots = color_slots = 0;
+    int new_slots = 0;
+    for (int i = 0; i < 256; i++) {
+        uint32_t c = qd_raw_to_rgb(8, ctab, (uint32_t)i);
+        if (c == 0xFF8000) orange_slots++;
+        if (c == 0x123456) color_slots++;
+        if (c == 0xABCDEF) new_slots++;
+    }
+    CHECK_EQ(orange_slots, 1);
+    CHECK_EQ(color_slots, 0);
+    CHECK_EQ(new_slots, 1);
+
+    mm_dispose_ptr(scratch);
+    call_trap(0xAA93, 'V', "L", pal);
+    wm_dispose(win, 1);
+}
+
 static void test_palettes(void) {
     CHECK_EQ(display_depth(), 8);
     Rect bounds = display_bounds();
@@ -661,7 +744,7 @@ static void test_palettes(void) {
     };
     uint32_t scratch = mm_new_ptr(16);
     /* Animated entries get dedicated CLUT indexes; the palette ordinal is not the device index. */
-    uint32_t pal = call_trap(0xAA91, 'L', "WLWW", 8, 0, 0x0020, 0); /* NewPalette(pmAnimated) */
+    uint32_t pal = call_trap(0xAA91, 'L', "WLWW", 8, 0, 0x0004, 0); /* NewPalette(pmAnimated) */
     CHECK(pal != 0);
     CHECK_EQ(RD16(deref(pal)), 8);
     for (int i = 0; i < 8; i++) {
@@ -687,6 +770,8 @@ static void test_palettes(void) {
         put_raw(100 + (int)raw[i], 200, raw[i]);
         CHECK_EQ(wm_screen_pixel(100 + (int)raw[i], 200), colors[i]);
     }
+    /* FF0000 exists in the default CLUT at index 35; an animated entry still gets its own slot. */
+    CHECK(raw[0] != 35);
 
     /* AnimateEntry changes the displayed pixel without redrawing it. */
     uint32_t orange = 0xFF8000;
@@ -1018,6 +1103,7 @@ int main(void) {
     test_pixel_arena_surfaces();
     test_panel_rule();
     test_palette_allocation();
+    test_palette_usage_and_aliasing();
     test_palettes();
     test_popup_menu_select();
 #if RT_CPU_PPC

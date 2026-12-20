@@ -101,9 +101,11 @@ static int ctab_get_rgb(uint32_t ctab, int index, uint16_t rgb[3]) {
     return 1;
 }
 
-/* Palette Manager usage flags and the entry-to-device-CLUT allocation for the active palette. */
-#define PM_ANIMATED 0x0020
-#define PM_EXPLICIT 0x0040
+/* Palette Manager usage flags and the entry-to-device-CLUT allocation for the active palette.
+ * pmCourteous is 0; pmBlack (0x0020) is a flag, not the animated bit. */
+#define PM_TOLERANT 0x0002
+#define PM_ANIMATED 0x0004
+#define PM_EXPLICIT 0x0008
 #define PAL_MAX_ENTRIES 256
 
 typedef struct {
@@ -112,6 +114,8 @@ typedef struct {
     int16_t map[PAL_MAX_ENTRIES];      /* palette entry -> device CLUT index, -1 if unmapped */
     uint8_t used[PAL_MAX_ENTRIES];     /* device CLUT index referenced by the palette */
     uint8_t owned[PAL_MAX_ENTRIES];    /* device CLUT index overwritten by the palette */
+    uint8_t animated[PAL_MAX_ENTRIES]; /* device CLUT index reserved for an animated entry */
+    int16_t owner[PAL_MAX_ENTRIES];    /* palette entry owning an overwritten index, -1 if shared */
     uint16_t saved[PAL_MAX_ENTRIES][3]; /* original device CLUT colour for owned indexes */
 } PaletteMap;
 static PaletteMap pmap;
@@ -124,10 +128,14 @@ static uint32_t rgb_distance(const uint16_t a[3], const uint16_t b[3]) {
     return d > db ? d : db;
 }
 
-static int ctab_nearest(uint32_t ct, int cn, const uint16_t rgb[3], uint32_t *distance) {
+/* Find the closest device CLUT colour. When skip_private is set, indexes already overwritten
+ * or reserved by another palette entry are ignored so tolerant entries cannot alias them. */
+static int ctab_nearest(uint32_t ct, int cn, const uint16_t rgb[3], int skip_private,
+                        uint32_t *distance) {
     int best = 0;
     uint32_t bd = 0xFFFFFFFFu;
     for (int i = 0; i < cn; i++) {
+        if (skip_private && (pmap.owned[i] || pmap.animated[i])) continue;
         uint16_t c[3];
         if (!ctab_get_rgb(ct, i, c)) continue;
         uint32_t d = rgb_distance(rgb, c);
@@ -148,13 +156,22 @@ static int map_alloc_slot(int cn) {
     return -1;
 }
 
-static int map_claim_slot(uint32_t ct, int slot, const uint16_t rgb[3]) {
+static int map_claim_slot(uint32_t ct, int slot, const uint16_t rgb[3], int entry) {
     pmap.used[slot] = 1;
     if (!pmap.owned[slot]) {
         if (!ctab_get_rgb(ct, slot, pmap.saved[slot])) return 0;
         pmap.owned[slot] = 1;
     }
+    pmap.owner[slot] = (int16_t)entry;
     return ctab_set_rgb(ct, slot, rgb);
+}
+
+static void map_recount_used(void) {
+    memset(pmap.used, 0, sizeof pmap.used);
+    for (int i = 0; i < pmap.count; i++) {
+        int slot = pmap.map[i];
+        if (slot >= 0 && slot < pmap.cn) pmap.used[slot] = 1;
+    }
 }
 
 static int map_restore(uint32_t ct) {
@@ -164,17 +181,22 @@ static int map_restore(uint32_t ct) {
             if (pmap.owned[i] && ctab_set_rgb(ct, i, pmap.saved[i])) changed = 1;
     }
     memset(&pmap, 0, sizeof pmap);
-    for (int i = 0; i < PAL_MAX_ENTRIES; i++) pmap.map[i] = -1;
+    for (int i = 0; i < PAL_MAX_ENTRIES; i++) {
+        pmap.map[i] = -1;
+        pmap.owner[i] = -1;
+    }
     return changed;
 }
 
 static int palette_priority(uint16_t usage) {
     int animated = (usage & PM_ANIMATED) != 0;
     int explicit_ = (usage & PM_EXPLICIT) != 0;
+    int tolerant = (usage & PM_TOLERANT) != 0;
     if (animated && explicit_) return 0;
-    if (explicit_) return 1;
+    if (tolerant && explicit_) return 1;
     if (animated) return 2;
-    return 3;
+    if (tolerant) return 3;
+    return 4; /* courteous */
 }
 
 static void palette_install(uint32_t pal) {
@@ -195,7 +217,8 @@ static void palette_install(uint32_t pal) {
     pmap.valid = 1;
     pmap.count = n;
     pmap.cn = cn;
-    for (int prio = 0; prio < 4; prio++) {
+    /* pmExplicit currently influences priority only; ordinal CLUT placement is not implemented. */
+    for (int prio = 0; prio < 5; prio++) {
         for (int i = 0; i < n; i++) {
             uint16_t rgb[3], usage = 0, tolerance = 0;
             if (!palette_entry_info(pal, i, rgb, &usage, &tolerance)) continue;
@@ -203,18 +226,20 @@ static void palette_install(uint32_t pal) {
             if (usage & PM_ANIMATED) {
                 int slot = map_alloc_slot(cn);
                 if (slot >= 0) {
-                    if (map_claim_slot(ct, slot, rgb)) changed = 1;
+                    if (map_claim_slot(ct, slot, rgb, i)) changed = 1;
+                    pmap.animated[slot] = 1;
                     pmap.map[i] = (int16_t)slot;
                 } else {
                     uint32_t dist = 0;
-                    int nearest = ctab_nearest(ct, cn, rgb, &dist);
+                    int nearest = ctab_nearest(ct, cn, rgb, 0, &dist);
                     pmap.map[i] = (int16_t)nearest;
                     pmap.used[nearest] = 1;
+                    pmap.animated[nearest] = 1;
                 }
                 continue;
             }
             uint32_t dist = 0;
-            int nearest = ctab_nearest(ct, cn, rgb, &dist);
+            int nearest = ctab_nearest(ct, cn, rgb, 1, &dist);
             if (dist <= tolerance) {
                 pmap.map[i] = (int16_t)nearest;
                 pmap.used[nearest] = 1;
@@ -222,7 +247,7 @@ static void palette_install(uint32_t pal) {
             }
             int slot = map_alloc_slot(cn);
             if (slot >= 0) {
-                if (map_claim_slot(ct, slot, rgb)) changed = 1;
+                if (map_claim_slot(ct, slot, rgb, i)) changed = 1;
                 pmap.map[i] = (int16_t)slot;
             } else {
                 pmap.map[i] = (int16_t)nearest;
@@ -242,17 +267,23 @@ static int map_update_entry(uint32_t ct, uint32_t pal, int entry, const uint16_t
     if (!pmap.valid || pmap.pal != pal || pmap.ctab != ct) return 0;
     if (entry < 0 || entry >= pmap.count) return 0;
     int slot = pmap.map[entry];
-    if (slot >= 0 && pmap.owned[slot]) return ctab_set_rgb(ct, slot, rgb);
+    if (slot >= 0 && pmap.owned[slot] && pmap.owner[slot] == entry)
+        return ctab_set_rgb(ct, slot, rgb);
     int free_slot = map_alloc_slot(pmap.cn);
     if (free_slot >= 0) {
         pmap.map[entry] = (int16_t)free_slot;
-        return map_claim_slot(ct, free_slot, rgb);
+        int ok = map_claim_slot(ct, free_slot, rgb, entry);
+        map_recount_used();
+        return ok;
     }
     if (slot < 0 || slot == 0 || slot == pmap.cn - 1) return 0;
+    if (pmap.animated[slot] && pmap.owner[slot] != entry) return 0;
+    if (pmap.owned[slot] && pmap.owner[slot] >= 0 && pmap.owner[slot] != entry) return 0;
     pmap.used[slot] = 1;
     if (!pmap.owned[slot]) {
         if (!ctab_get_rgb(ct, slot, pmap.saved[slot])) return 0;
         pmap.owned[slot] = 1;
+        pmap.owner[slot] = (int16_t)entry;
     }
     return ctab_set_rgb(ct, slot, rgb);
 }
