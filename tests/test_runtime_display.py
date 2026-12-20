@@ -5,6 +5,7 @@ Palette Manager colour cycling, compiled for both 68k and PowerPC CPU modes.
 """
 import concurrent.futures
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -32,34 +33,36 @@ from centris.layout import Layout  # noqa: E402
 TEST_SRC = os.path.join(ROOT, "tests", "runtime_display_test.c")
 
 
-def _runtime_sources():
+def _runtime_sources(backend="win32"):
     # Match centris/build.py: Windows has both Win32 hosts, POSIX only the SDL2 host.
-    excluded = {"main.c", "plat_sdl.c"} if WINDOWS else {"main.c", "plat_win32.c"}
+    if WINDOWS:
+        excluded = {"main.c", "plat_win32.c" if backend == "sdl2" else "plat_sdl.c"}
+    else:
+        excluded = {"main.c", "plat_win32.c"}
     return [os.path.join(RUNTIME, f) for f in sorted(os.listdir(RUNTIME))
             if f.endswith(".c") and f not in excluded]
 
 
-def build_test(cpu, tmp, test_src=TEST_SRC):
+def build_test(cpu, tmp, test_src=TEST_SRC, backend="win32"):
     gcc = find_gcc()
     rsrc = os.path.join(tmp, f"trapnames_cpu{cpu}.c")
     with open(rsrc, "w", encoding="utf-8") as f:
         f.write(traps.c_table())
-    sdl = None if WINDOWS else find_sdl2()
+    sdl = find_sdl2() if not WINDOWS or backend == "sdl2" else None
     freetype = None if WINDOWS else find_freetype()
     base_flags = RUNTIME_FLAGS + ([] if WINDOWS else ["-pthread"])
     base_flags += ["-I", RUNTIME, "-I", tmp, f"-DRT_CPU_PPC={cpu}"]
+    if sdl:
+        base_flags += ["-I", sdl["include"]] + sdl.get("cflags", [])
     if freetype:
         base_flags += ["-I", freetype["include"]] + freetype.get("cflags", [])
     objs = []
     jobs = []
-    for src in _runtime_sources() + [rsrc, test_src]:
+    for src in _runtime_sources(backend) + [rsrc, test_src]:
         name = os.path.splitext(os.path.basename(src))[0]
         obj = os.path.join(tmp, f"{name}_cpu{cpu}.o")
-        src_flags = list(base_flags)
-        if sdl and name in ("plat_sdl", "sound"):
-            src_flags += ["-I", sdl["include"]] + sdl.get("cflags", [])
         objs.append(obj)
-        jobs.append((src, obj, src_flags, []))
+        jobs.append((src, obj, list(base_flags), []))
     errors = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as ex:
         for err in ex.map(lambda j: _compile(gcc, *j), jobs):
@@ -70,7 +73,10 @@ def build_test(cpu, tmp, test_src=TEST_SRC):
     test_name = os.path.splitext(os.path.basename(test_src))[0]
     exe = os.path.join(tmp, f"{test_name}_cpu{cpu}" + (".exe" if WINDOWS else ""))
     if WINDOWS:
-        libs = LIBS
+        libs = []
+        if sdl:
+            libs += ["-L", sdl["lib"], "-lmingw32", "-lSDL2main", "-lSDL2"]
+        libs += LIBS
     else:
         libs = (sdl.get("libs") or ["-lSDL2"]) if sdl else []
         if freetype:
@@ -79,6 +85,8 @@ def build_test(cpu, tmp, test_src=TEST_SRC):
     r = subprocess.run([gcc] + COMMON + ["-o", exe] + objs + libs, capture_output=True, text=True)
     if r.returncode != 0:
         raise AssertionError("link failed\n" + r.stdout + r.stderr)
+    if WINDOWS and sdl and os.path.exists(sdl.get("dll", "")):
+        shutil.copyfile(sdl["dll"], os.path.join(os.path.dirname(exe), "SDL2.dll"))
     return exe
 
 
