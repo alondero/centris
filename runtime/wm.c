@@ -252,7 +252,8 @@ static int fullscreen_eligible(WinInfo *wi) {
     }
     Rect c = wm_content_global(wi->w);
     Rect s = display_bounds();
-    return c.top == s.top && c.left == s.left && c.bottom == s.bottom && c.right == s.right;
+    return (c.top == s.top || c.top == s.top + MBAR_H) &&
+           c.left == s.left && c.bottom == s.bottom && c.right == s.right;
 }
 
 /* Only the frontmost screen-covering window shares the display pages; any window behind it uses

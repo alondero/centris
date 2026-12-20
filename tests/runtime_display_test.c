@@ -440,6 +440,25 @@ static void test_fullscreen_and_flips(void) {
     mm_dispose_ptr(rgbp);
     wm_dispose(win, 1);
     CHECK_EQ(wm_front(), 0);
+
+    /* A maximized window starts below the menu bar but still uses the screen as its backing
+     * store. Games drawing directly through the screen PixMap must remain visible through it. */
+    Rect maximized = bounds;
+    maximized.top += MBAR_H;
+    win = wm_new_window(0, maximized, "", 1, 2, 0xFFFFFFFFu, 0, 0, 1);
+    CHECK(win != 0);
+    CHECK_EQ(wm_is_fullscreen(win), 1);
+    CHECK_EQ(RD32(deref(RD32(win + CPORT_PIXMAP))), display_draw_page());
+    put_raw(100, 100, idx_black);
+    CHECK_EQ(wm_screen_pixel(100, 100), 0x000000);
+    wm_dispose(win, 1);
+
+    maximized.left += 1;
+    win = wm_new_window(0, maximized, "", 1, 2, 0xFFFFFFFFu, 0, 0, 1);
+    CHECK(win != 0);
+    CHECK_EQ(wm_is_fullscreen(win), 0);
+    wm_dispose(win, 1);
+    CHECK_EQ(wm_front(), 0);
 }
 
 /* Pixel arena addresses (LAYOUT_PIXELS_START and above) must survive the BitMap/PixMap and

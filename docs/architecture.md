@@ -115,9 +115,10 @@ draw page. `display_flip()` queues a swap that runs on the next 60 Hz tick while
 is on (the default); `display_flip_now()` swaps immediately, and disabling double buffering
 copies the draw page to the front. A game can fix the simulated Mac screen size with
 `[runtime] screen = "640x480"`; otherwise the screen fills the desktop work area at the chosen
-scale. A visible frontmost window whose content fills the display is presented full-screen: it
-shares the display draw page rather than owning a separate buffer, and the host shows it
-borderless, scaled to fit the work area, keeping the native menu bar reachable.
+scale. A visible frontmost window whose content fills the display, or fills it below the
+20-pixel Macintosh menu bar, is presented full-screen: it shares the display draw page rather
+than owning a separate buffer, and the host shows it borderless, scaled to fit the work area,
+keeping the native menu bar reachable.
 
 Indexed surfaces decode through the device colour table, so installing or animating a palette
 changes the displayed colours without a redraw. The Palette Manager (`palette.c`) implements
