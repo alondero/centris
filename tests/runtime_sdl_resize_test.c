@@ -100,6 +100,8 @@ int main(void) {
     RECT before = {0};
     if (hwnd) CHECK(GetClientRect(hwnd, &before));
 
+    int x = before.right + 5;
+    int y = before.bottom / 2;
     if (hwnd) {
         RECT outer;
         CHECK(GetWindowRect(hwnd, &outer));
@@ -107,18 +109,32 @@ int main(void) {
                            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE));
     }
     plat_flush_events();
+
+    uint32_t unpresented = 0;
+    CHECK(!plat_win_read_pixel(id, x, y, &unpresented));
+
     plat_win_dirty(id);
     plat_present();
 
     RECT after = {0};
     if (hwnd) CHECK(GetClientRect(hwnd, &after));
-    uint32_t gutter = 0;
-    int x = before.right + 5;
-    int y = before.bottom / 2;
+    uint32_t gutter = 0, content = 0;
     CHECK(after.right > before.right);
     CHECK(x < after.right);
     CHECK(plat_win_read_pixel(id, x, y, &gutter));
     CHECK_EQ(gutter, 0xF0F0F0);
+    CHECK(plat_win_read_pixel(id, 0, 0, &content));
+    CHECK_EQ(content, 0x204060);
+
+    for (int i = 0; i < 200 * 60; i++) {
+        mem[pixels + i * 4 + 1] = 0x80;
+        mem[pixels + i * 4 + 2] = 0x00;
+        mem[pixels + i * 4 + 3] = 0x00;
+    }
+    CHECK(plat_win_read_pixel(id, x, y, &gutter));
+    CHECK_EQ(gutter, 0xF0F0F0);
+    CHECK(plat_win_read_pixel(id, 0, 0, &content));
+    CHECK_EQ(content, 0x204060);
 
     plat_shutdown();
     if (failures)

@@ -307,6 +307,7 @@ typedef struct {
     SDL_Window *window;
     SDL_Renderer *renderer;
     SDL_Texture *texture;
+    SDL_Texture *target;
     WNDPROC old_proc;
 #endif
     HWND hwnd;
@@ -319,7 +320,7 @@ typedef struct {
     uint32_t ctab;
     int fullscreen;    /* borderless full-screen presentation */
 #if HOST_BACKEND_SDL
-    int texw, texh;
+    int texw, texh, targetw, targeth;
 #endif
     uint32_t *conv;
     int conv_cap;
@@ -667,6 +668,25 @@ static const uint8_t *host_pixel_base(HostWin *hw, int depth, int *row_bytes) {
 }
 
 #if HOST_BACKEND_SDL
+static SDL_Renderer *create_renderer(SDL_Window *window) {
+    SDL_Renderer *renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_TARGETTEXTURE);
+    if (!renderer) renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_TARGETTEXTURE);
+    if (!renderer) renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED);
+    if (!renderer) renderer = SDL_CreateRenderer(window, -1, 0);
+    return renderer;
+}
+
+static void destroy_renderer(HostWin *hw) {
+    if (hw->texture) SDL_DestroyTexture(hw->texture);
+    if (hw->target) SDL_DestroyTexture(hw->target);
+    if (hw->renderer) SDL_DestroyRenderer(hw->renderer);
+    hw->texture = NULL;
+    hw->target = NULL;
+    hw->renderer = NULL;
+    hw->texw = hw->texh = 0;
+    hw->targetw = hw->targeth = 0;
+}
+
 /* Resize notifications can arrive through the Win32 proc while SDL's renderer still has the old
  * output size, so make the renderer track the actual client area before presenting. */
 static void sync_renderer_output(HostWin *hw) {
@@ -676,12 +696,8 @@ static void sync_renderer_output(HostWin *hw) {
     GetClientRect(hw->hwnd, &cr);
     SDL_GetRendererOutputSize(hw->renderer, &rw, &rh);
     if (rw == cr.right && rh == cr.bottom) return;
-    if (hw->texture) SDL_DestroyTexture(hw->texture);
-    hw->texture = NULL;
-    hw->texw = hw->texh = 0;
-    SDL_DestroyRenderer(hw->renderer);
-    hw->renderer = SDL_CreateRenderer(hw->window, -1, SDL_RENDERER_ACCELERATED);
-    if (!hw->renderer) hw->renderer = SDL_CreateRenderer(hw->window, -1, 0);
+    destroy_renderer(hw);
+    hw->renderer = create_renderer(hw->window);
 }
 
 /* Show a window's pixels, scaled; anything past them (while a resize is pending) is the desktop-neutral background. */
@@ -694,6 +710,21 @@ static int ensure_texture(HostWin *hw) {
     SDL_SetTextureBlendMode(hw->texture, SDL_BLENDMODE_NONE);
     hw->texw = hw->pw;
     hw->texh = hw->ph;
+    return 1;
+}
+
+static int ensure_target(HostWin *hw, int w, int h) {
+    if (!hw->renderer || w <= 0 || h <= 0) return 0;
+    if (hw->target && hw->targetw == w && hw->targeth == h) return 1;
+    if (hw->target) SDL_DestroyTexture(hw->target);
+    hw->target = SDL_CreateTexture(hw->renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, w, h);
+    if (!hw->target) {
+        hw->targetw = hw->targeth = 0;
+        return 0;
+    }
+    SDL_SetTextureBlendMode(hw->target, SDL_BLENDMODE_NONE);
+    hw->targetw = w;
+    hw->targeth = h;
     return 1;
 }
 
@@ -730,12 +761,14 @@ static int draw_frame(HostWin *hw) {
     GetClientRect(hw->hwnd, &cr);
     int dx = 0, dy = 0, dw = hw->pw * scale, dh = hw->ph * scale;
     if (!dest_rect(hw, cr, &dx, &dy, &dw, &dh)) return 0;
+    int use_target = ensure_target(hw, cr.right, cr.bottom);
+    if (use_target && SDL_SetRenderTarget(hw->renderer, hw->target) != 0) use_target = 0;
     if (hw->fullscreen) SDL_SetRenderDrawColor(hw->renderer, 0, 0, 0, 255);
     else SDL_SetRenderDrawColor(hw->renderer, 240, 240, 240, 255);
-    SDL_RenderClear(hw->renderer);
     SDL_RenderSetScale(hw->renderer, 1.0f, 1.0f);
     SDL_RenderSetViewport(hw->renderer, NULL);
     SDL_RenderSetClipRect(hw->renderer, NULL);
+    SDL_RenderClear(hw->renderer);
     SDL_Rect dst = {dx, dy, dw, dh};
     SDL_RenderCopy(hw->renderer, hw->texture, NULL, &dst);
     if (!hw->fullscreen) {
@@ -747,6 +780,13 @@ static int draw_frame(HostWin *hw) {
             SDL_Rect r = {0, dh, dw < cr.right ? dw : cr.right, cr.bottom - dh};
             SDL_RenderFillRect(hw->renderer, &r);
         }
+    }
+    if (use_target) {
+        if (SDL_SetRenderTarget(hw->renderer, NULL) != 0) return 0;
+        SDL_RenderSetScale(hw->renderer, 1.0f, 1.0f);
+        SDL_RenderSetViewport(hw->renderer, NULL);
+        SDL_RenderSetClipRect(hw->renderer, NULL);
+        SDL_RenderCopy(hw->renderer, hw->target, NULL, NULL);
     }
     return 1;
 }
@@ -841,8 +881,7 @@ int plat_win_create(uint32_t macw, int proc, int go_away, const char *title) {
     hw->window = SDL_CreateWindow("", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, 100, 100, flags);
     syncing--;
     if (!hw->window) rt_fatal("cannot create an SDL window: %s", SDL_GetError());
-    hw->renderer = SDL_CreateRenderer(hw->window, -1, SDL_RENDERER_ACCELERATED);
-    if (!hw->renderer) hw->renderer = SDL_CreateRenderer(hw->window, -1, 0);
+    hw->renderer = create_renderer(hw->window);
     subclass_window(hw);
 #else
     DWORD st, ex;
@@ -868,8 +907,7 @@ void plat_win_destroy(int id) {
     syncing++;
 #if HOST_BACKEND_SDL
     unsubclass_window(hw);
-    if (hw->texture) SDL_DestroyTexture(hw->texture);
-    if (hw->renderer) SDL_DestroyRenderer(hw->renderer);
+    destroy_renderer(hw);
     SDL_DestroyWindow(hw->window);
 #else
     DestroyWindow(hw->hwnd);
@@ -1522,11 +1560,18 @@ void plat_win_dirty(int id) {
 int plat_win_read_pixel(int id, int x, int y, uint32_t *rgb) {
 #if HOST_BACKEND_SDL
     HostWin *hw = host(id);
-    if (!hw || !hw->renderer || !rgb || x < 0 || y < 0) return 0;
-    if (!draw_frame(hw)) return 0;
+    if (!hw || !hw->renderer || !hw->target || !rgb || x < 0 || y < 0) return 0;
+    RECT cr;
+    GetClientRect(hw->hwnd, &cr);
+    if (cr.right != hw->targetw || cr.bottom != hw->targeth || x >= hw->targetw || y >= hw->targeth) return 0;
+    if (SDL_SetRenderTarget(hw->renderer, hw->target) != 0) return 0;
+    /* SDL 2.0.20's Direct3D 11 renderer binds a newly selected target only while flushing a draw. */
+    SDL_RenderDrawPoint(hw->renderer, -1, -1);
     uint32_t px = 0;
     SDL_Rect r = {x, y, 1, 1};
-    if (SDL_RenderReadPixels(hw->renderer, &r, SDL_PIXELFORMAT_ARGB8888, &px, 4) != 0) return 0;
+    int read = SDL_RenderReadPixels(hw->renderer, &r, SDL_PIXELFORMAT_ARGB8888, &px, 4);
+    SDL_SetRenderTarget(hw->renderer, NULL);
+    if (read != 0) return 0;
     *rgb = px & 0xFFFFFFu;
     return 1;
 #else
