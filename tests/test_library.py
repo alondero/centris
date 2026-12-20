@@ -1007,6 +1007,31 @@ class FarModelProgramTest(unittest.TestCase):
         self.assertNotIn(main + 2, funcs[main].branch_targets)
         self.assertNotIn(main + 2, funcs[main].insns)
 
+    def test_terminal_jump_table_call_at_far_segment_end_has_no_analysis_error(self):
+        layout = Layout()
+        seg = bytearray(0x32)
+        seg[:2] = b"\xff\xff"
+        seg[0x28:0x32] = bytes.fromhex(
+            "6002"      # bra.s main
+            "a9f4"      # callee: ExitToShell
+            "4e5e"      # main: unlk a6
+            "4ead0032"  # jsr jump_table_slot(a5); final bytes of the segment
+        )
+        code0 = struct.pack(">IIII", 0, 0, 24, 0x20)
+        code0 += bytes.fromhex("0000ffff00000000")
+        code0 += struct.pack(">HHI", 1, 0xA9F0, 0x2C)
+        code0 += struct.pack(">HHI", 1, 0xA9F0, 0x2A)
+        fork = resource_fork([(b"CODE", 0, code0), (b"CODE", 1, bytes(seg))])
+        prog = Program(fork, layout)
+        an = Analysis(prog)
+        funcs = an.run()
+
+        self.assertEqual({a: e for f in funcs.values() for a, e in f.errors.items()}, {})
+        main = prog.segments[1].base + 0x2C
+        generated = emit_function(an, funcs[main], funcs)
+        self.assertNotIn("fell off decoded code", generated)
+        self.assertNotIn("jump outside code", generated)
+
     def test_far_model_relocation_stream_can_move_backwards(self):
         layout = Layout()
         seg = bytearray(0x200)
@@ -1342,7 +1367,7 @@ class TestHarnessTest(unittest.TestCase):
 
 class M68kAnalysisTest(unittest.TestCase):
     class FlatProgram:
-        def __init__(self, base, data):
+        def __init__(self, base, data, jump_table=None):
             from centris.m68k.program import Segment
 
             self.a5 = 0xF00000
@@ -1350,6 +1375,7 @@ class M68kAnalysisTest(unittest.TestCase):
             self.segments = {1: Segment(1, base, bytearray(data))}
             self.entry_point = base
             self.jt = []
+            self.jt_map = jump_table or {}
 
         def segment_at(self, addr):
             seg = self.segments[1]
@@ -1363,10 +1389,150 @@ class M68kAnalysisTest(unittest.TestCase):
             return (seg.data[off] << 8) | seg.data[off + 1]
 
         def is_jt_region(self, addr):
-            return False
+            return addr in self.jt_map
 
         def resolve_jt(self, addr):
-            return None
+            return self.jt_map.get(addr)
+
+    def test_direct_call_to_nonreturning_callee_has_no_segment_end_fallthrough(self):
+        base = 0x20000
+        code = bytes.fromhex(
+            "6002"          # bra.s main
+            "a9f4"          # callee: ExitToShell
+            "4e5e"          # main: unlk a6
+            "4eb900020002"  # jsr callee; final bytes of the segment
+        )
+        prog = self.FlatProgram(base, code)
+        an = Analysis(prog, switch_helpers={})
+        functions = an.run()
+
+        self.assertEqual({a: e for f in functions.values() for a, e in f.errors.items()}, {})
+        generated = emit_function(an, functions[base], functions)
+        self.assertNotIn("fell off decoded code", generated)
+        self.assertNotIn("jump outside code", generated)
+
+    def test_bsr_to_nonreturning_callee_has_no_segment_end_fallthrough(self):
+        base = 0x20000
+        code = bytes.fromhex(
+            "6002"  # bra.s main
+            "a9f4"  # callee: ExitToShell
+            "4e5e"  # main: unlk a6
+            "61fa"  # bsr.s callee; final bytes of the segment
+        )
+        prog = self.FlatProgram(base, code)
+        functions = Analysis(prog, switch_helpers={}).run()
+
+        self.assertEqual({a: e for f in functions.values() for a, e in f.errors.items()}, {})
+
+    def test_jump_table_call_to_nonreturning_callee_has_no_segment_end_fallthrough(self):
+        base = 0x20000
+        slot = 0xF00000 + 0x22
+        code = bytes.fromhex(
+            "6002"      # bra.s main
+            "a9f4"      # callee: ExitToShell
+            "4e5e"      # main: unlk a6
+            "4ead0022"  # jsr 0x22(a5); final bytes of the segment
+        )
+        prog = self.FlatProgram(base, code, {slot: base + 2})
+        an = Analysis(prog, switch_helpers={})
+        functions = an.run()
+
+        self.assertEqual({a: e for f in functions.values() for a, e in f.errors.items()}, {})
+        generated = emit_function(an, functions[base], functions)
+        self.assertNotIn("fell off decoded code", generated)
+        self.assertNotIn("jump outside code", generated)
+
+    def test_optional_indirect_hook_does_not_block_nonreturning_exit_path(self):
+        base = 0x20000
+        code = bytes.fromhex(
+            "600a"          # bra.s main
+            "206dfffc"      # callee: movea.l -4(a5),a0
+            "6702"          # beq.s exit
+            "4e90"          # jsr (a0)
+            "a9f4"          # exit: ExitToShell
+            "4e5e"          # main: unlk a6
+            "4eb900020002"  # jsr callee; final bytes of the segment
+        )
+        prog = self.FlatProgram(base, code)
+        functions = Analysis(prog, switch_helpers={}).run()
+
+        self.assertEqual({a: e for f in functions.values() for a, e in f.errors.items()}, {})
+
+    def test_nonreturn_propagates_through_a_direct_tail_call_chain(self):
+        base = 0x20000
+        code = bytes.fromhex(
+            "6008"          # bra.s main
+            "a9f4"          # exit: ExitToShell
+            "4ef900020002"  # callee: jmp exit
+            "4e5e"          # main: unlk a6
+            "4eb900020004"  # jsr callee; final bytes of the segment
+        )
+        prog = self.FlatProgram(base, code)
+        an = Analysis(prog, switch_helpers={})
+        functions = an.run()
+
+        self.assertEqual({a: e for f in functions.values() for a, e in f.errors.items()}, {})
+
+    def test_conditionally_returning_callee_keeps_the_fallthrough_error(self):
+        base = 0x20000
+        code = bytes.fromhex(
+            "6006"          # bra.s main
+            "6602"          # callee: bne.s exit
+            "4e75"          # rts
+            "a9f4"          # exit: ExitToShell
+            "4e5e"          # main: unlk a6
+            "4eb900020002"  # jsr callee; final bytes of the segment
+        )
+        prog = self.FlatProgram(base, code)
+        functions = Analysis(prog, switch_helpers={}).run()
+
+        self.assertEqual({a: e for f in functions.values() for a, e in f.errors.items()},
+                         {base + 0x10: "jump outside code"})
+
+    def test_nonreturning_callee_can_be_a_loop(self):
+        base = 0x20000
+        code = bytes.fromhex(
+            "6002"          # bra.s main
+            "60fe"          # callee: bra.s callee
+            "4e5e"          # main: unlk a6
+            "4eb900020002"  # jsr callee; final bytes of the segment
+        )
+        prog = self.FlatProgram(base, code)
+        an = Analysis(prog, switch_helpers={})
+        functions = an.run()
+
+        self.assertEqual({a: e for f in functions.values() for a, e in f.errors.items()}, {})
+
+    def test_unresolved_indirect_jump_callee_is_not_nonreturning(self):
+        base = 0x20000
+        code = bytes.fromhex(
+            "6004"          # bra.s main
+            "4e71"          # callee: nop
+            "4ed0"          # jmp (a0)
+            "4e5e"          # main: unlk a6
+            "4eb900020002"  # jsr callee; final bytes of the segment
+        )
+        prog = self.FlatProgram(base, code)
+        functions = Analysis(prog, switch_helpers={}).run()
+
+        self.assertEqual({a: e for f in functions.values() for a, e in f.errors.items()},
+                         {base + 0x0E: "jump outside code"})
+
+    def test_popped_return_callee_is_not_nonreturning(self):
+        base = 0x20000
+        code = bytes.fromhex(
+            "6004"          # bra.s main
+            "205f"          # callee: movea.l (a7)+,a0
+            "4ed0"          # jmp (a0)
+            "4e5e"          # main: unlk a6
+            "4eb900020002"  # jsr callee; final bytes of the segment
+        )
+        prog = self.FlatProgram(base, code)
+        an = Analysis(prog, switch_helpers={})
+        functions = an.run()
+
+        self.assertEqual({a: e for f in functions.values() for a, e in f.errors.items()},
+                         {base + 0x0E: "jump outside code"})
 
     def test_pc_indexed_word_offset_jump_table(self):
         # cmp.w #2,d0; bhi default; add.w d0,d0;

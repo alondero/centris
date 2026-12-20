@@ -20,6 +20,7 @@ class Function:
         self.popped_returns = set()  # jmp (An) that returns through a popped return address
         self.branch_targets = set()
         self.return_points = set()
+        self.nonreturn_calls = set()  # bsr/jsr addrs whose direct callee cannot return
 
     def labels(self):
         return {self.entry} | self.branch_targets | self.return_points
@@ -36,6 +37,7 @@ class Analysis:
         self.extra_entries = tuple(extra_entries)
         self.functions = {}
         self.weak_candidates = set()
+        self.nonreturning = set()
 
     # ---- static target resolution -------------------------------------------------
     def static_target(self, ea):
@@ -252,6 +254,139 @@ class Analysis:
         target = (ea.addr + index * ea.xscale) & 0xFFFFFFFF
         return target if self.prog.segment_at(target) else None
 
+    # ---- non-return propagation ---------------------------------------------------
+    def local_flow(self, f, ins, nonreturning):
+        """Control-flow successors within one function under a non-return summary.
+
+        Returns (successors, branch targets, return point, terminal call).  The last
+        two values are None/False when the instruction has no such edge.
+        """
+        nxt, op = ins.addr + ins.length, ins.op
+        succ, branches, ret, terminal_call = [], set(), None, False
+        if op in ("bcc", "dbcc", "fbcc", "fdbcc"):
+            if op == "fbcc" and ins.cond in ("f", "sf"):
+                succ = [nxt]
+            else:
+                succ = [nxt, ins.target]
+                branches.add(ins.target)
+        elif op == "bra":
+            succ = [ins.target]
+            branches.add(ins.target)
+        elif op == "bsr":
+            if ins.target in nonreturning:
+                terminal_call = True
+            else:
+                succ = [nxt]
+                ret = nxt
+        elif op == "jsr":
+            if ins.addr in f.switches:
+                _, cases, default, _ = f.switches[ins.addr]
+                targets = [tg for _, tg in cases if tg is not None]
+                if default is not None:
+                    targets.append(default)
+                succ = targets
+                branches.update(targets)
+            else:
+                kind, t = self.static_target(ins.dst)
+                if kind and t in nonreturning:
+                    terminal_call = True
+                else:
+                    succ = [nxt]
+                    ret = nxt
+        elif op == "jmp":
+            kind, t = self.static_target(ins.dst)
+            if kind == "code" and ins.dst.mode == "pcd":
+                succ = [t]
+                branches.add(t)
+            elif not kind and ins.addr in f.jump_tables:
+                succ = list(f.jump_tables[ins.addr])
+                branches.update(succ)
+        elif op in ("rts", "rtd", "rte", "rtr", "illegal", "stop", "reset"):
+            pass
+        elif op == "aline":
+            if ins.extra not in NORETURN_TRAPS:
+                succ = [nxt]
+        else:
+            succ = [nxt]
+        return succ, branches, ret, terminal_call
+
+    def possibly_returns(self, f, nonreturning):
+        """Whether control can reach a return, treating the unknown as returning."""
+        work, seen = [f.entry], set()
+        while work:
+            a = work.pop()
+            if a in seen:
+                continue
+            seen.add(a)
+            if a in f.errors or a not in f.insns:
+                return True
+            ins = f.insns[a]
+            op = ins.op
+            if op in ("rts", "rtd", "rte", "rtr"):
+                return True
+            if op in ("illegal", "stop", "reset"):
+                return True
+            if op == "jmp":
+                kind, t = self.static_target(ins.dst)
+                local = kind == "code" and ins.dst.mode == "pcd"
+                if kind and not local:
+                    if t not in nonreturning:
+                        return True
+                    continue
+                if not kind and ins.addr not in f.jump_tables:
+                    return True
+            succ, _, _, _ = self.local_flow(f, ins, nonreturning)
+            work.extend(succ)
+        return False
+
+    def prune_nonreturn_fallthroughs(self, f, nonreturning):
+        """Drop instructions reachable only by returning from a non-returning callee."""
+        old_insns, old_errors = f.insns, f.errors
+        insns, errors = {}, {}
+        branches, returns, terminal_calls = set(), set(), set()
+        work, seen = [f.entry], set()
+        while work:
+            a = work.pop()
+            if a in seen:
+                continue
+            seen.add(a)
+            if a in old_errors:
+                errors[a] = old_errors[a]
+                continue
+            ins = old_insns.get(a)
+            if ins is None:
+                continue
+            insns[a] = ins
+            succ, br, ret, terminal = self.local_flow(f, ins, nonreturning)
+            branches.update(br)
+            if ret is not None:
+                returns.add(ret)
+            if terminal:
+                terminal_calls.add(a)
+            work.extend(succ)
+        f.insns = insns
+        f.errors = errors
+        f.switches = {a: v for a, v in f.switches.items() if a in insns}
+        f.jump_tables = {a: v for a, v in f.jump_tables.items() if a in insns}
+        f.popped_returns = {a for a in f.popped_returns if a in insns}
+        f.branch_targets = branches
+        f.return_points = returns
+        f.nonreturn_calls = terminal_calls
+
+    def propagate_nonreturning(self):
+        """Compute a conservative interprocedural non-returning-function summary."""
+        nonreturning = set()
+        while True:
+            new = {e for e, f in self.functions.items()
+                   if e not in nonreturning and not self.possibly_returns(f, nonreturning)}
+            if not new:
+                break
+            nonreturning.update(new)
+        if nonreturning:
+            for f in self.functions.values():
+                self.prune_nonreturn_fallthroughs(f, nonreturning)
+        self.nonreturning = nonreturning
+
     # ---- weak-entry plausibility ---------------------------------------------------
     def _bytes_at(self, addr, count):
         seg = self.prog.segment_at(addr)
@@ -464,6 +599,7 @@ class Analysis:
         for e in [e for e, f in self.functions.items() if f.weak and f.errors]:
             del self.functions[e]
         self._prune_weak_functions()
+        self.propagate_nonreturning()
         return self.functions
 
 
