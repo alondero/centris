@@ -569,6 +569,13 @@ void t_InitFonts(uint32_t op) { (void)op; }
 void t_GetFNum(uint32_t op) {
     (void)op;
     uint32_t num = pop_l(), name = pop_l();
+    uint32_t type = 0;
+    int16_t fond_id = 0;
+    uint32_t fond = rsrc_get_named(FOURCC('F', 'O', 'N', 'D'), name);
+    if (fond && rsrc_info_by_handle(fond, &type, &fond_id) && type == FOURCC('F', 'O', 'N', 'D')) {
+        WR16(num, (uint16_t)fond_id);
+        return;
+    }
     char n[256];
     pstr_to_c(name, n, sizeof n);
     int id = font_family_from_name(n);
