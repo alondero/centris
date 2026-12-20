@@ -370,6 +370,29 @@ class FormatTest(unittest.TestCase):
             archive.find_app([m68k_app, ppc_app])
         self.assertIn("Disk:Fast", str(cm.exception))
 
+    def test_raw_hfs_images_unpack_directly_and_inside_archives(self):
+        import machfs
+
+        volume = machfs.Volume()
+        volume.name = "Test Disk"
+        app = machfs.File()
+        app.type, app.creator = b"APPL", b"TEST"
+        app.rsrc = resource_fork([(b"CODE", 0, b"\0" * 16), (b"CODE", 1, b"\x4e\x75")])
+        volume["Game"] = app
+        image = volume.write(size=400 * 1024, desktopdb=False, bootable=False)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            direct = os.path.join(tmp, "game.img")
+            with open(direct, "wb") as f:
+                f.write(image)
+            self.assertEqual([f.path for f in archive.unpack(direct)], ["Game"])
+
+            folder = os.path.join(tmp, "unpacked")
+            os.mkdir(folder)
+            with open(os.path.join(folder, "game.img"), "wb") as f:
+                f.write(image)
+            self.assertEqual([f.path for f in archive.unpack(folder)], ["game.img:Game"])
+
 
 class LayoutTest(unittest.TestCase):
     def test_header_lists_every_area(self):

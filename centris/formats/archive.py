@@ -79,6 +79,11 @@ def is_diskcopy(image: bytes) -> bool:
     return len(image) > 84 and image[82:84] == b"\x01\x00" and image[0] < 64
 
 
+def is_hfs(image: bytes) -> bool:
+    """A raw HFS volume: its volume control block starts with the BD signature at byte 1024."""
+    return len(image) >= 1026 and image[1024:1026] == b"BD"
+
+
 def diskcopy_payload(image: bytes) -> bytes:
     """The raw disk contents of a DiskCopy 4.2 image."""
     if not is_diskcopy(image):
@@ -143,10 +148,13 @@ def unpack(path: str):
         files = list(_host_tree(path))
     else:
         with open(path, "rb") as f:
-            head = f.read(128)
+            head = f.read(1026)
         if is_diskcopy(head.ljust(85, b"\0")):
             with open(path, "rb") as f:
                 return list(hfs_files(diskcopy_payload(f.read())))
+        if is_hfs(head):
+            with open(path, "rb") as f:
+                return list(hfs_files(f.read()))
         if _looks_like_rsrc_fork(path):
             with open(path, "rb") as f:
                 return [MacFile(os.path.basename(path), b"", f.read())]
@@ -155,9 +163,14 @@ def unpack(path: str):
             files = list(_host_tree(tmp))
     out = []
     for mf in files:
+        payload = None
         if is_diskcopy(mf.data):
+            payload = diskcopy_payload(mf.data)
+        elif is_hfs(mf.data):
+            payload = mf.data
+        if payload is not None:
             try:
-                out.extend(hfs_files(diskcopy_payload(mf.data), mf.path))
+                out.extend(hfs_files(payload, mf.path))
                 continue
             except Exception:
                 pass
