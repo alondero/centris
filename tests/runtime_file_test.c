@@ -423,6 +423,26 @@ static void test_hfs_and_fsdispatch(const char *dir) {
     CHECK_EQ(call_pb(0xA208, pb, 0), 0); /* HCreate in subdirectory */
     CHECK(host_exists(dir, "Sub/Nested"));
 
+    pstr_at(name2, "PlainOpen");
+    memset(mem + pb, 0, 256);
+    WR32(pb + 18, name2);
+    WR16(pb + 22, (uint16_t)-1);
+    CHECK_EQ(call_pb(0xA008, pb, 0), 0);
+    CHECK(host_exists(dir, "PlainOpen"));
+
+    WR16(pb + 16, 0);
+    for (int i = 0; i < 120; i++) WR8(pb + (uint32_t)i, 0);
+    WR32(pb + 18, name2);
+    WR16(pb + 22, (uint16_t)-1);
+    WR8(pb + 27, 3);
+    WR32(pb + 48, 0xDEADBEEF);
+    CHECK_EQ(call_pb(0xA060, pb, 0x1A), 0);
+    ref = (int16_t)RD16(pb + 24);
+    CHECK(ref >= 10);
+    memset(mem + pb, 0, 256);
+    WR16(pb + 24, (uint16_t)ref);
+    CHECK_EQ(call_pb(0xA001, pb, 0), 0);
+
     /* PBHOpenDF selector 0x1A. */
     WR16(pb + 16, 0);
     for (int i = 0; i < 120; i++) WR8(pb + (uint32_t)i, 0);
