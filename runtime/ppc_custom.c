@@ -297,36 +297,8 @@ void ppc_custom_TEScroll(void) {}
 void ppc_custom_TETextBox(void) {
     uint32_t text = ppc.r[3], boxp = ppc.r[5];
     int len = (int32_t)ppc.r[4], just = (int16_t)ppc.r[6];
-    uint32_t port = qd_port();
-    if (!port || !text || !boxp) return;
-    Rect box = rd_rect(boxp);
-    DrawCtx c;
-    ctx_from_port(&c, port);
-    int font = (int16_t)RD16(port + PORT_TXFONT), size = (int16_t)RD16(port + PORT_TXSIZE);
-    int face = RD8(port + PORT_TXFACE);
-    int asc, desc, wid, lead;
-    font_info(font, size, face, &asc, &desc, &wid, &lead);
-    int lh = asc + desc + lead;
-    if (lh <= 0) lh = size + 2;
-    int y = box.top + asc;
-    int i = 0;
-    while (i < len && y - asc < box.bottom) {
-        int j = i;
-        while (j < len && RD8(text + j) != '\r') j++;
-        int n = j - i;
-        int x = box.left;
-        if (just == 1) {
-            int w = text_width(font, size, face, mem + text + i, n);
-            x = (box.left + box.right - w) / 2;
-        } else if (just == -1) {
-            int w = text_width(font, size, face, mem + text + i, n);
-            x = box.right - w;
-        }
-        if (n > 0) ctx_draw_text(&c, x, y, mem + text + i, n, font, size, face, RD16(port + PORT_TXMODE));
-        i = j + 1;
-        y += lh;
-    }
-    ctx_free(&c);
+    if (!boxp) return;
+    te_text_box(qd_port(), text, len, rd_rect(boxp), just);
 }
 void ppc_custom_UprText(void) {
     uint32_t p = ppc.r[3];

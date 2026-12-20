@@ -176,8 +176,8 @@ const char *const rt_import_names[] = {
     "StdArc", "StdBits", "StdComment", "StdGetPic",
     "StdLine", "StdOval", "StdPoly", "StdPutPic",
     "StdRRect", "StdRect", "StdRgn", "StdText",
-    "StdTxMeas", "StringWidth", "StuffHex", "SubPt", "TestDeviceAttribute",
-    "TextFace", "TextFont", "TextMode", "TextSize",
+    "StdTxMeas", "StringWidth", "StuffHex", "SubPt", "TETextBox",
+    "TestDeviceAttribute", "TextFace", "TextFont", "TextMode", "TextSize",
     "TextWidth", "UnionRect", "UnionRgn", "UnlockPixels",
     "UpdateGWorld", "XorRgn",
 };
@@ -4182,6 +4182,147 @@ static void test_ppc_imports(void) {
 }
 #endif
 
+static void invoke_tetextbox(int use_ppc_import, uint32_t text, int len, uint32_t box, int just) {
+#if RT_CPU_PPC
+    if (use_ppc_import) {
+        import_call("TETextBox", 'V', "LLLW", text, (uint32_t)len, box, (uint32_t)just);
+        return;
+    }
+#else
+    (void)use_ppc_import;
+#endif
+    call_trap(0xA9CE, 'V', "LLLW", text, (uint32_t)len, box, (uint32_t)just);
+}
+
+static void check_tetextbox_clears_background(int use_ppc_import) {
+    uint32_t main_gd = qd_get_device_list();
+    uint32_t out = mm_new_ptr(4), rp = mm_new_ptr(8);
+    Rect port_bounds = mkrect(0, 0, 32, 64);
+    Rect box = mkrect(3, 5, 25, 55);
+    put_rect(rp, port_bounds);
+    CHECK_EQ(new_gworld(out, 32, rp, 0, 0, 0), 0);
+    uint32_t port = RD32(out);
+    CHECK(port != 0);
+    set_gworld(port, main_gd);
+    fill_port_rgb(port, 0xFF0000);
+
+    uint32_t fg_black = make_rgb_ptr(0x000000), bg_blue = make_rgb_ptr(0x0000FF);
+    uint8_t bkidx[4] = {0, 1, 1, 0};
+    uint32_t bkpp = make_pixel_pixpat(0x0000FF, 0x00FFFF, bkidx);
+    uint32_t orig_bkpixpat = RD32(port + CPORT_BKPIXPAT);
+    CHECK(bkpp != 0);
+    call_trap(0xAA14, 'V', "L", fg_black);
+    call_trap(0xAA15, 'V', "L", bg_blue);
+    call_trap(0xAA0B, 'V', "L", bkpp);
+    call_trap(0xA887, 'V', "W", 3);
+    call_trap(0xA88A, 'V', "W", 12);
+    call_trap(0xA888, 'V', "W", 0);
+    call_trap(0xA889, 'V', "W", 1);
+
+    uint32_t textp = mm_new_ptr(2);
+    uint32_t boxp = put_rect(mm_new_ptr(8), box);
+    WR8(textp, 'H');
+    WR8(textp + 1, 'i');
+    invoke_tetextbox(use_ppc_import, textp, 2, boxp, 1);
+
+    int black_before = 0;
+    for (int y = box.top; y < box.bottom; y++)
+        for (int x = box.left; x < box.right; x++)
+            if (get_rgb_pixel(port, x, y) == 0x000000u) black_before++;
+    CHECK(black_before > 0);
+
+    WR8(textp, '\r');
+    invoke_tetextbox(use_ppc_import, textp, 1, boxp, 1);
+
+    int inside_bad = 0;
+    for (int y = box.top; y < box.bottom; y++) {
+        for (int x = box.left; x < box.right; x++) {
+            uint32_t want = bkidx[(y & 1) * 2 + (x & 1)] ? 0x00FFFFu : 0x0000FFu;
+            uint32_t got = get_rgb_pixel(port, x, y);
+            if (got != want) {
+                if (!inside_bad)
+                    fprintf(stderr, "FAIL TETextBox erase pixel %d,%d got %06X want %06X\n", x, y, got, want);
+                inside_bad++;
+            }
+        }
+    }
+    CHECK_EQ(inside_bad, 0);
+    CHECK_EQ(get_rgb_pixel(port, 0, 0), 0xFF0000u);
+    CHECK_EQ(get_rgb_pixel(port, box.left - 1, (box.top + box.bottom) / 2), 0xFF0000u);
+    CHECK_EQ(get_rgb_pixel(port, box.right, (box.top + box.bottom) / 2), 0xFF0000u);
+    CHECK_EQ(get_rgb_pixel(port, (box.left + box.right) / 2, box.bottom), 0xFF0000u);
+
+    call_trap(0xAA0B, 'V', "L", orig_bkpixpat);
+    call_trap(0xAA08, 'V', "L", bkpp);
+    dispose_gworld(port);
+    mm_dispose_ptr(out);
+    mm_dispose_ptr(rp);
+    mm_dispose_ptr(fg_black);
+    mm_dispose_ptr(bg_blue);
+    mm_dispose_ptr(textp);
+    mm_dispose_ptr(boxp);
+}
+
+static void check_tetextbox_wraps_words(int use_ppc_import) {
+    uint32_t main_gd = qd_get_device_list();
+    uint32_t out = mm_new_ptr(4), rp = mm_new_ptr(8);
+    Rect port_bounds = mkrect(0, 0, 48, 64);
+    Rect box = mkrect(2, 2, 44, 42);
+    put_rect(rp, port_bounds);
+    CHECK_EQ(new_gworld(out, 32, rp, 0, 0, 0), 0);
+    uint32_t port = RD32(out);
+    CHECK(port != 0);
+    set_gworld(port, main_gd);
+    fill_port_rgb(port, 0xFFFFFF);
+
+    uint32_t fg_black = make_rgb_ptr(0x000000), bg_white = make_rgb_ptr(0xFFFFFF);
+    call_trap(0xAA14, 'V', "L", fg_black);
+    call_trap(0xAA15, 'V', "L", bg_white);
+    call_trap(0xA887, 'V', "W", 3);
+    call_trap(0xA88A, 'V', "W", 12);
+    call_trap(0xA888, 'V', "W", 0);
+    call_trap(0xA889, 'V', "W", 1);
+
+    static const char words[] = "one two three";
+    int len = (int)sizeof words - 1;
+    uint32_t textp = mm_new_ptr((uint32_t)len);
+    memcpy(mem + textp, words, (size_t)len);
+    uint32_t boxp = put_rect(mm_new_ptr(8), box);
+    invoke_tetextbox(use_ppc_import, textp, len, boxp, 0);
+
+    int asc = 0, desc = 0, wid = 0, lead = 0;
+    font_info(3, 12, 0, &asc, &desc, &wid, &lead);
+    int lh = asc + desc + lead;
+    int second_top = box.top + lh;
+    int first_ink = 0, wrapped_ink = 0;
+    for (int y = box.top; y < box.bottom; y++) {
+        for (int x = box.left; x < box.right; x++) {
+            if (get_rgb_pixel(port, x, y) != 0x000000u) continue;
+            if (y < second_top) first_ink++;
+            else wrapped_ink++;
+        }
+    }
+    CHECK(first_ink > 0);
+    CHECK(wrapped_ink > 0);
+
+    dispose_gworld(port);
+    mm_dispose_ptr(out);
+    mm_dispose_ptr(rp);
+    mm_dispose_ptr(fg_black);
+    mm_dispose_ptr(bg_white);
+    mm_dispose_ptr(textp);
+    mm_dispose_ptr(boxp);
+}
+
+static void test_tetextbox(void) {
+    check_tetextbox_clears_background(0);
+    check_tetextbox_wraps_words(0);
+#if RT_CPU_PPC
+    check_tetextbox_clears_background(1);
+    check_tetextbox_wraps_words(1);
+#endif
+}
+
 static void test_1bit_transparent(void) {
     /* Transparent mode on a 1-bit surface: pixels equal to the back colour leave the
      * destination alone; other dark colours draw foreground bits. */
@@ -4234,6 +4375,7 @@ int main(void) {
     test_pixpat_and_modes();
     test_pict_colour_roundtrip();
     test_picture_utilities();
+    test_tetextbox();
 #if RT_CPU_PPC
     test_ppc_imports();
 #endif

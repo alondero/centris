@@ -530,39 +530,46 @@ void t_TEDispatch(uint32_t op) {
     }
 }
 
-void t_TETextBox(uint32_t op) {
-    (void)op;
-    int16_t just = pop_w();
-    uint32_t boxp = pop_l();
-    int32_t len = (int32_t)pop_l();
-    uint32_t text = pop_l();
-    uint32_t port = qd_port();
-    if (!port || !text || !boxp || len <= 0) return;
-    Rect box = rd_rect(boxp);
+void te_text_box(uint32_t port, uint32_t text, int len, Rect box, int just) {
+    if (!port || !text || len <= 0) return;
     DrawCtx c;
     ctx_from_port(&c, port);
     hr_sect_rect(&c.clip, box);
+    Pat bk = port_bk_pat(port);
+    ctx_fill_rect(&c, box, &bk, 8);
+    pat_free(&bk);
     int font = (int16_t)RD16(port + PORT_TXFONT), size = (int16_t)RD16(port + PORT_TXSIZE);
     int face = RD8(port + PORT_TXFACE);
     int asc, desc, wid, lead;
     font_info(font, size, face, &asc, &desc, &wid, &lead);
     int lh = asc + desc + lead;
     if (lh <= 0) lh = size + 2;
+    int maxw = box.right - box.left;
     int y = box.top + asc;
     for (int i = 0; i < len && y - asc < box.bottom;) {
-        int j = i;
-        while (j < len && RD8(text + j) != '\r') j++;
-        int n = j - i;
+        int end, next;
+        text_wrap_line(font, size, face, mem + text, i, len, maxw, &end, &next);
+        int n = end - i;
         int x = box.left;
         if (just == 1 || just == -1) {
             int w = text_width(font, size, face, mem + text + i, n);
             x = just == 1 ? (box.left + box.right - w) / 2 : box.right - w;
         }
         if (n > 0) ctx_draw_text(&c, x, y, mem + text + i, n, font, size, face, RD16(port + PORT_TXMODE));
-        i = j + 1;
+        i = next;
         y += lh;
     }
     ctx_free(&c);
+}
+
+void t_TETextBox(uint32_t op) {
+    (void)op;
+    int16_t just = pop_w();
+    uint32_t boxp = pop_l();
+    int32_t len = (int32_t)pop_l();
+    uint32_t text = pop_l();
+    if (!boxp) return;
+    te_text_box(qd_port(), text, (int)len, rd_rect(boxp), just);
 }
 
 void te_register(void) {
