@@ -374,12 +374,13 @@ uint32_t palette_for_window(uint32_t win) {
 uint32_t palette_get(uint32_t win) { return palette_for_window(win); }
 
 int palette_set(uint32_t win, uint32_t pal, int update) {
+    (void)update;
     if (!pal || !palette_ptr(pal)) return paramErr;
     for (int i = 0; i < n_win_palettes; i++)
         if (win_palettes[i].win == win) {
             win_palettes[i].palette = pal;
             last_palette = pal;
-            if (update || (win && win == wm_front())) {
+            if (win && win == wm_front()) {
                 active_palette = pal;
                 palette_install(pal);
             }
@@ -388,7 +389,7 @@ int palette_set(uint32_t win, uint32_t pal, int update) {
     if (n_win_palettes < MAX_WIN_PALETTES)
         win_palettes[n_win_palettes++] = (typeof(win_palettes[0])){win, pal};
     last_palette = pal;
-    if (update || (win && win == wm_front())) {
+    if (win && win == wm_front()) {
         active_palette = pal;
         palette_install(pal);
     }
