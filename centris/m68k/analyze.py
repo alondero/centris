@@ -213,10 +213,11 @@ class Analysis:
                 and double.src.reg == dreg and double.dst.reg == dreg):
             return None
         bound = None
+        count = None
         for blen in (2, 4):
             br = dec(double.addr - blen)
             if not (br and br.addr + br.length == double.addr
-                    and br.op == "bcc" and br.cond == "hi"):
+                    and br.op == "bcc" and br.cond in ("hi", "cc")):
                 continue
             cmpins = dec(br.addr - 4)
             if (cmpins and cmpins.addr + cmpins.length == br.addr
@@ -224,12 +225,15 @@ class Analysis:
                     and cmpins.src.mode == "imm"
                     and cmpins.dst.mode == "dn" and cmpins.dst.reg == dreg):
                 bound = cmpins.src.imm
+                # BHI branches out when index > bound, making bound itself valid;
+                # BCC/BHS branches out when index >= bound, so bound is one past the end.
+                count = bound + 1 if br.cond == "hi" else bound
                 break
-        if bound is None or bound > 1024:
+        if bound is None or bound > 1024 or count is None or count <= 0:
             return None
         table = ea.addr
         targets = []
-        for i in range(bound + 1):
+        for i in range(count):
             word = self.prog.read16(table + 2 * i)
             if word is None:
                 return None

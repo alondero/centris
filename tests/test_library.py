@@ -1609,6 +1609,26 @@ class M68kAnalysisTest(unittest.TestCase):
         for target in (base + 0x20, base + 0x30, base + 0x40):
             self.assertIn(target, f.branch_targets)
 
+    def test_pc_indexed_word_offset_jump_table_with_carry_clear_bound(self):
+        # cmp.w #3,d0; bcc default means unsigned d0 >= 3, so the table has
+        # exactly entries 0..2 (unlike bhi, where the comparison value itself is valid).
+        base = 0x20000
+        code = bytearray(0x80)
+        code[0x00:0x10] = bytes.fromhex("0c400003 6410 d040 303b0006 4efb0002")
+        code[0x10:0x16] = bytes.fromhex("0010 0020 0030")
+        code[0x16:0x18] = bytes.fromhex("4e75")
+        for off in (0x20, 0x30, 0x40):
+            code[off:off + 2] = bytes.fromhex("4e75")
+
+        from centris.m68k.analyze import Analysis
+        prog = self.FlatProgram(base, code)
+        functions = Analysis(prog, switch_helpers={}).run()
+
+        f = functions[base]
+        self.assertEqual(f.jump_tables.get(base + 0x0C), [base + 0x20, base + 0x30, base + 0x40])
+        for target in (base + 0x20, base + 0x30, base + 0x40):
+            self.assertIn(target, f.branch_targets)
+
     def test_constant_pc_indexed_jump_is_a_branch_target(self):
         base = 0x20000
         code = bytearray(0x20)
