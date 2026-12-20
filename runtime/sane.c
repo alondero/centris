@@ -204,11 +204,22 @@ void t_FP68K(uint32_t op) {
         WR16(dst, env);
         env = 0;
         break;
+    case 0x19: /* FPROCEXIT: restore the saved environment, accumulating new exception flags */
+        src = pop_l();
+        env = (uint16_t)(RD16(src) | (env & 0x1F00));
+        break;
     case 0x0D: dst = pop_l(); wr_ext(dst, -rd_ext(dst)); break;
     case 0x0F: dst = pop_l(); wr_ext(dst, fabsl(rd_ext(dst))); break;
     case 0x18: dst = pop_l(); src = pop_l(); wr_ext(dst, ldexpl(rd_ext(dst), (int16_t)RD16(src))); break;
     case 0x01: src = pop_l(); env = (uint16_t)RD16(src); break;
     case 0x03: dst = pop_l(); WR16(dst, env); break;
+    case 0x1B: { /* FTESTXCP: test exception bit index 0..4, answer in the high byte */
+        static const uint16_t bits[5] = { 0x0100, 0x0200, 0x0400, 0x0800, 0x1000 };
+        dst = pop_l();
+        uint16_t index = (uint16_t)RD16(dst);
+        WR8(dst, index < 5 && (env & bits[index]) ? 1 : 0);
+        break;
+    }
     case 0x0B: { /* FB2D */
         dst = pop_l();
         src = pop_l();

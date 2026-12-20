@@ -1420,6 +1420,123 @@ class TestHarnessTest(unittest.TestCase):
                 self.assertEqual(f.read(), b"asset")
 
 
+class RuntimeSaneTest(unittest.TestCase):
+    def test_test_exception_reports_the_selected_flag_in_the_high_byte(self):
+        source = r'''
+#include <stdio.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include "runtime.h"
+#include "sane.c"
+
+CPU cpu;
+static uint8_t backing[1u << 24];
+uint8_t *mem = backing;
+
+void rt_fatal(const char *fmt, ...) {
+    (void)fmt;
+    exit(3);
+}
+
+void trap_register(uint32_t op, TrapFn fn) {
+    (void)op;
+    (void)fn;
+}
+
+void c_to_pstr(const char *s, uint32_t p) {
+    int n = 0;
+    while (s[n] && n < 255) n++;
+    WR8(p, n);
+    for (int i = 0; i < n; i++) WR8(p + 1 + i, (uint8_t)s[i]);
+}
+
+static void sane0(uint16_t opword, uint32_t operand) {
+    PUSH32(operand);
+    PUSH16(opword);
+    t_FP68K(0xA9EB);
+}
+
+int main(void) {
+    cpu.a[7] = 0x8000;
+    WR16(0x100, 0x1000);             /* inexact exception flag in the environment word */
+    sane0(0x0001, 0x100);            /* FSETENV */
+
+    WR16(0x110, 4);                  /* bit index 4: inexact */
+    sane0(0x001B, 0x110);            /* FTESTXCP */
+    if (RD8(0x110) != 1 || RD8(0x111) != 4) {
+        printf("bad set result %02x %02x\n", RD8(0x110), RD8(0x111));
+        return 1;
+    }
+
+    WR16(0x110, 0);                  /* bit index 0: invalid */
+    sane0(0x001B, 0x110);            /* FTESTXCP */
+    if (RD8(0x110) != 0 || RD8(0x111) != 0) {
+        printf("bad clear result %02x %02x\n", RD8(0x110), RD8(0x111));
+        return 1;
+    }
+    puts("sane test-exception ok");
+    return 0;
+}
+'''
+        compile_and_run_c(source)
+
+    def test_procedure_exit_restores_the_environment_but_keeps_new_exception_flags(self):
+        source = r'''
+#include <stdio.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include "runtime.h"
+#include "sane.c"
+
+CPU cpu;
+static uint8_t backing[1u << 24];
+uint8_t *mem = backing;
+
+void rt_fatal(const char *fmt, ...) {
+    (void)fmt;
+    exit(3);
+}
+
+void trap_register(uint32_t op, TrapFn fn) {
+    (void)op;
+    (void)fn;
+}
+
+void c_to_pstr(const char *s, uint32_t p) {
+    int n = 0;
+    while (s[n] && n < 255) n++;
+    WR8(p, n);
+    for (int i = 0; i < n; i++) WR8(p + 1 + i, (uint8_t)s[i]);
+}
+
+static void sane0(uint16_t opword, uint32_t operand) {
+    PUSH32(operand);
+    PUSH16(opword);
+    t_FP68K(0xA9EB);
+}
+
+int main(void) {
+    cpu.a[7] = 0x8000;
+    WR16(0x100, 0x5000);             /* downward rounding, inexact already set */
+    sane0(0x0001, 0x100);            /* FSETENV */
+    sane0(0x0017, 0x120);            /* FPROCENTRY: save and clear */
+
+    WR16(0x100, 0x2400);             /* upward rounding, overflow raised inside the procedure */
+    sane0(0x0001, 0x100);            /* FSETENV */
+    sane0(0x0019, 0x120);            /* FPROCEXIT */
+
+    sane0(0x0003, 0x130);            /* FGETENV */
+    if (RD16(0x130) != 0x5400) {
+        printf("bad exit environment %04x\n", RD16(0x130));
+        return 1;
+    }
+    puts("sane procedure-exit ok");
+    return 0;
+}
+'''
+        compile_and_run_c(source)
+
+
 class M68kAnalysisTest(unittest.TestCase):
     class FlatProgram:
         def __init__(self, base, data, jump_table=None):
