@@ -64,7 +64,13 @@ def _run_generic(game, source):
             if f is app or not f.data:
                 continue
             if fnmatch.fnmatchcase(f.path.lower(), pattern) or fnmatch.fnmatchcase(f.path.lower(), "*:" + pattern):
-                extra[os.path.join(to, _host_name(f.name))] = f.data
+                rel = os.path.join(to, _host_name(f.name))
+                extra[rel] = f.data
+                directory, leaf = os.path.dirname(rel), os.path.basename(rel)
+                if f.rsrc:
+                    extra[os.path.join(directory, "." + leaf + ".rsrc")] = f.rsrc
+                finder = bytes(f.type[:4]).ljust(4, b"?") + bytes(f.creator[:4]).ljust(4, b"?")
+                extra[os.path.join(directory, "." + leaf + ".macfinder")] = finder + bytes(24)
     return app.rsrc, (app.data if app.is_pef else None), extra
 
 

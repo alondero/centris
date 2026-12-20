@@ -393,6 +393,38 @@ class FormatTest(unittest.TestCase):
                 f.write(image)
             self.assertEqual([f.path for f in archive.unpack(folder)], ["game.img:Game"])
 
+    def test_extracted_source_files_keep_resource_forks_and_finder_info(self):
+        import machfs
+
+        volume = machfs.Volume()
+        volume.name = "Test Disk"
+        app = machfs.File()
+        app.type, app.creator = b"APPL", b"TEST"
+        app.rsrc = resource_fork([(b"CODE", 0, b"\x00" * 16), (b"CODE", 1, b"\x4e\x75")])
+        doc = machfs.File()
+        doc.type, doc.creator = b"3<>3", b"TEST"
+        doc.data = b"document data"
+        doc.rsrc = resource_fork([(b"STR ", 128, b"\x02hi")])
+        volume["Game"] = app
+        volume["doc"] = doc
+        image = volume.write(size=400 * 1024, desktopdb=False, bootable=False)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "game.img"), "wb") as f:
+                f.write(image)
+            text = (MINIMAL + '[source]\narchive = "game.img"\napp = "Game"\n'
+                    '[[source.files]]\nfrom = "doc"\n')
+            game = config.load(game_dir(tmp, text))
+            extract.ensure_inputs(game, force=True)
+
+            files = os.path.join(tmp, "build", "files")
+            with open(os.path.join(files, "doc"), "rb") as f:
+                self.assertEqual(f.read(), b"document data")
+            with open(os.path.join(files, ".doc.rsrc"), "rb") as f:
+                self.assertEqual(f.read(), bytes(doc.rsrc))
+            with open(os.path.join(files, ".doc.macfinder"), "rb") as f:
+                self.assertEqual(f.read()[:8], b"3<>3TEST")
+
 
 class LayoutTest(unittest.TestCase):
     def test_header_lists_every_area(self):
