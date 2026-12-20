@@ -697,23 +697,23 @@ static int ensure_texture(HostWin *hw) {
     return 1;
 }
 
-static void blit(HostWin *hw) {
+static int draw_frame(HostWin *hw) {
     sync_renderer_output(hw);
-    if (!hw->renderer || !hw->pixels || hw->pw <= 0 || hw->ph <= 0 || !ensure_texture(hw)) return;
+    if (!hw->renderer || !hw->pixels || hw->pw <= 0 || hw->ph <= 0 || !ensure_texture(hw)) return 0;
     int n = hw->pw * hw->ph;
     if (n > hw->conv_cap) {
         free(hw->conv);
         hw->conv = (uint32_t *)malloc(sizeof(uint32_t) * (size_t)n);
         if (!hw->conv) {
             hw->conv_cap = 0;
-            return;
+            return 0;
         }
         hw->conv_cap = n;
     }
     int depth = hw->depth ? hw->depth : 32;
     int row_bytes = 0;
     const uint8_t *pixels = host_pixel_base(hw, depth, &row_bytes);
-    if (!pixels) return;
+    if (!pixels) return 0;
     qd_decode_rows(depth, hw->ctab, pixels, row_bytes, hw->pw, hw->ph, hw->conv);
     if (wm_overlay_active()) {
         for (int y = 0; y < hw->ph; y++) {
@@ -729,7 +729,7 @@ static void blit(HostWin *hw) {
     RECT cr;
     GetClientRect(hw->hwnd, &cr);
     int dx = 0, dy = 0, dw = hw->pw * scale, dh = hw->ph * scale;
-    if (!dest_rect(hw, cr, &dx, &dy, &dw, &dh)) return;
+    if (!dest_rect(hw, cr, &dx, &dy, &dw, &dh)) return 0;
     if (hw->fullscreen) SDL_SetRenderDrawColor(hw->renderer, 0, 0, 0, 255);
     else SDL_SetRenderDrawColor(hw->renderer, 240, 240, 240, 255);
     SDL_RenderClear(hw->renderer);
@@ -748,6 +748,11 @@ static void blit(HostWin *hw) {
             SDL_RenderFillRect(hw->renderer, &r);
         }
     }
+    return 1;
+}
+
+static void blit(HostWin *hw) {
+    if (!draw_frame(hw)) return;
     SDL_RenderPresent(hw->renderer);
     hw->dirty = 0;
 }
@@ -1518,6 +1523,7 @@ int plat_win_read_pixel(int id, int x, int y, uint32_t *rgb) {
 #if HOST_BACKEND_SDL
     HostWin *hw = host(id);
     if (!hw || !hw->renderer || !rgb || x < 0 || y < 0) return 0;
+    if (!draw_frame(hw)) return 0;
     uint32_t px = 0;
     SDL_Rect r = {x, y, 1, 1};
     if (SDL_RenderReadPixels(hw->renderer, &r, SDL_PIXELFORMAT_ARGB8888, &px, 4) != 0) return 0;
