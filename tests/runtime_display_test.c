@@ -602,6 +602,50 @@ static void test_panel_rule(void) {
     CHECK_EQ(wm_borderless_panel(5, 0, ""), 0);
 }
 
+static void test_palette_allocation(void) {
+    CHECK_EQ(display_depth(), 8);
+    Rect bounds = display_bounds();
+    uint32_t win = wm_new_window(0, bounds, "alloc", 1, 0, 0xFFFFFFFFu, 0, 0, 1);
+    CHECK(win != 0);
+    qd_set_port(win);
+
+    /* Tolerant white at entry 0 and tolerant black at entry 1 must reuse the protected
+     * system white (index 0) and black (last index), not overwrite CLUT index 1. */
+    uint32_t pal = call_trap(0xAA91, 'L', "WLWW", 2, 0, 0, 0); /* NewPalette */
+    CHECK(pal != 0);
+    uint32_t scratch = mm_new_ptr(16);
+    rgb_to_mac(0xFFFFFF, scratch);
+    call_trap(0xAA9C, 'V', "LWL", pal, 0, scratch); /* SetEntryColor */
+    rgb_to_mac(0x000000, scratch);
+    call_trap(0xAA9C, 'V', "LWL", pal, 1, scratch);
+    call_trap(0xAA95, 'V', "LLB", win, pal, 1); /* SetPalette */
+    call_trap(0xAA94, 'V', "L", win); /* ActivatePalette */
+
+    uint32_t ctab = qd_display_ctab();
+    CHECK_EQ(qd_rgb_to_raw(8, ctab, 0x000000), 255);
+    CHECK_EQ(qd_rgb_to_raw(8, ctab, 0xFFFFFF), 0);
+    CHECK_EQ(qd_raw_to_rgb(8, ctab, 255), 0x000000);
+    CHECK_EQ(qd_raw_to_rgb(8, ctab, 0), 0xFFFFFF);
+    CHECK(qd_raw_to_rgb(8, ctab, 1) != 0x000000);
+
+    /* Indexed inversion pairs raw 0 and raw 255, so black text on a black selection strip
+     * becomes white. */
+    put_raw(120, 220, 0);
+    put_raw(121, 220, 255);
+    uint32_t rectp = mm_new_ptr(8);
+    wr_rect(rectp, mkrect(220, 120, 221, 122));
+    call_trap(0xA8A4, 'V', "L", rectp); /* InvertRect */
+    CHECK_EQ(display_draw_raw(120, 220), 255);
+    CHECK_EQ(display_draw_raw(121, 220), 0);
+    CHECK_EQ(wm_screen_pixel(120, 220), 0x000000);
+    CHECK_EQ(wm_screen_pixel(121, 220), 0xFFFFFF);
+
+    mm_dispose_ptr(rectp);
+    mm_dispose_ptr(scratch);
+    call_trap(0xAA93, 'V', "L", pal); /* DisposePalette */
+    wm_dispose(win, 1);
+}
+
 static void test_palettes(void) {
     CHECK_EQ(display_depth(), 8);
     Rect bounds = display_bounds();
@@ -613,10 +657,11 @@ static void test_palettes(void) {
     rsrc_add_system(FOURCC('p', 'l', 't', 't'), 128, pltt_res, sizeof pltt_res);
 
     static const uint32_t colors[8] = {
-        0xFF0000, 0x00FF00, 0x0000FF, 0xFFFF00, 0x00FFFF, 0xFF00FF, 0xFFFFFF, 0x000000,
+        0xFF0000, 0x00FF00, 0x0000FF, 0xFFFF00, 0x00FFFF, 0xFF00FF, 0x804020, 0x204080,
     };
     uint32_t scratch = mm_new_ptr(16);
-    uint32_t pal = call_trap(0xAA91, 'L', "WLWW", 8, 0, 0, 0); /* NewPalette */
+    /* Animated entries get dedicated CLUT indexes; the palette ordinal is not the device index. */
+    uint32_t pal = call_trap(0xAA91, 'L', "WLWW", 8, 0, 0x0020, 0); /* NewPalette(pmAnimated) */
     CHECK(pal != 0);
     CHECK_EQ(RD16(deref(pal)), 8);
     for (int i = 0; i < 8; i++) {
@@ -632,17 +677,24 @@ static void test_palettes(void) {
     call_trap(0xAA94, 'V', "L", win); /* ActivatePalette */
 
     uint32_t ctab = qd_display_ctab();
-    for (int i = 0; i < 8; i++) CHECK_EQ(qd_raw_to_rgb(8, ctab, (uint32_t)i), colors[i]);
-    for (int i = 0; i < 8; i++) put_raw(100 + i, 200, (uint32_t)i);
-    for (int i = 0; i < 8; i++) CHECK_EQ(wm_screen_pixel(100 + i, 200), colors[i]);
+    CHECK_EQ(qd_raw_to_rgb(8, ctab, 0), 0xFFFFFF);
+    CHECK_EQ(qd_raw_to_rgb(8, ctab, 255), 0x000000);
+    uint32_t raw[8];
+    for (int i = 0; i < 8; i++) {
+        raw[i] = qd_rgb_to_raw(8, ctab, colors[i]);
+        CHECK(raw[i] != 0 && raw[i] != 255);
+        CHECK_EQ(qd_raw_to_rgb(8, ctab, raw[i]), colors[i]);
+        put_raw(100 + (int)raw[i], 200, raw[i]);
+        CHECK_EQ(wm_screen_pixel(100 + (int)raw[i], 200), colors[i]);
+    }
 
     /* AnimateEntry changes the displayed pixel without redrawing it. */
     uint32_t orange = 0xFF8000;
     rgb_to_mac(orange, scratch);
     uint32_t seed_before = RD32(deref(ctab));
     call_trap(0xAA99, 'V', "LWL", win, 1, scratch); /* AnimateEntry(win, 1, orange) */
-    CHECK_EQ(wm_screen_pixel(101, 200), orange);
-    CHECK_EQ(qd_raw_to_rgb(8, qd_display_ctab(), 1), orange);
+    CHECK_EQ(wm_screen_pixel(100 + (int)raw[1], 200), orange);
+    CHECK_EQ(qd_raw_to_rgb(8, qd_display_ctab(), raw[1]), orange);
     CHECK(RD32(deref(ctab)) != seed_before);
     WR32(scratch, 0);
     call_trap(0xAA9B, 'V', "LWL", pal, 1, scratch);
@@ -658,9 +710,9 @@ static void test_palettes(void) {
     WR32(scratch, 0);
     call_trap(0xAA9B, 'V', "LWL", other, 1, scratch);
     CHECK_EQ(rgb_from_mac(scratch), 0x112233);
-    CHECK_EQ(qd_raw_to_rgb(8, qd_display_ctab(), 1), orange);
+    CHECK_EQ(qd_raw_to_rgb(8, qd_display_ctab(), raw[1]), orange);
     CHECK_EQ(RD32(deref(ctab)), seed_hold);
-    CHECK_EQ(wm_screen_pixel(101, 200), orange);
+    CHECK_EQ(wm_screen_pixel(100 + (int)raw[1], 200), orange);
     call_trap(0xAA93, 'V', "L", other); /* DisposePalette */
 
     /* AnimatePalette copies a range from a colour table into the palette entries. */
@@ -671,7 +723,7 @@ static void test_palettes(void) {
         WR32(scratch, 0);
         call_trap(0xAA9B, 'V', "LWL", pal, (uint32_t)(4 + i), scratch);
         CHECK_EQ(rgb_from_mac(scratch), anim[i]);
-        CHECK_EQ(wm_screen_pixel(104 + i, 200), anim[i]);
+        CHECK_EQ(wm_screen_pixel(100 + (int)raw[4 + i], 200), anim[i]);
     }
     mm_dispose_handle(src_ctab);
 
@@ -717,7 +769,7 @@ static void test_palettes(void) {
     CHECK_EQ(qd_raw_to_rgb(8, qd_display_ctab(), 11), 0x405060);
     CHECK_EQ(wm_screen_pixel(110, 200), 0x102030);
     CHECK_EQ(wm_screen_pixel(111, 200), 0x405060);
-    CHECK_EQ(qd_raw_to_rgb(8, qd_display_ctab(), 1), orange);
+    CHECK_EQ(qd_raw_to_rgb(8, qd_display_ctab(), raw[1]), orange);
     mm_dispose_ptr(specs);
 
     /* SetEntries(-1, ...) selects entries by ColorSpec.value; negative counts are ignored. */
@@ -873,10 +925,18 @@ static void test_ppc(void) {
 
     /* Repaint raw indices after the mode changes above. */
     static const uint32_t colors[8] = {
-        0xFF0000, 0x00FF00, 0x0000FF, 0xFFFF00, 0x00FFFF, 0xFF00FF, 0xFFFFFF, 0x000000,
+        0xFF0000, 0x00FF00, 0x0000FF, 0xFFFF00, 0x00FFFF, 0xFF00FF, 0x804020, 0x204080,
     };
-    for (int i = 0; i < 8; i++) put_raw(300 + i, 300, (uint32_t)i);
-    CHECK_EQ(wm_screen_pixel(300, 300), colors[0]);
+    uint32_t raw[8];
+    for (int i = 0; i < 8; i++) {
+        WR32(scratch, 0);
+        ppc.r[3] = pal; ppc.r[4] = (uint32_t)i; ppc.r[5] = scratch;
+        call_import("GetEntryColor");
+        uint32_t rgb = rgb_from_mac(scratch);
+        raw[i] = qd_rgb_to_raw(8, qd_display_ctab(), rgb);
+        put_raw(300 + (int)raw[i], 300, raw[i]);
+    }
+    CHECK_EQ(wm_screen_pixel(300 + (int)raw[0], 300), colors[0]);
 
     rgb_to_mac(0x00FF00, scratch);
     ppc.r[3] = win; ppc.r[4] = 2; ppc.r[5] = scratch;
@@ -894,7 +954,8 @@ static void test_ppc(void) {
     ppc.r[3] = win;
     call_import("GetPalette");
     CHECK_EQ(ppc.r[3], np);
-    CHECK_EQ(qd_raw_to_rgb(8, qd_display_ctab(), 1), 0x123456);
+    uint32_t np_raw = qd_rgb_to_raw(8, qd_display_ctab(), 0x123456);
+    CHECK_EQ(qd_raw_to_rgb(8, qd_display_ctab(), np_raw), 0x123456);
     ppc.r[3] = win;
     call_import("ActivatePalette");
     ppc.r[3] = win; ppc.r[4] = pal; ppc.r[5] = 1;
@@ -906,10 +967,16 @@ static void test_ppc(void) {
     call_import("DisposePalette");
 
     /* AnimateEntry and AnimatePalette through the native imports. */
+    for (int i = 0; i < 8; i++) {
+        WR32(scratch, 0);
+        ppc.r[3] = pal; ppc.r[4] = (uint32_t)i; ppc.r[5] = scratch;
+        call_import("GetEntryColor");
+        raw[i] = qd_rgb_to_raw(8, qd_display_ctab(), rgb_from_mac(scratch));
+    }
     rgb_to_mac(0xFF8000, scratch);
     ppc.r[3] = win; ppc.r[4] = 6; ppc.r[5] = scratch;
     call_import("AnimateEntry");
-    CHECK_EQ(wm_screen_pixel(306, 300), 0xFF8000);
+    CHECK_EQ(wm_screen_pixel(300 + (int)raw[6], 300), 0xFF8000);
     WR32(scratch, 0);
     ppc.r[3] = pal; ppc.r[4] = 6; ppc.r[5] = scratch;
     call_import("GetEntryColor");
@@ -918,8 +985,8 @@ static void test_ppc(void) {
     uint32_t src_ctab = make_src_ctab(anim, 2);
     ppc.r[3] = win; ppc.r[4] = src_ctab; ppc.r[5] = 0; ppc.r[6] = 6; ppc.r[7] = 2;
     call_import("AnimatePalette");
-    CHECK_EQ(wm_screen_pixel(306, 300), 0x123456);
-    CHECK_EQ(wm_screen_pixel(307, 300), 0xABCDEF);
+    CHECK_EQ(wm_screen_pixel(300 + (int)raw[6], 300), 0x123456);
+    CHECK_EQ(wm_screen_pixel(300 + (int)raw[7], 300), 0xABCDEF);
     mm_dispose_handle(src_ctab);
 
     /* PmForeColor / PmBackColor through the native imports. */
@@ -950,6 +1017,7 @@ int main(void) {
     test_fullscreen_and_flips();
     test_pixel_arena_surfaces();
     test_panel_rule();
+    test_palette_allocation();
     test_palettes();
     test_popup_menu_select();
 #if RT_CPU_PPC

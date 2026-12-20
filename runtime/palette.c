@@ -36,6 +36,23 @@ static int palette_entry(uint32_t pal, int index, uint16_t rgb[3]) {
     return 1;
 }
 
+static int palette_entry_info(uint32_t pal, int index, uint16_t rgb[3], uint16_t *usage,
+                              uint16_t *tolerance) {
+    uint32_t e = palette_entry_ptr(pal, index);
+    if (!e) {
+        rgb[0] = rgb[1] = rgb[2] = 0;
+        if (usage) *usage = 0;
+        if (tolerance) *tolerance = 0;
+        return 0;
+    }
+    rgb[0] = (uint16_t)RD16(e);
+    rgb[1] = (uint16_t)RD16(e + 2);
+    rgb[2] = (uint16_t)RD16(e + 4);
+    if (usage) *usage = (uint16_t)RD16(e + 6);
+    if (tolerance) *tolerance = (uint16_t)RD16(e + 8);
+    return 1;
+}
+
 static void palette_write_entry_rgb(uint32_t pal, int index, const uint16_t rgb[3]) {
     uint32_t e = palette_entry_ptr(pal, index);
     if (!e) return;
@@ -72,21 +89,172 @@ static void ctab_bump_seed(uint32_t ctab) {
     WR32(p, seed + 1);
 }
 
+static int ctab_get_rgb(uint32_t ctab, int index, uint16_t rgb[3]) {
+    uint32_t p = palette_ptr(ctab);
+    if (!p) return 0;
+    uint32_t n = ctab_entry_count(ctab);
+    if (index < 0 || (uint32_t)index >= n) return 0;
+    uint32_t e = p + 8 + (uint32_t)index * 8;
+    rgb[0] = (uint16_t)RD16(e + 2);
+    rgb[1] = (uint16_t)RD16(e + 4);
+    rgb[2] = (uint16_t)RD16(e + 6);
+    return 1;
+}
+
+/* Palette Manager usage flags and the entry-to-device-CLUT allocation for the active palette. */
+#define PM_ANIMATED 0x0020
+#define PM_EXPLICIT 0x0040
+#define PAL_MAX_ENTRIES 256
+
+typedef struct {
+    uint32_t pal, ctab;
+    int valid, count, cn;
+    int16_t map[PAL_MAX_ENTRIES];      /* palette entry -> device CLUT index, -1 if unmapped */
+    uint8_t used[PAL_MAX_ENTRIES];     /* device CLUT index referenced by the palette */
+    uint8_t owned[PAL_MAX_ENTRIES];    /* device CLUT index overwritten by the palette */
+    uint16_t saved[PAL_MAX_ENTRIES][3]; /* original device CLUT colour for owned indexes */
+} PaletteMap;
+static PaletteMap pmap;
+
+static uint32_t rgb_distance(const uint16_t a[3], const uint16_t b[3]) {
+    uint32_t dr = a[0] > b[0] ? (uint32_t)(a[0] - b[0]) : (uint32_t)(b[0] - a[0]);
+    uint32_t dg = a[1] > b[1] ? (uint32_t)(a[1] - b[1]) : (uint32_t)(b[1] - a[1]);
+    uint32_t db = a[2] > b[2] ? (uint32_t)(a[2] - b[2]) : (uint32_t)(b[2] - a[2]);
+    uint32_t d = dr > dg ? dr : dg;
+    return d > db ? d : db;
+}
+
+static int ctab_nearest(uint32_t ct, int cn, const uint16_t rgb[3], uint32_t *distance) {
+    int best = 0;
+    uint32_t bd = 0xFFFFFFFFu;
+    for (int i = 0; i < cn; i++) {
+        uint16_t c[3];
+        if (!ctab_get_rgb(ct, i, c)) continue;
+        uint32_t d = rgb_distance(rgb, c);
+        if (d < bd) {
+            bd = d;
+            best = i;
+            if (!d) break;
+        }
+    }
+    if (distance) *distance = bd;
+    return best;
+}
+
+/* Indexes 0 and cn-1 hold the protected system white and black. */
+static int map_alloc_slot(int cn) {
+    for (int i = 1; i < cn - 1; i++)
+        if (!pmap.used[i]) return i;
+    return -1;
+}
+
+static int map_claim_slot(uint32_t ct, int slot, const uint16_t rgb[3]) {
+    pmap.used[slot] = 1;
+    if (!pmap.owned[slot]) {
+        if (!ctab_get_rgb(ct, slot, pmap.saved[slot])) return 0;
+        pmap.owned[slot] = 1;
+    }
+    return ctab_set_rgb(ct, slot, rgb);
+}
+
+static int map_restore(uint32_t ct) {
+    int changed = 0;
+    if (pmap.valid && pmap.ctab == ct && ct && palette_ptr(ct)) {
+        for (int i = 0; i < pmap.cn; i++)
+            if (pmap.owned[i] && ctab_set_rgb(ct, i, pmap.saved[i])) changed = 1;
+    }
+    memset(&pmap, 0, sizeof pmap);
+    for (int i = 0; i < PAL_MAX_ENTRIES; i++) pmap.map[i] = -1;
+    return changed;
+}
+
+static int palette_priority(uint16_t usage) {
+    int animated = (usage & PM_ANIMATED) != 0;
+    int explicit_ = (usage & PM_EXPLICIT) != 0;
+    if (animated && explicit_) return 0;
+    if (explicit_) return 1;
+    if (animated) return 2;
+    return 3;
+}
+
 static void palette_install(uint32_t pal) {
     uint32_t ct = qd_display_ctab();
     if (!pal || !palette_ptr(pal) || !ct || !palette_ptr(ct)) return;
     int n = palette_count(pal);
     int cn = (int)ctab_entry_count(ct);
-    int changed = 0;
-    for (int i = 0; i < n && i < cn; i++) {
-        uint16_t rgb[3];
-        if (!palette_entry(pal, i, rgb)) continue;
-        if (ctab_set_rgb(ct, i, rgb)) changed = 1;
+    int changed = map_restore(ct);
+    if (cn < 2) {
+        if (changed) {
+            ctab_bump_seed(ct);
+            wm_palette_changed();
+        }
+        return;
+    }
+    pmap.pal = pal;
+    pmap.ctab = ct;
+    pmap.valid = 1;
+    pmap.count = n;
+    pmap.cn = cn;
+    for (int prio = 0; prio < 4; prio++) {
+        for (int i = 0; i < n; i++) {
+            uint16_t rgb[3], usage = 0, tolerance = 0;
+            if (!palette_entry_info(pal, i, rgb, &usage, &tolerance)) continue;
+            if (palette_priority(usage) != prio) continue;
+            if (usage & PM_ANIMATED) {
+                int slot = map_alloc_slot(cn);
+                if (slot >= 0) {
+                    if (map_claim_slot(ct, slot, rgb)) changed = 1;
+                    pmap.map[i] = (int16_t)slot;
+                } else {
+                    uint32_t dist = 0;
+                    int nearest = ctab_nearest(ct, cn, rgb, &dist);
+                    pmap.map[i] = (int16_t)nearest;
+                    pmap.used[nearest] = 1;
+                }
+                continue;
+            }
+            uint32_t dist = 0;
+            int nearest = ctab_nearest(ct, cn, rgb, &dist);
+            if (dist <= tolerance) {
+                pmap.map[i] = (int16_t)nearest;
+                pmap.used[nearest] = 1;
+                continue;
+            }
+            int slot = map_alloc_slot(cn);
+            if (slot >= 0) {
+                if (map_claim_slot(ct, slot, rgb)) changed = 1;
+                pmap.map[i] = (int16_t)slot;
+            } else {
+                pmap.map[i] = (int16_t)nearest;
+                pmap.used[nearest] = 1;
+            }
+        }
     }
     if (changed) {
         ctab_bump_seed(ct);
         wm_palette_changed();
     }
+}
+
+/* Update the device CLUT entry mapped to a palette entry. An entry sharing a protected or
+ * pre-existing CLUT entry gets a dedicated free index when one is available. */
+static int map_update_entry(uint32_t ct, uint32_t pal, int entry, const uint16_t rgb[3]) {
+    if (!pmap.valid || pmap.pal != pal || pmap.ctab != ct) return 0;
+    if (entry < 0 || entry >= pmap.count) return 0;
+    int slot = pmap.map[entry];
+    if (slot >= 0 && pmap.owned[slot]) return ctab_set_rgb(ct, slot, rgb);
+    int free_slot = map_alloc_slot(pmap.cn);
+    if (free_slot >= 0) {
+        pmap.map[entry] = (int16_t)free_slot;
+        return map_claim_slot(ct, free_slot, rgb);
+    }
+    if (slot < 0 || slot == 0 || slot == pmap.cn - 1) return 0;
+    pmap.used[slot] = 1;
+    if (!pmap.owned[slot]) {
+        if (!ctab_get_rgb(ct, slot, pmap.saved[slot])) return 0;
+        pmap.owned[slot] = 1;
+    }
+    return ctab_set_rgb(ct, slot, rgb);
 }
 
 void palette_reapply_active(void) {
@@ -153,6 +321,13 @@ void palette_dispose(uint32_t pal) {
         }
     if (last_palette == pal) last_palette = 0;
     if (active_palette == pal) active_palette = 0;
+    if (pmap.valid && pmap.pal == pal) {
+        uint32_t ct = qd_display_ctab();
+        if (map_restore(ct)) {
+            ctab_bump_seed(ct);
+            wm_palette_changed();
+        }
+    }
     if (mm_is_handle(pal)) mm_dispose_handle(pal);
     /* also drop any window mappings to this palette that were cleaned above */
 }
@@ -207,7 +382,7 @@ void palette_animate_entry(uint32_t win, int dst_entry, uint32_t rgb_ptr) {
     uint32_t pal = palette_for_window(win);
     if (pal) palette_write_entry_rgb(pal, dst_entry, rgb);
     uint32_t ct = qd_display_ctab();
-    if (ct && ctab_set_rgb(ct, dst_entry, rgb)) {
+    if (ct && map_update_entry(ct, pal, dst_entry, rgb)) {
         ctab_bump_seed(ct);
         wm_palette_changed();
     }
@@ -228,7 +403,7 @@ void palette_animate_palette(uint32_t win, uint32_t src_ctab, int src_index, int
         uint32_t se = sp + 8 + (uint32_t)si * 8;
         uint16_t rgb[3] = {(uint16_t)RD16(se + 2), (uint16_t)RD16(se + 4), (uint16_t)RD16(se + 6)};
         if (pal) palette_write_entry_rgb(pal, dst_entry + i, rgb);
-        if (ct && ctab_set_rgb(ct, dst_entry + i, rgb)) changed = 1;
+        if (ct && map_update_entry(ct, pal, dst_entry + i, rgb)) changed = 1;
     }
     if (changed) {
         ctab_bump_seed(ct);
@@ -251,9 +426,8 @@ void palette_set_entry_color(uint32_t pal, int index, uint32_t rgb_ptr) {
     uint16_t rgb[3] = {(uint16_t)RD16(rgb_ptr), (uint16_t)RD16(rgb_ptr + 2), (uint16_t)RD16(rgb_ptr + 4)};
     if (pal && palette_ptr(pal)) palette_write_entry_rgb(pal, index, rgb);
     /* Only the palette driving the display may change the device CTab. */
-    int affects_display = !pal || pal == active_palette || !active_palette || pal == last_palette;
     uint32_t ct = qd_display_ctab();
-    if (ct && affects_display && ctab_set_rgb(ct, index, rgb)) {
+    if (ct && pmap.valid && pmap.pal == pal && map_update_entry(ct, pal, index, rgb)) {
         ctab_bump_seed(ct);
         wm_palette_changed();
     }
