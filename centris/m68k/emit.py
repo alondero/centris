@@ -211,13 +211,16 @@ class FuncEmitter:
         out.append(f"rt_fpu_movem_data({at}, {maskexpr}, {store}, {order}, 0);")
 
     # ---- instructions ---------------------------------------------------------------
-    def call_static(self, target, ret, out):
+    def call_static(self, target, ret, out, returns=True):
         out.append(f"PUSH32({hx(ret)});")
         if target in self.all:
             out.append(f"{fname(target)}();")
         else:
             out.append(f"rt_call({hx(target)});")
-        out.append(f"if (cpu.pc != {hx(ret)}) goto resync;")
+        if returns:
+            out.append(f"if (cpu.pc != {hx(ret)}) goto resync;")
+        else:
+            out.append("return;")
 
     def insn(self, ins, out):
         op, sz, s, d = ins.op, ins.sz, ins.src, ins.dst
@@ -391,14 +394,14 @@ class FuncEmitter:
             out.append(f"if (!({CC[ins.cond]})) {{ uint32_t c = (D({r}) - 1u) & 0xFFFFu; SETD16({r}, c); "
                        f"if (c != 0xFFFFu) goto {label(ins.target)}; }}")
         elif op == "bsr":
-            self.call_static(ins.target, nxt, out)
+            self.call_static(ins.target, nxt, out, ins.addr not in self.f.nonreturn_calls)
         elif op == "jsr":
             if ins.addr in self.f.switches:
                 self.switch(ins, out)
                 return
             kind, t = self.an.static_target(d)
             if kind:
-                self.call_static(t, nxt, out)
+                self.call_static(t, nxt, out, ins.addr not in self.f.nonreturn_calls)
             else:
                 a = self.addr(d, 4, out)
                 out.append(f"PUSH32({hx(nxt)}); rt_call({a}); if (cpu.pc != {hx(nxt)}) goto resync;")
@@ -580,6 +583,7 @@ class FuncEmitter:
                 L.append("        " + line)
             L.append("    }")
             falls = ins.op not in TERMINATORS and not (ins.op == "jsr" and ins.addr in f.switches) \
+                and not (ins.op in ("bsr", "jsr") and ins.addr in f.nonreturn_calls) \
                 and not (ins.op == "aline" and ins.extra in (0xA9F4, 0xA9C9))
             nxt = a + ins.length
             if falls and (i + 1 >= len(addrs) or addrs[i + 1] != nxt):
