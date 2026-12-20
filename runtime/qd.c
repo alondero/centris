@@ -825,6 +825,7 @@ static void qd_write_screen_bits(uint32_t g) {
 static uint32_t g_retired_ctab_h;
 
 void qd_release_display_ctab(void) {
+    if (g_retired_ctab_h) qd_ctab_changed(g_retired_ctab_h);
     if (g_retired_ctab_h && mm_is_handle(g_retired_ctab_h)) mm_dispose_handle(g_retired_ctab_h);
     g_retired_ctab_h = 0;
 }
