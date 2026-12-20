@@ -2542,7 +2542,6 @@ static void pb_get_vol_parms(uint32_t pb) {
 }
 
 void t_FSDispatch(uint32_t op) {
-    (void)op;
     sync_env();
     uint32_t pb = A(0);
     switch (D(0) & 0xFFFF) {
@@ -2605,7 +2604,8 @@ void t_FSDispatch(uint32_t op) {
     case 0x1A: { /* PBHOpenDF */
         char name[256];
         pstr_to_c(RD32(pb + IO_NAMEPTR), name, sizeof name);
-        open_result_pb(pb, (int16_t)RD16(pb + IO_VREFNUM), (int32_t)RD32(pb + IO_DIRID), name, 0);
+        int32_t dirID = (op & 0x0200) ? (int32_t)RD32(pb + IO_DIRID) : 0;
+        open_result_pb(pb, (int16_t)RD16(pb + IO_VREFNUM), dirID, name, 0);
         break;
     }
     case 0x1B: /* PBMakeFSSpec */
