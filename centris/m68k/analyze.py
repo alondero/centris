@@ -307,6 +307,11 @@ class Analysis:
         return any(not f.weak and (addr in f.insns or addr in f.branch_targets or addr in f.return_points)
                    for f in self.functions.values())
 
+    def _valid_weak_call_target(self, addr):
+        """A direct call from an accepted weak function is code evidence even when frameless."""
+        return (not addr & 1 and self.prog.segment_at(addr) is not None
+                and not self._already_in_function(addr))
+
     def _plausible_weak_entry(self, addr):
         """Conservative filter for speculative entries (PC-relative refs and indirect calls)."""
         if addr & 1 or self.prog.segment_at(addr) is None:
@@ -328,25 +333,23 @@ class Analysis:
 
     def _prune_weak_functions(self):
         """Drop weak functions that overlap a real function or fall through into one."""
-        while True:
-            entries = list(self.functions.items())
-            drop = set()
-            for entry, f in entries:
-                if not f.weak:
-                    continue
-                for other_addr, other in entries:
-                    if other_addr == entry:
-                        continue
-                    if entry in other.insns or entry in other.branch_targets or entry in other.return_points:
+        entries = list(self.functions.items())
+        strong = [(addr, f) for addr, f in entries if not f.weak]
+        weak = [(addr, f) for addr, f in entries if f.weak]
+        drop = set()
+        for entry, f in weak:
+            for other_addr, other in strong:
+                if (entry in other.insns or entry in other.branch_targets or entry in other.return_points
+                        or other_addr in f.insns or not f.insns.keys().isdisjoint(other.insns)):
+                    drop.add(entry)
+                    break
+            else:
+                for other_addr, _ in weak:
+                    if other_addr != entry and other_addr in f.insns:
                         drop.add(entry)
                         break
-                    if other_addr in f.insns:
-                        drop.add(entry)
-                        break
-            if not drop:
-                return
-            for entry in drop:
-                del self.functions[entry]
+        for entry in drop:
+            del self.functions[entry]
 
     # ---- descent ------------------------------------------------------------------
     def build_function(self, entry, weak=False):
@@ -446,12 +449,17 @@ class Analysis:
                     pending.append(c)
         done = set()
         while True:
-            todo = sorted((self.weak_candidates | weak_calls(self)) - done - set(self.functions))
+            speculative = self.weak_candidates - done - set(self.functions)
+            direct = weak_calls(self) - done - set(self.functions)
+            todo = sorted(speculative | direct)
             if not todo:
                 break
             for e in todo:
                 done.add(e)
-                if self._plausible_weak_entry(e):
+                if e in direct:
+                    if self._valid_weak_call_target(e):
+                        self.build_function(e, weak=True)
+                elif self._plausible_weak_entry(e):
                     self.build_function(e, weak=True)
         for e in [e for e, f in self.functions.items() if f.weak and f.errors]:
             del self.functions[e]
