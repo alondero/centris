@@ -1400,6 +1400,153 @@ class M68kAnalysisTest(unittest.TestCase):
 
         self.assertIn(base + 0x0C, functions[base].branch_targets)
 
+    def test_weak_inline_string_data_is_not_emitted_but_framed_function_is(self):
+        # pea data(pc) ; pea func(pc) ; rts
+        # data: length-prefixed printable string (16 spaces) + pad, which decodes as legal
+        #       instructions and would otherwise fall through into func's link prologue.
+        base = 0x20000
+        code = bytearray(0x80)
+        data = base + 0x0A
+        func = base + 0x1C
+        code[0x00:0x0A] = bytes.fromhex("487a0008 487a0016 4e75")
+        payload = bytes([0x10]) + b" " * 16 + b"\x00"
+        self.assertEqual(len(payload), 18)
+        code[0x0A:0x0A + len(payload)] = payload
+        code[0x1C:0x22] = bytes.fromhex("4e560000 4e75")
+
+        from centris.m68k.analyze import Analysis
+        prog = self.FlatProgram(base, code)
+        functions = Analysis(prog, switch_helpers={}).run()
+
+        self.assertNotIn(data, functions)
+        self.assertIn(func, functions)
+        self.assertTrue(functions[func].weak)
+
+    def test_weak_fallthrough_does_not_duplicate_a_strong_function(self):
+        base = 0x20000
+        code = bytearray(0x60)
+        data = base + 0x06
+        func = base + 0x0A
+        code[0x00:0x06] = bytes.fromhex("487a0004 4e75")
+        # Passes weak-entry plausibility (register-save prologue) but falls into func.
+        code[0x06:0x0A] = bytes.fromhex("2f00 4e71")  # move.l d0,-(sp) ; nop
+        code[0x0A:0x10] = bytes.fromhex("4e560000 4e75")
+
+        from centris.m68k.analyze import Analysis
+        prog = self.FlatProgram(base, code)
+        functions = Analysis(prog, switch_helpers={}).run(extra_entries=[func])
+
+        self.assertNotIn(data, functions)
+        self.assertIn(func, functions)
+        self.assertFalse(functions[func].weak)
+        for f in functions.values():
+            self.assertNotIn(func, f.insns if f.entry != func else ())
+
+    def test_weak_fallthrough_preserves_target_weak_function(self):
+        base = 0x20000
+        code = bytearray(0x60)
+        data = base + 0x0A
+        func = base + 0x0E
+        code[0x00:0x0A] = bytes.fromhex("487a0008 487a0008 4e75")
+        # Passes weak-entry plausibility but falls through into the framed weak function.
+        code[0x0A:0x0E] = bytes.fromhex("2f00 4e71")  # move.l d0,-(sp) ; nop
+        code[0x0E:0x14] = bytes.fromhex("4e560000 4e75")
+
+        from centris.m68k.analyze import Analysis
+        prog = self.FlatProgram(base, code)
+        functions = Analysis(prog, switch_helpers={}).run()
+
+        self.assertNotIn(data, functions)
+        self.assertIn(func, functions)
+        self.assertTrue(functions[func].weak)
+
+    def test_weak_function_discovers_frameless_helpers_through_direct_calls(self):
+        base = 0x20000
+        code = bytearray(0x40)
+        func = base + 0x06
+        bsr_helper = base + 0x14
+        jsr_helper = base + 0x18
+        code[0x00:0x06] = bytes.fromhex("487a0004 4e75")
+        code[0x06:0x14] = bytes.fromhex(
+            "4e560000"      # link.w #0,a6
+            "61000008"      # bsr.w bsr_helper
+            "4eba0008"      # jsr jsr_helper(pc)
+            "4e75"          # rts
+        )
+        code[0x14:0x18] = bytes.fromhex("7000 4e75")  # moveq #0,d0 ; rts
+        code[0x18:0x1C] = bytes.fromhex("7001 4e75")  # moveq #1,d0 ; rts
+
+        from centris.m68k.analyze import Analysis
+        prog = self.FlatProgram(base, code)
+        functions = Analysis(prog, switch_helpers={}).run()
+
+        self.assertIn(func, functions)
+        self.assertTrue(functions[func].weak)
+        self.assertIn(bsr_helper, functions)
+        self.assertIn(jsr_helper, functions)
+        self.assertTrue(functions[bsr_helper].weak)
+        self.assertTrue(functions[jsr_helper].weak)
+
+    def test_weak_candidate_inside_strong_function_is_rejected(self):
+        base = 0x20000
+        code = bytearray(0x20)
+        target = base + 0x08
+        code[0x00:0x04] = bytes.fromhex("41fa0006")  # lea target(pc),a0
+        code[0x04:0x08] = bytes.fromhex("4e714e71")
+        code[0x08:0x0C] = bytes.fromhex("4e560000")
+        code[0x0C:0x0E] = bytes.fromhex("4e75")
+
+        from centris.m68k.analyze import Analysis
+        prog = self.FlatProgram(base, code)
+        functions = Analysis(prog, switch_helpers={}).run()
+
+        self.assertIn(base, functions)
+        self.assertNotIn(target, functions)
+
+    def test_length_prefixed_printable_data_that_decodes_as_link_is_rejected(self):
+        base = 0x20000
+        code = bytearray(0x80)
+        data = base + 0x06
+        code[0x00:0x06] = bytes.fromhex("487a0004 4e75")
+        # 0x4e 'V' decodes as link.w #$5656,a6, but is really a 78-byte printable string.
+        payload = bytes([0x4E]) + b"V" + b" " * 77 + b"\x00"
+        code[0x06:0x06 + len(payload)] = payload
+        code[0x56:0x5C] = bytes.fromhex("4e560000 4e75")
+
+        from centris.m68k.analyze import Analysis
+        prog = self.FlatProgram(base, code)
+        functions = Analysis(prog, switch_helpers={}).run()
+
+        self.assertNotIn(data, functions)
+
+    def test_weak_register_save_prologue_is_accepted(self):
+        base = 0x20000
+        code = bytearray(0x20)
+        func = base + 0x06
+        code[0x00:0x06] = bytes.fromhex("487a0004 4e75")
+        code[0x06:0x0C] = bytes.fromhex("48e7c000 4e75")  # movem.l d0-d1,-(sp) ; rts
+
+        from centris.m68k.analyze import Analysis
+        prog = self.FlatProgram(base, code)
+        functions = Analysis(prog, switch_helpers={}).run()
+
+        self.assertIn(func, functions)
+        self.assertTrue(functions[func].weak)
+
+    def test_frameless_weak_callback_needs_extra_entries(self):
+        base = 0x20000
+        code = bytearray(0x20)
+        func = base + 0x06
+        code[0x00:0x06] = bytes.fromhex("487a0004 4e75")
+        code[0x06:0x0A] = bytes.fromhex("7000 4e75")  # moveq #0,d0 ; rts
+
+        from centris.m68k.analyze import Analysis
+        prog = self.FlatProgram(base, code)
+        self.assertNotIn(func, Analysis(prog, switch_helpers={}).run())
+        functions = Analysis(prog, switch_helpers={}).run(extra_entries=[func])
+        self.assertIn(func, functions)
+        self.assertFalse(functions[func].weak)
+
 
 class RuntimeSemanticsTest(unittest.TestCase):
     def test_sysenvirons_clears_only_the_classic_record_size(self):

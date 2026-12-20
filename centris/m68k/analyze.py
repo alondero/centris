@@ -252,6 +252,105 @@ class Analysis:
         target = (ea.addr + index * ea.xscale) & 0xFFFFFFFF
         return target if self.prog.segment_at(target) else None
 
+    # ---- weak-entry plausibility ---------------------------------------------------
+    def _bytes_at(self, addr, count):
+        seg = self.prog.segment_at(addr)
+        if seg is None:
+            return b""
+        off = addr - seg.base
+        if off < 0 or off >= len(seg.data):
+            return b""
+        return bytes(seg.data[off:off + count])
+
+    @staticmethod
+    def _printable(byte):
+        return 0x20 <= byte <= 0x7E or byte in (0x09, 0x0A, 0x0D)
+
+    def _looks_like_inline_data(self, addr):
+        """Spot embedded strings and padding that happen to decode as instructions."""
+        data = self._bytes_at(addr, 256)
+        if not data:
+            return False
+        # Pascal string: one-byte length prefix followed by printable characters.
+        n = data[0]
+        if 1 <= n <= len(data) - 1 and all(self._printable(b) for b in data[1:1 + n]):
+            return True
+        # Two-byte big-endian length prefix.
+        if len(data) >= 2:
+            n = (data[0] << 8) | data[1]
+            if 1 <= n <= len(data) - 2 and all(self._printable(b) for b in data[2:2 + n]):
+                return True
+        # Zero or 0xFF padding.
+        return len(data) >= 4 and (not any(data[:4]) or all(b == 0xFF for b in data[:4]))
+
+    @staticmethod
+    def _is_register_save(ins):
+        if ins.op == "movem":
+            mask, to_regs = ins.extra
+            return (mask != 0 and not to_regs and ins.dst is not None
+                    and ins.dst.mode == "pd" and ins.dst.reg == 7)
+        if ins.op == "move" and ins.sz == 4 and ins.dst is not None and ins.dst.mode == "pd":
+            return (ins.dst.reg == 7 and ins.src is not None
+                    and ins.src.mode in ("dn", "an") and ins.src.reg != 7)
+        return False
+
+    @staticmethod
+    def _is_stack_adjust(ins):
+        if ins.op in ("addqa", "subqa"):
+            return (ins.dst is not None and ins.dst.mode == "an" and ins.dst.reg == 7
+                    and ins.src is not None and ins.src.mode == "imm" and ins.src.imm <= 64)
+        return (ins.op == "lea" and ins.sz == 4 and ins.src is not None and ins.dst is not None
+                and ins.src.mode == "d16" and ins.src.reg == 7
+                and ins.dst.mode == "an" and ins.dst.reg == 7)
+
+    def _already_in_function(self, addr):
+        return any(not f.weak and (addr in f.insns or addr in f.branch_targets or addr in f.return_points)
+                   for f in self.functions.values())
+
+    def _valid_weak_call_target(self, addr):
+        """A direct call from an accepted weak function is code evidence even when frameless."""
+        return (not addr & 1 and self.prog.segment_at(addr) is not None
+                and not self._already_in_function(addr))
+
+    def _plausible_weak_entry(self, addr):
+        """Conservative filter for speculative entries (PC-relative refs and indirect calls)."""
+        if addr & 1 or self.prog.segment_at(addr) is None:
+            return False
+        if self._already_in_function(addr) or self._looks_like_inline_data(addr):
+            return False
+        a = addr
+        for _ in range(4):
+            try:
+                ins = self.dec.decode(a)
+            except DecodeError:
+                return False
+            if ins.op == "link" or self._is_register_save(ins):
+                return True
+            if not self._is_stack_adjust(ins):
+                return False
+            a += ins.length
+        return False
+
+    def _prune_weak_functions(self):
+        """Drop weak functions that overlap a real function or fall through into one."""
+        entries = list(self.functions.items())
+        strong = [(addr, f) for addr, f in entries if not f.weak]
+        weak = [(addr, f) for addr, f in entries if f.weak]
+        drop = set()
+        for entry, f in weak:
+            for other_addr, other in strong:
+                if (entry in other.insns or entry in other.branch_targets or entry in other.return_points
+                        or other_addr in f.insns or not f.insns.keys().isdisjoint(other.insns)):
+                    drop.add(entry)
+                    break
+            else:
+                for other_addr, _ in weak:
+                    if other_addr != entry and other_addr in f.insns:
+                        drop.add(entry)
+                        break
+        for entry in drop:
+            del self.functions[entry]
+
     # ---- descent ------------------------------------------------------------------
     def build_function(self, entry, weak=False):
         f = Function(entry, weak)
@@ -350,14 +449,21 @@ class Analysis:
                     pending.append(c)
         done = set()
         while True:
-            todo = sorted((self.weak_candidates | weak_calls(self)) - done - set(self.functions))
+            speculative = self.weak_candidates - done - set(self.functions)
+            direct = weak_calls(self) - done - set(self.functions)
+            todo = sorted(speculative | direct)
             if not todo:
                 break
             for e in todo:
                 done.add(e)
-                self.build_function(e, weak=True)
+                if e in direct:
+                    if self._valid_weak_call_target(e):
+                        self.build_function(e, weak=True)
+                elif self._plausible_weak_entry(e):
+                    self.build_function(e, weak=True)
         for e in [e for e, f in self.functions.items() if f.weak and f.errors]:
             del self.functions[e]
+        self._prune_weak_functions()
         return self.functions
 
 
