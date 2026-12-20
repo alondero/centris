@@ -342,6 +342,20 @@ int text_width(int family, int size, int face, const uint8_t *s, int n) {
     return w;
 }
 
+void text_wrap_line(int family, int size, int face, const uint8_t *s, int start, int n, int width,
+                    int *end, int *next) {
+    int j = start, last_space = -1;
+    while (j < n && s[j] != '\r') {
+        if (j > start && text_width(family, size, face, s + start, j - start + 1) > width) break;
+        if (s[j] == ' ') last_space = j;
+        j++;
+    }
+    if (j < n && s[j] == '\r') *end = j;
+    else if (j < n && last_space > start) *end = last_space;
+    else *end = j;
+    *next = *end < n && (s[*end] == '\r' || s[*end] == ' ') ? *end + 1 : *end;
+}
+
 void font_info(int family, int size, int face, int *ascent, int *descent, int *widMax, int *leading) {
     const Strike *st = font_strike(family, size, face);
     if (ascent) *ascent = st->ascent;

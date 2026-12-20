@@ -256,6 +256,8 @@ const Strike *font_strike(int family, int size, int face);
 uint32_t mac_roman_unicode(int byte);
 int mac_roman_from_unicode(uint32_t cp);
 int text_width(int family, int size, int face, const uint8_t *s, int n);
+void text_wrap_line(int family, int size, int face, const uint8_t *s, int start, int n, int width,
+                    int *end, int *next);
 int ctx_draw_text(DrawCtx *c, int h, int v, const uint8_t *s, int n, int family, int size, int face,
                   int mode);
 void font_info(int family, int size, int face, int *ascent, int *descent, int *widMax, int *leading);

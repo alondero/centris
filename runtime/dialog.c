@@ -78,17 +78,10 @@ void text_box(DrawCtx *c, Rect r, const uint8_t *s, int n, int font, int size, i
     int lh = asc + desc + lead, y = r.top + asc, w = r.right - r.left;
     int i = 0;
     while (i < n && y - asc < r.bottom) {
-        int line_end = i, last_break = -1, j = i;
-        while (j < n && s[j] != '\r') {
-            if (text_width(font, size, face, s + i, j - i + 1) > w && j > i) break;
-            if (s[j] == ' ') last_break = j;
-            j++;
-        }
-        if (j < n && s[j] != '\r' && last_break > i) line_end = last_break;
-        else line_end = j;
+        int line_end, next;
+        text_wrap_line(font, size, face, s, i, n, w, &line_end, &next);
         ctx_draw_text(c, r.left, y, s + i, line_end - i, font, size, face, 1);
-        i = line_end;
-        if (i < n && (s[i] == '\r' || s[i] == ' ')) i++;
+        i = next;
         y += lh;
     }
 }

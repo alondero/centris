@@ -424,6 +424,7 @@ void event_register(void);
 void dialog_register(void);
 void ctl_register(void);
 void te_register(void);
+void te_text_box(uint32_t port, uint32_t text, int len, Rect box, int just);
 void list_register(void);
 void sound_register(void);
 void file_register(void);
