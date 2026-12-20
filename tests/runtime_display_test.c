@@ -729,6 +729,83 @@ static void test_palette_usage_and_aliasing(void) {
     wm_dispose(win, 1);
 }
 
+static int ctab_color_count(uint32_t ctab, uint32_t rgb) {
+    int count = 0;
+    for (int i = 0; i < 256; i++)
+        if (qd_raw_to_rgb(8, ctab, (uint32_t)i) == rgb) count++;
+    return count;
+}
+
+static uint32_t new_animated_palette(uint32_t rgb) {
+    uint32_t pal = call_trap(0xAA91, 'L', "WLWW", 1, 0, 0x0004, 0);
+    uint32_t scratch = mm_new_ptr(8);
+    rgb_to_mac(rgb, scratch);
+    call_trap(0xAA9C, 'V', "LWL", pal, 0, scratch);
+    mm_dispose_ptr(scratch);
+    return pal;
+}
+
+static void test_palette_front_window_activation(void) {
+    CHECK_EQ(display_depth(), 8);
+    uint32_t front = wm_new_window(0, mkrect(40, 40, 200, 200), "front palette", 1, 0,
+                                   0xFFFFFFFFu, 0, 0, 1);
+    uint32_t hidden = wm_new_window(0, mkrect(60, 60, 220, 220), "hidden palette", 0, 0,
+                                    0xFFFFFFFFu, 0, 0, 1);
+    CHECK(front != 0);
+    CHECK(hidden != 0);
+    CHECK_EQ(wm_front(), front);
+
+    const uint32_t front_rgb = 0x123456;
+    const uint32_t hidden_rgb = 0x654321;
+    uint32_t front_pal = new_animated_palette(front_rgb);
+    uint32_t hidden_pal = new_animated_palette(hidden_rgb);
+    CHECK(front_pal != 0);
+    CHECK(hidden_pal != 0);
+    uint32_t ctab = qd_display_ctab();
+
+    call_trap(0xAA95, 'V', "LLB", front, front_pal, 1);
+    CHECK_EQ(ctab_color_count(ctab, front_rgb), 1);
+    CHECK_EQ(ctab_color_count(ctab, hidden_rgb), 0);
+
+    call_trap(0xAA95, 'V', "LLB", hidden, hidden_pal, 1);
+    CHECK_EQ(ctab_color_count(ctab, front_rgb), 1);
+    CHECK_EQ(ctab_color_count(ctab, hidden_rgb), 0);
+
+    call_trap(0xAA95, 'V', "LLB", front, front_pal, 0);
+    CHECK_EQ(ctab_color_count(ctab, front_rgb), 1);
+    CHECK_EQ(ctab_color_count(ctab, hidden_rgb), 0);
+
+    wm_show(hidden, 1);
+    CHECK_EQ(wm_front(), hidden);
+    CHECK_EQ(ctab_color_count(ctab, front_rgb), 0);
+    CHECK_EQ(ctab_color_count(ctab, hidden_rgb), 1);
+
+    wm_show(hidden, 0);
+    CHECK_EQ(wm_front(), front);
+    CHECK_EQ(ctab_color_count(ctab, front_rgb), 1);
+    CHECK_EQ(ctab_color_count(ctab, hidden_rgb), 0);
+
+    wm_show(hidden, 1);
+    wm_select(front);
+    CHECK_EQ(wm_front(), front);
+    CHECK_EQ(ctab_color_count(ctab, front_rgb), 1);
+    CHECK_EQ(ctab_color_count(ctab, hidden_rgb), 0);
+
+    wm_select(hidden);
+    CHECK_EQ(wm_front(), hidden);
+    CHECK_EQ(ctab_color_count(ctab, front_rgb), 0);
+    CHECK_EQ(ctab_color_count(ctab, hidden_rgb), 1);
+
+    wm_dispose(hidden, 1);
+    CHECK_EQ(wm_front(), front);
+    CHECK_EQ(ctab_color_count(ctab, front_rgb), 1);
+    CHECK_EQ(ctab_color_count(ctab, hidden_rgb), 0);
+
+    call_trap(0xAA93, 'V', "L", front_pal);
+    call_trap(0xAA93, 'V', "L", hidden_pal);
+    wm_dispose(front, 1);
+}
+
 static void test_palettes(void) {
     CHECK_EQ(display_depth(), 8);
     Rect bounds = display_bounds();
@@ -1104,6 +1181,7 @@ int main(void) {
     test_panel_rule();
     test_palette_allocation();
     test_palette_usage_and_aliasing();
+    test_palette_front_window_activation();
     test_palettes();
     test_popup_menu_select();
 #if RT_CPU_PPC

@@ -499,6 +499,7 @@ static void layout(void) {
         if (last_front && info(last_front) && npending < 16) pending[npending++] = (PendingAct){last_front, 0};
         if (f && npending < 16) pending[npending++] = (PendingAct){f, 1};
         last_front = f;
+        if (f) palette_activate(f);
     }
 }
 
