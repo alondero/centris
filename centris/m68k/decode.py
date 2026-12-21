@@ -408,6 +408,29 @@ class Decoder:
             dx, opm = (w >> 9) & 7, (w >> 6) & 7
             disp = s16(self._w())
             return insn(addr, "movep", 2 if opm in (4, 6) else 4, extra=(dx, reg, disp, opm >= 6))
+        if w in (0x0CFC, 0x0EFC):
+            ext1, ext2 = self._w(), self._w()
+            return insn(addr, "cas2", 2 if w == 0x0CFC else 4,
+                        extra=(ext1 & 7, (ext1 >> 6) & 7, (ext1 >> 12) & 0xF,
+                               ext2 & 7, (ext2 >> 6) & 7, (ext2 >> 12) & 0xF))
+        if (w & 0xF9C0) == 0x08C0 and (w >> 9) & 3:
+            sz = [0, 1, 2, 4][(w >> 9) & 3]
+            ext = self._w()
+            dst = self.ea(mode, reg, sz)
+            if dst.mode not in ("ind", "pi", "pd", "d16", "idx", "absidx", "aw", "al"):
+                raise DecodeError(f"bad cas ea {dst.mode}")
+            return insn(addr, "cas", sz, dst=dst, extra=(ext & 7, (ext >> 6) & 7))
+        if (w & 0xF9C0) == 0x00C0 and ((w >> 9) & 3) != 3:
+            sz = [1, 2, 4][(w >> 9) & 3]
+            ext = self._w()
+            if ext & 0x07FF:
+                raise DecodeError(f"bad cmp2 extension {ext:04x}")
+            selector = (ext >> 12) & 0xF
+            src = self.ea(mode, reg, sz)
+            if src.mode not in ("ind", "d16", "idx", "absidx", "aw", "al", "pcd", "pci"):
+                raise DecodeError(f"bad cmp2 ea {src.mode}")
+            return insn(addr, "chk2" if ext & 0x800 else "cmp2", sz, src=src,
+                        extra=(selector >> 3, selector & 7))
         bitops = ["btst", "bchg", "bclr", "bset"]
         if w & 0x100:
             t = (w >> 6) & 3
@@ -512,6 +535,9 @@ class Decoder:
         rx = (w >> 9) & 7
         opm = (w >> 6) & 7
         if line == 8:
+            if opm in (5, 6) and mode in (0, 1):
+                return insn(addr, "pack" if opm == 5 else "unpk",
+                            extra=(reg, rx, int(mode == 1), self._w()))
             if (w & 0x1F0) == 0x100:
                 return insn(addr, "sbcd", 1, extra=(reg, rx, bool(w & 8)))
             if opm == 3:
@@ -576,12 +602,29 @@ class Decoder:
                 opnum = (w >> 8) & 7
                 names = ["bftst", "bfextu", "bfchg", "bfexts", "bfclr", "bfffo", "bfset", "bfins"]
                 opname = names[opnum]
-                if opname != "bfclr":
-                    raise DecodeError(f"bitfield {opname}")
                 ext = self._w()
-                return Insn(addr, opname, 4, dst=self.ea(mode, reg, 4),
-                            extra=((ext >> 12) & 7, (ext >> 11) & 1, (ext >> 6) & 31,
-                                   (ext >> 5) & 1, ext & 31))
+                if ext & 0x8000:
+                    raise DecodeError(f"bad bitfield extension {ext:04x}")
+                dstreg = (ext >> 12) & 7
+                doff = (ext >> 11) & 1
+                offspec = (ext >> 6) & 31
+                dwid = (ext >> 5) & 1
+                widthspec = ext & 31
+                if doff and offspec & 0x18:
+                    raise DecodeError(f"bad bitfield offset extension {ext:04x}")
+                if dwid and widthspec & 0x18:
+                    raise DecodeError(f"bad bitfield width extension {ext:04x}")
+                if opname not in ("bfextu", "bfexts", "bfffo", "bfins") and dstreg:
+                    raise DecodeError(f"bad bitfield register extension {ext:04x}")
+                dst = self.ea(mode, reg, 4)
+                memory_modes = ("ind", "d16", "idx", "absidx", "aw", "al", "pcd", "pci")
+                if dst.mode != "dn" and dst.mode not in memory_modes:
+                    raise DecodeError(f"bad bitfield ea {dst.mode}")
+                if opname in ("bfchg", "bfclr", "bfset", "bfins") and dst.mode in ("pcd", "pci"):
+                    raise DecodeError(f"bad bitfield destination ea {dst.mode}")
+                return Insn(addr, opname, 4, dst=dst,
+                            extra=(dstreg, doff, offspec & 7 if doff else offspec,
+                                   dwid, widthspec & 7 if dwid else widthspec))
             kind = kinds[(w >> 9) & 3]
             d = "l" if w & 0x100 else "r"
             return Insn(addr, kind + d, 2, EA("imm", imm=1), self.ea(mode, reg, 2))
