@@ -251,9 +251,11 @@ void t_MovePortTo(uint32_t op) {
         return;
     }
     Rect pr = rd_rect(port + PORT_RECT);
-    int dh = h - pr.left, dv = v - pr.top;
-    wr_rect(port + PORT_RECT, rect_offset(pr, dh, dv));
-    rgn_offset(RD32(port + PORT_VIS), dh, dv);
+    uint32_t bm = port_is_color(port) ? deref(RD32(port + CPORT_PIXMAP)) : port + 2;
+    Rect b = rd_rect(bm + 6);
+    int dl = (pr.left - h) - b.left;
+    int dt = (pr.top - v) - b.top;
+    wr_rect(bm + 6, rect_offset(b, dl, dt));
 }
 
 static long double rd_ext80(uint32_t a) {

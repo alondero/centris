@@ -133,8 +133,8 @@ const uint32_t rt_toc_base = 0;
 const char *const rt_import_names[] = {
     "AddPt", "AllocCursor", "AllowPurgePixels", "AngleFromSlope", "BackPat",
     "BackPixPat", "BitMapToRegion", "CTabChanged", "CalcCMask",
-    "CalcMask", "CharExtra", "CharWidth", "ClosePicture",
-    "ClosePort", "ColorBit", "CopyBits", "CopyDeepMask",
+    "CalcMask", "CharExtra", "CharWidth", "ClipRect",
+    "ClosePicture", "ClosePort", "ColorBit", "CopyBits", "CopyDeepMask",
     "CopyMask", "CopyPixPat", "CopyRgn", "DeltaPoint",
     "DeviceLoop", "DiffRgn", "DisposPictInfo", "DisposeCCursor",
     "DisposeCTable", "DisposeGDevice", "DisposeGWorld", "DisposePictInfo",
@@ -1703,6 +1703,69 @@ static void test_port_geometry(void) {
     mm_dispose_ptr(out); mm_dispose_ptr(rp);
 }
 
+static void test_move_port_to(void) {
+    uint32_t port = mm_new_ptr(PORT_SIZE);
+    call_trap(0xAA00, 'V', "L", port);
+    CHECK(port != 0 && port_is_color(port));
+    CHECK_EQ(qd_port(), port);
+
+    call_trap(0xA876, 'V', "WW", 100, 80);
+    uint32_t clipr = put_rect(mm_new_ptr(8), mkrect(0, 0, 80, 100));
+    call_trap(0xA87B, 'V', "L", clipr);
+
+    uint32_t pm = RD32(port + CPORT_PIXMAP);
+    uint32_t pmp = deref(pm);
+    Rect pr0 = rd_rect(port + PORT_RECT);
+    Rect vis0 = rgn_bbox(RD32(port + PORT_VIS));
+    Rect clip0 = rgn_bbox(RD32(port + PORT_CLIP));
+
+    uint32_t original[64];
+    Surface ps = port_surface(port);
+    uint32_t sentinel = qd_rgb_to_raw(ps.depth, ps.ctab, 0x0000FF);
+    for (int y = 0; y < 8; y++)
+        for (int x = 0; x < 8; x++) {
+            original[y * 8 + x] = qd_surface_get_raw(&ps, 600 + x, 88 + y);
+            qd_surface_put_raw(&ps, 600 + x, 88 + y, sentinel);
+        }
+
+    call_trap(0xA877, 'V', "WW", 600, 88);
+    Rect pr = rd_rect(port + PORT_RECT);
+    CHECK(pr.top == pr0.top && pr.left == pr0.left && pr.bottom == pr0.bottom && pr.right == pr0.right);
+    Rect vis = rgn_bbox(RD32(port + PORT_VIS));
+    CHECK(vis.top == vis0.top && vis.left == vis0.left && vis.bottom == vis0.bottom && vis.right == vis0.right);
+    Rect clip = rgn_bbox(RD32(port + PORT_CLIP));
+    CHECK(clip.top == clip0.top && clip.left == clip0.left && clip.bottom == clip0.bottom && clip.right == clip0.right);
+    Rect pb = rd_rect(pmp + 6);
+    CHECK(pb.top == -88 && pb.left == -600 && pb.bottom == 512 && pb.right == 200);
+
+    uint32_t fg_red = make_rgb_ptr(0xFF0000);
+    call_trap(0xAA14, 'V', "L", fg_red);
+    uint32_t spix = mm_new_ptr(8);
+    memset(mem + spix, 0xFF, 8);
+    uint32_t sbm = make_bitmap_rec(spix, 1, mkrect(0, 0, 8, 8));
+    uint32_t srp = put_rect(mm_new_ptr(8), mkrect(0, 0, 8, 8));
+    uint32_t drp = put_rect(mm_new_ptr(8), mkrect(0, 0, 8, 8));
+    call_trap(0xA8EC, 'V', "LLLLWL", sbm, pmp, srp, drp, 0, 0);
+
+    ps = port_surface(port);
+    uint32_t want = qd_rgb_to_raw(ps.depth, ps.ctab, 0xFF0000);
+    int drawn = 0;
+    for (int y = 0; y < 8; y++)
+        for (int x = 0; x < 8; x++)
+            if (display_draw_raw(600 + x, 88 + y) == want) drawn++;
+    CHECK_EQ(drawn, 64);
+
+    Surface scr = {display_draw_page(), display_row_bytes(), display_depth(), display_bounds(), 0};
+    for (int y = 0; y < 8; y++)
+        for (int x = 0; x < 8; x++)
+            qd_surface_put_raw(&scr, 600 + x, 88 + y, original[y * 8 + x]);
+
+    call_trap(0xAA02, 'V', "L", port);
+    call_trap(0xA873, 'V', "L", 0);
+    mm_dispose_ptr(drp); mm_dispose_ptr(srp); mm_dispose_ptr(sbm); mm_dispose_ptr(spix);
+    mm_dispose_ptr(fg_red); mm_dispose_ptr(clipr); mm_dispose_ptr(port);
+}
+
 static void test_devices_and_gray(void) {
     uint32_t main_gd = qd_get_device_list();
     CHECK(main_gd != 0);
@@ -3156,11 +3219,22 @@ static void ppc_test_geometry(void) {
     q = rd_pt(pt);
     CHECK_EQ(q.v, 5);
     CHECK_EQ(q.h, 10);
+    put_rect(rp, mkrect(4, 2, 6, 8));
+    import_call("ClipRect", 'V', "L", rp);
     import_call("MovePortTo", 'V', "WW", 2, 4);
     pr = rd_rect(port + PORT_RECT);
-    CHECK(pr.top == 4 && pr.left == 2 && pr.bottom == 8 && pr.right == 10);
+    CHECK(pr.top == 3 && pr.left == 1 && pr.bottom == 7 && pr.right == 9);
+    pb = rd_rect(deref(pm) + 6);
+    CHECK(pb.top == -1 && pb.left == -1 && pb.bottom == 7 && pb.right == 15);
     vis = rgn_bbox(RD32(port + PORT_VIS));
-    CHECK(vis.top == 4 && vis.left == 2 && vis.bottom == 12 && vis.right == 18);
+    CHECK(vis.top == 3 && vis.left == 1 && vis.bottom == 11 && vis.right == 17);
+    Rect clip = rgn_bbox(RD32(port + PORT_CLIP));
+    CHECK(clip.top == 4 && clip.left == 2 && clip.bottom == 6 && clip.right == 8);
+    wr_pt(pt, (Point){3, 1});
+    import_call("LocalToGlobal", 'V', "L", pt);
+    q = rd_pt(pt);
+    CHECK_EQ(q.v, 4);
+    CHECK_EQ(q.h, 2);
     import_call("DisposeGWorld", 'V', "L", port);
 
     /* Point and rectangle helpers. */
@@ -4369,6 +4443,7 @@ int main(void) {
     test_seed_bitmaps();
     test_seed_colour();
     test_std_traps();
+    test_move_port_to();
     test_port_geometry();
     test_devices_and_gray();
     test_cursors();
