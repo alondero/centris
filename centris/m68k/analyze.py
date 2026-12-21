@@ -188,7 +188,7 @@ class Analysis:
 
     def pc_index_jump_table(self, jmp_addr, ea):
         """Recognise cmp.w #N,Dn ; bhi default ; add.w Dn,Dn ;
-        move.w table(pc,Dn),Dn ; jmp table(pc,Dn)."""
+        move.w table(pc,Dn),Dn ; jmp table(pc,Dn), with or without the bounds check."""
         if ea.mode != "pci" or ea.xscale != 1 or not ea.xreg or not ea.xreg.startswith("d"):
             return None
 
@@ -229,9 +229,11 @@ class Analysis:
                 # BCC/BHS branches out when index >= bound, so bound is one past the end.
                 count = bound + 1 if br.cond == "hi" else bound
                 break
-        if bound is None or bound > 1024 or count is None or count <= 0:
-            return None
         table = ea.addr
+        if bound is None:
+            return self.unbounded_pc_index_table(table)
+        if bound > 1024 or count is None or count <= 0:
+            return None
         targets = []
         for i in range(count):
             word = self.prog.read16(table + 2 * i)
@@ -242,6 +244,25 @@ class Analysis:
                 return None
             targets.append(target)
         return targets
+
+    def unbounded_pc_index_table(self, table):
+        """Targets of a compact table with no bounds check: its entries run up to the lowest case body.
+
+        A zero entry marks an unused case. Returns None when the entries do not fit that shape."""
+        targets, end, a = [], None, table
+        while a < (table + 2048 if end is None else end):
+            word = self.prog.read16(a)
+            if word is None:
+                return None
+            off = s16(word)
+            if off:
+                target = table + off
+                if off < 0 or off & 1 or self.prog.segment_at(target) is None:
+                    return None
+                targets.append(target)
+                end = target if end is None else min(end, target)
+            a += 2
+        return targets if end == a else None
 
     def constant_pc_index_target(self, jmp_addr, ea):
         if ea.mode != "pci" or not ea.xreg or not ea.xreg.startswith("d"):

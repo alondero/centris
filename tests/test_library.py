@@ -3122,6 +3122,33 @@ class M68kAnalysisTest(unittest.TestCase):
         for target in (base + 0x20, base + 0x30, base + 0x40):
             self.assertIn(target, f.branch_targets)
 
+    def unbounded_jump_table(self, words, size=0x80):
+        # add.w d0,d0; move.w table(pc,d0),d0; jmp table(pc,d0): no compare, so the table sizes itself.
+        base = 0x20000
+        code = bytearray(b"\x4e\x75" * (size // 2))
+        code[0x00:0x0A] = bytes.fromhex("d040 303b0006 4efb0002")
+        code[0x0A:0x0A + 2 * len(words)] = b"".join(struct.pack(">H", w) for w in words)
+        functions = Analysis(self.FlatProgram(base, code), switch_helpers={}).run()
+        return functions[base].jump_tables.get(base + 0x06), base + 0x0A, functions[base]
+
+    def test_pc_indexed_jump_table_without_a_bound_ends_at_its_first_case(self):
+        targets, table, f = self.unbounded_jump_table([0x0C, 0x0C, 0, 0, 0x1E, 0x2E])
+        self.assertEqual(targets, [table + 0x0C, table + 0x0C, table + 0x1E, table + 0x2E])
+        for target in targets:
+            self.assertIn(target, f.branch_targets)
+            self.assertIn(target, f.insns)
+
+    def test_pc_indexed_jump_table_without_a_bound_rejects_implausible_entries(self):
+        for name, words in {
+            "odd offset": [0x08, 0x0B, 0x10, 0x12],
+            "case before the table": [0x08, 0xFFF0, 0x10, 0x12],
+            "case outside the segment": [0x08, 0x4000, 0x10, 0x12],
+            "case inside the entries already read": [0x08, 0x10, 0x02, 0x12],
+            "no case at all": [0] * 0x3B,
+        }.items():
+            with self.subTest(name):
+                self.assertIsNone(self.unbounded_jump_table(words)[0])
+
     def test_constant_pc_indexed_jump_is_a_branch_target(self):
         base = 0x20000
         code = bytearray(0x20)
