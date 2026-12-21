@@ -798,24 +798,45 @@ static void blit(HostWin *hw) {
 }
 
 #else
+static void fill_gutter(HDC dc, const RECT *cr, int l, int t, int r, int b, HBRUSH bg) {
+    RECT area = {l, t, r, b}, out;
+    if (area.right <= area.left || area.bottom <= area.top) return;
+    if (IntersectRect(&out, &area, cr)) FillRect(dc, &out, bg);
+}
+
+/* Paint only the margins around the presented pixels. Clearing the whole client first makes the
+ * game screen flash the background colour whenever frames are presented faster than the display
+ * refresh. */
 static void blit(HostWin *hw, HDC dc) {
     RECT cr;
     GetClientRect(hw->hwnd, &cr);
     HBRUSH bg = CreateSolidBrush(hw->fullscreen ? RGB(0, 0, 0) : RGB(240, 240, 240));
-    FillRect(dc, &cr, bg);
-    DeleteObject(bg);
-    if (!hw->pixels || hw->pw <= 0 || hw->ph <= 0) return;
+    int dx = 0, dy = 0, dw = 0, dh = 0;
+    if (!hw->pixels || hw->pw <= 0 || hw->ph <= 0 || !dest_rect(hw, cr, &dx, &dy, &dw, &dh)) {
+        FillRect(dc, &cr, bg);
+        DeleteObject(bg);
+        return;
+    }
     int n = hw->pw * hw->ph;
     if (n > hw->conv_cap) {
         free(hw->conv);
         hw->conv = (uint32_t *)malloc(sizeof(uint32_t) * (size_t)n);
-        if (!hw->conv) { hw->conv_cap = 0; return; }
+        if (!hw->conv) {
+            hw->conv_cap = 0;
+            FillRect(dc, &cr, bg);
+            DeleteObject(bg);
+            return;
+        }
         hw->conv_cap = n;
     }
     int depth = hw->depth ? hw->depth : 32;
     int row_bytes = 0;
     const uint8_t *pixels = host_pixel_base(hw, depth, &row_bytes);
-    if (!pixels) return;
+    if (!pixels) {
+        FillRect(dc, &cr, bg);
+        DeleteObject(bg);
+        return;
+    }
     qd_decode_rows(depth, hw->ctab, pixels, row_bytes, hw->pw, hw->ph, hw->conv);
     if (wm_overlay_active()) {
         for (int y = 0; y < hw->ph; y++) {
@@ -826,8 +847,15 @@ static void blit(HostWin *hw, HDC dc) {
             }
         }
     }
-    int dx = 0, dy = 0, dw = hw->pw * scale, dh = hw->ph * scale;
-    if (!dest_rect(hw, cr, &dx, &dy, &dw, &dh)) return;
+    int x0 = dx > cr.left ? dx : cr.left;
+    int y0 = dy > cr.top ? dy : cr.top;
+    int x1 = dx + dw < cr.right ? dx + dw : cr.right;
+    int y1 = dy + dh < cr.bottom ? dy + dh : cr.bottom;
+    fill_gutter(dc, &cr, cr.left, cr.top, x0, cr.bottom, bg);
+    fill_gutter(dc, &cr, x1, cr.top, cr.right, cr.bottom, bg);
+    fill_gutter(dc, &cr, x0, cr.top, x1, y0, bg);
+    fill_gutter(dc, &cr, x0, y1, x1, cr.bottom, bg);
+    DeleteObject(bg);
     BITMAPINFO bi;
     memset(&bi, 0, sizeof bi);
     bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
