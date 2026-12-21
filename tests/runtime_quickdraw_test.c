@@ -1636,6 +1636,60 @@ static void test_frame_pen_size(void) {
     mm_dispose_ptr(out);
 }
 
+/* ---- colour matching on indexed surfaces ------------------------------------------------- */
+static void set_ctab_entry(uint32_t ctab, int i, uint16_t r, uint16_t g, uint16_t b) {
+    uint32_t at = deref(ctab) + 8 + (uint32_t)i * 8 + 2;
+    WR16(at, r);
+    WR16(at + 2, g);
+    WR16(at + 4, b);
+    WR32(deref(ctab), RD32(deref(ctab)) + 1);   /* ctSeed */
+}
+
+static void test_near_matches_on_indexed_surfaces(void) {
+    uint32_t rgbs[256];
+    for (int i = 0; i < 256; i++) rgbs[i] = 0x404040u + (uint32_t)i;
+    rgbs[0] = 0xFFFFFF;
+    rgbs[255] = 0x000000;
+    uint32_t ctab = make_ctab_rgbs(rgbs, 256);
+    set_ctab_entry(ctab, 8, 0x0000, 0x00FA, 0x0000);   /* nearly black */
+    set_ctab_entry(ctab, 9, 0x8000, 0x8000, 0x8000);   /* the same grey twice */
+    set_ctab_entry(ctab, 10, 0x8000, 0x8000, 0x8000);
+    CHECK_EQ(qd_rgb_to_raw(8, ctab, 0x000000), 255);
+    CHECK_EQ(qd_rgb_to_raw(8, ctab, 0xFFFFFF), 0);
+    CHECK_EQ(qd_rgb_to_raw(8, ctab, 0x808080), 9);
+
+    /* An almost white entry ahead of the exact one. */
+    set_ctab_entry(ctab, 0, 0xFFFF, 0xFF10, 0xFFFF);
+    set_ctab_entry(ctab, 20, 0xFFFF, 0xFFFF, 0xFFFF);
+    CHECK_EQ(qd_rgb_to_raw(8, ctab, 0xFFFFFF), 20);
+
+    /* Black that has been painted stays black when the nearly black entry is given a new colour. */
+    uint32_t main_gd = qd_get_device_list();
+    uint32_t out = mm_new_ptr(4), rp = put_rect(mm_new_ptr(8), mkrect(0, 0, 8, 8));
+    CHECK_EQ(new_gworld(out, 8, rp, ctab, 0, 0), 0);
+    uint32_t port = RD32(out);
+    set_gworld(port, main_gd);
+    fill_port_rgb(port, 0xFFFFFF);
+    call_trap(0xA89E, 'V', "");                         /* PenNormal */
+    call_trap(0xA862, 'V', "L", 33);                    /* ForeColor(blackColor) */
+    call_trap(0xA8A2, 'V', "L", rp);                    /* PaintRect */
+    uint32_t port_ctab = port_surface(port).ctab;
+    CHECK_EQ(get_rgb_pixel(port, 4, 4), 0x000000);
+    set_ctab_entry(port_ctab, 8, 0x3232, 0x0000, 0x0000);
+    CHECK_EQ(get_rgb_pixel(port, 4, 4), 0x000000);
+
+    /* The answer follows the table: the exact entry moves and the next lookup finds it. */
+    set_ctab_entry(ctab, 255, 0x7777, 0x7777, 0x7777);
+    set_ctab_entry(ctab, 30, 0x0000, 0x0000, 0x0000);
+    CHECK_EQ(qd_rgb_to_raw(8, ctab, 0x000000), 30);
+
+    set_gworld(0, main_gd);
+    dispose_gworld(port);
+    mm_dispose_ptr(rp);
+    mm_dispose_ptr(out);
+    mm_dispose_handle(ctab);
+}
+
 static void test_port_geometry(void) {
     uint32_t main_gd = qd_get_device_list();
     uint32_t out = mm_new_ptr(4), rp = mm_new_ptr(8);
@@ -4576,6 +4630,7 @@ int main(void) {
     test_std_traps();
     test_move_port_to();
     test_port_geometry();
+    test_near_matches_on_indexed_surfaces();
     test_inset_region();
     test_frame_pen_size();
     test_devices_and_gray();

@@ -149,11 +149,19 @@ void qd_decode_rows(int depth, uint32_t ctab, const uint8_t *base, int row_bytes
     }
 }
 
-typedef struct { uint32_t h, seed; int n; uint32_t rgb[256]; } CtabCache;
+enum { CTAB_RECENT = 256 };
+typedef struct {
+    uint32_t h, seed;
+    int n;
+    uint32_t rgb[256];
+    uint16_t rgb16[256][3];              /* full precision, for matching */
+    uint32_t recent_key[CTAB_RECENT];    /* answers of ctab_index: depth << 24 | rgb */
+    uint8_t recent_index[CTAB_RECENT];
+} CtabCache;
 static CtabCache ctcache[16];
 static int ctcache_next;
 
-static const CtabCache *ctab_load(uint32_t ctab, int depth) {
+static CtabCache *ctab_load(uint32_t ctab, int depth) {
     if (!ctab || !deref(ctab)) {
         if (depth > 8) depth = 8;
         if (!g_default_ctab[depth]) g_default_ctab[depth] = make_ctab(depth);
@@ -172,10 +180,15 @@ static const CtabCache *ctab_load(uint32_t ctab, int depth) {
     if (n < 0) n = 0;
     c->n = n;
     int device = (RD16(p + 4) & 0x8000) != 0;
-    for (int i = 0; i < 256; i++) c->rgb[i] = (i & 1) ? 0 : 0xFFFFFF;
+    memset(c->recent_key, 0, sizeof c->recent_key);
+    for (int i = 0; i < 256; i++) {
+        c->rgb[i] = (i & 1) ? 0 : 0xFFFFFF;
+        for (int k = 0; k < 3; k++) c->rgb16[i][k] = (i & 1) ? 0 : 0xFFFF;
+    }
     for (int i = 0; i < n; i++) {
         int v = device ? i : (RD16(p + 8 + i * 8) & 0xFF);
         c->rgb[v] = rgb_from_mac(p + 8 + i * 8 + 2);
+        for (int k = 0; k < 3; k++) c->rgb16[v][k] = (uint16_t)RD16(p + 8 + i * 8 + 2 + k * 2);
     }
     return c;
 }
@@ -183,16 +196,22 @@ static const CtabCache *ctab_load(uint32_t ctab, int depth) {
 uint32_t ctab_rgb(uint32_t ctab, int depth, int index) { return ctab_load(ctab, depth)->rgb[index & 0xFF]; }
 
 static int ctab_index(uint32_t ctab, int depth, uint32_t rgb) {
-    const CtabCache *c = ctab_load(ctab, depth);
+    CtabCache *c = ctab_load(ctab, depth);
+    uint32_t key = (uint32_t)depth << 24 | (rgb & 0xFFFFFF);
+    uint32_t slot = (rgb ^ rgb >> 7 ^ rgb >> 15) % CTAB_RECENT;
+    if (c->recent_key[slot] == key) return c->recent_index[slot];
+    /* Compare all 16 bits: an entry that only looks the same at 8 bits must not win over the
+     * exact one, because the program may give it another colour later. */
     int n = 1 << depth, best = 0;
-    int r = (rgb >> 16) & 0xFF, g = (rgb >> 8) & 0xFF, b = rgb & 0xFF;
-    int bd = 1 << 30;
+    int r = (int)((rgb >> 16) & 0xFF) * 0x101, g = (int)((rgb >> 8) & 0xFF) * 0x101, b = (int)(rgb & 0xFF) * 0x101;
+    int64_t bd = INT64_MAX;
     for (int i = 0; i < n; i++) {
-        uint32_t e = c->rgb[i];
-        int dr = r - (int)((e >> 16) & 0xFF), dg = g - (int)((e >> 8) & 0xFF), db = b - (int)(e & 0xFF);
-        int d = dr * dr + dg * dg + db * db;
+        int64_t dr = r - c->rgb16[i][0], dg = g - c->rgb16[i][1], db = b - c->rgb16[i][2];
+        int64_t d = dr * dr + dg * dg + db * db;
         if (d < bd) { bd = d; best = i; if (!d) break; }
     }
+    c->recent_key[slot] = key;
+    c->recent_index[slot] = (uint8_t)best;
     return best;
 }
 
