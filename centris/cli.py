@@ -1,9 +1,11 @@
 """Command line: python -m centris <command> ..."""
 import argparse
 import sys
+import time
 
 from . import build as build_mod
 from . import config, extract, runtime_check
+from . import render as render_mod
 from .formats import archive
 
 
@@ -37,6 +39,26 @@ def cmd_inspect(a):
     else:
         print("No 68k or PowerPC application found.")
     return 0
+
+
+def cmd_render(a):
+    started = time.time()
+    results, ok = render_mod.render(a.projects, update=a.update, only=a.only, build=not a.no_build,
+                                    source=a.source, platform=a.platform, skip_missing=a.skip_missing)
+    passed = sum(r.status == "pass" for r in results)
+    updated = sum(r.status == "update" for r in results)
+    skipped = sum(r.status == "skip" for r in results)
+    failed = sum(r.status == "fail" for r in results)
+    shots = sum(len(r.shots) for r in results)
+    parts = [f"{passed} project(s) passed"]
+    if updated:
+        parts.append(f"{updated} project(s) updated")
+    if skipped:
+        parts.append(f"{skipped} project(s) skipped")
+    if failed:
+        parts.append(f"{failed} project(s) failed")
+    print(f"{len(results)} project(s), {shots} screenshot(s): " + ", ".join(parts) + f" in {time.time() - started:.1f}s")
+    return 0 if ok else 1
 
 
 def cmd_survey(a):
@@ -83,10 +105,21 @@ def main(argv=None):
     n.add_argument("--app", help="the application inside the source, if there are several")
     n.set_defaults(fn=cmd_new)
 
+    r = sub.add_parser("render", help="run golden-screenshot regression scenes for one or more projects")
+    r.add_argument("projects", nargs="+", help="project folder(s) containing game.toml and tests/render/*.txt")
+    r.add_argument("--update", action="store_true", help="write produced screenshots as the new goldens")
+    r.add_argument("--platform", action="store_true",
+                   help="use <name>.<platform>.png goldens (with --update, write them)")
+    r.add_argument("--only", action="append", metavar="SCENE", help="run only this scene (repeatable)")
+    r.add_argument("--no-build", action="store_true", help="use the existing executable; do not rebuild")
+    r.add_argument("--source", help="your copy of the original game (one project only)")
+    r.add_argument("--skip-missing", action="store_true", help="skip projects whose original source is not available")
+    r.set_defaults(fn=cmd_render)
+
     a = ap.parse_args(argv)
     try:
         return a.fn(a)
-    except (config.ConfigError, extract.SourceError, build_mod.BuildError, LookupError) as e:
+    except (config.ConfigError, extract.SourceError, build_mod.BuildError, render_mod.RenderError, LookupError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
 

@@ -33,6 +33,7 @@ your copy of the game (.sit, disk image, ...)
 | `survey.py` | which Toolbox calls a game uses, and which the runtime lacks |
 | `scaffold.py` | `centris new` |
 | `testing.py` | test harness: build a game, run scripts, inspect screenshots |
+| `render.py` | golden-screenshot scenes: run scripts, compare PNG goldens, write pixel diffs |
 
 **The runtime (`runtime/`, C)** is compiled into every game.
 
@@ -182,4 +183,5 @@ or polls the clock (one millisecond per poll). The wall clock is never read, so 
 produces the same screenshots on any machine, which lets tests compare images exactly. Both the
 Win32 and POSIX hosts share the same script driver, input queue, virtual clock and BMP screenshot
 writer, so headless behaviour matches across Windows and Linux (system-font glyphs can differ
-because Windows uses GDI and Linux uses the system FreeType fonts).
+because Windows uses GDI and Linux uses the system FreeType fonts). `centris render` uses this for
+golden-screenshot regression scenes; per-platform goldens or ignored rectangles cover system text.

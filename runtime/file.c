@@ -253,9 +253,7 @@ static void finder_sidecar_path(const char *data_path, char *out, int max) {
 }
 
 static uint32_t mac_now(void) {
-    time_t t = time(NULL);
-    long long v = (long long)t + 2082844800LL;
-    return v < 0 ? 0 : (uint32_t)v;
+    return rt_mactime();
 }
 
 static uint32_t be32p(const uint8_t *p) {
@@ -1030,10 +1028,9 @@ static int16_t do_get_eof(HostFile *f, int32_t *eofp) {
     long cur = ftell(f->fp);
     if (fseek(f->fp, 0, SEEK_END) != 0) return ioErr;
     long end = ftell(f->fp);
-    fseek(f->fp, cur, SEEK_SET);
+    if (fseek(f->fp, cur, SEEK_SET) == 0) f->io_state = 0;
     if (end < 0) return ioErr;
     *eofp = (int32_t)end;
-    f->io_state = 0;
     return noErr;
 }
 
@@ -1048,8 +1045,7 @@ static int16_t do_set_eof(HostFile *f, int32_t size) {
     if (!f->fp) return ioErr;
     long cur = ftell(f->fp);
     int err = plat_fs_chsize(f->fp, (uint64_t)size);
-    if (cur >= 0) fseek(f->fp, cur, SEEK_SET);
-    f->io_state = 0;
+    if (cur >= 0 && fseek(f->fp, cur, SEEK_SET) == 0) f->io_state = 0;
     return (int16_t)err;
 }
 
@@ -2897,10 +2893,11 @@ static int16_t vref_for_dir(const char *dir) {
     for (int i = 0; i < MAXWD; i++) {
         if (wds[i].used) continue;
         memset(&wds[i], 0, sizeof wds[i]);
+        int vi = volume_for_host_dir(dir);
         wds[i].used = 1;
         wds[i].ref = (int16_t)(-100 - i);
-        wds[i].vol = 0;
-        wds[i].dir_id = id_for_path(0, dir, 1, 1);
+        wds[i].vol = vi;
+        wds[i].dir_id = id_for_path(vi, dir, 1, 1);
         snprintf(wds[i].path, sizeof wds[i].path, "%s", dir);
         return wds[i].ref;
     }
@@ -3020,10 +3017,14 @@ void ppc_fill_std_reply(uint32_t reply, const char *path, int replacing) {
 
     /* Enhanced Standard File returns a real volume reference and parent directory ID in the
      * embedded FSSpec (unlike the original SFReply's working-directory reference). */
-    char canonical[RT_PATH_MAX];
+    char canonical[RT_PATH_MAX], clean_root[RT_PATH_MAX];
     canonical_dir_copy(dir, canonical, sizeof canonical);
     int vol = volume_for_host_dir(canonical);
-    uint32_t parID = id_for_path(vol, canonical, 1, 1);
+    /* A file at the root of its volume always reports directory ID 2, regardless of how the
+     * host path's separators were written. */
+    const char *vroot = volume_root_path(vol);
+    path_clean_copy(vroot ? vroot : "", clean_root, sizeof clean_root);
+    uint32_t parID = path_eq(canonical, clean_root) ? 2 : id_for_path(vol, canonical, 1, 1);
     if (!parID) parID = 2;
 
     WR8(reply, 1);

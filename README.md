@@ -65,6 +65,9 @@ python -m venv .venv
 
 # Recompile, compile and link: writes ..\somegame\somegame.exe
 .venv\Scripts\python -m centris build ..\somegame
+
+# Run the project's golden-screenshot regression scenes (visual check after runtime changes)
+.venv\Scripts\python -m centris render ..\somegame
 ```
 
 On Linux the same commands use `python3` / `.venv/bin/python` and POSIX paths; the build writes

@@ -358,6 +358,8 @@ int plat_alert(int type, const char *title, const char *text,
                const char *const *buttons, int nbuttons, int default_button);
 void plat_sleep_ms(int ms);
 uint64_t plat_microseconds(void);
+/* Current Mac time in seconds since 1904; virtual time in headless runs. */
+uint32_t rt_mactime(void);
 void plat_clipboard_set(const char *mac_text, int n);
 int plat_clipboard_get(char **mac_text);
 void plat_screenshot(const char *path);

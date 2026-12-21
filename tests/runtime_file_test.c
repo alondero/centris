@@ -224,10 +224,33 @@ static void test_old_traps(const char *dir) {
     CHECK_EQ(RD32(pb + 40), 5u);
     CHECK(!memcmp(mem + buf, "world", 5));
 
+    /* A read immediately followed by a write on the same reference (no intervening SetFPos)
+     * must switch the host update stream to output mode. */
+    memset(mem + pb, 0, 128);
+    WR16(pb + 24, (uint16_t)ref);
+    WR32(pb + 32, buf);
+    WR32(pb + 36, 2);
+    memcpy(mem + buf, "!!", 2);
+    CHECK_EQ(call_pb(0xA003, pb, 0), 0); /* Write */
+    CHECK_EQ(RD32(pb + 40), 2u);
+
     memset(mem + pb, 0, 128);
     WR16(pb + 24, (uint16_t)ref);
     CHECK_EQ(call_pb(0xA011, pb, 0), 0); /* GetEOF */
-    CHECK_EQ(RD32(pb + 28), 11u);
+    CHECK_EQ(RD32(pb + 28), 13u);
+    memset(mem + pb, 0, 128);
+    WR16(pb + 24, (uint16_t)ref);
+    WR16(pb + 44, 1);
+    WR32(pb + 46, 11);
+    CHECK_EQ(call_pb(0xA044, pb, 0), 0); /* SetFPos */
+    memset(mem + pb, 0, 128);
+    WR16(pb + 24, (uint16_t)ref);
+    WR32(pb + 32, buf);
+    WR32(pb + 36, 2);
+    memset(mem + buf, 0, 16);
+    CHECK_EQ(call_pb(0xA002, pb, 0), 0); /* Read */
+    CHECK_EQ(RD32(pb + 40), 2u);
+    CHECK(!memcmp(mem + buf, "!!", 2));
     memset(mem + pb, 0, 128);
     WR16(pb + 24, (uint16_t)ref);
     WR32(pb + 28, 5);
@@ -978,6 +1001,8 @@ static void test_highlevel_dispatch(const char *dir) {
 }
 
 #if RT_CPU_PPC
+extern void ppc_custom_GetDateTime(void);
+
 static int import_index(const char *name) {
     for (int i = 0; i < rt_import_count; i++)
         if (!strcmp(rt_import_names[i], name)) return i;
@@ -1041,6 +1066,21 @@ static void test_ppc_imports(const char *dir) {
     ppc_call_import((unsigned)import_index("GetFPos"));
     CHECK_EQ((int32_t)ppc.r[3], 0);
     CHECK_EQ(RD32(posp), 4u);
+    /* FSRead immediately followed by FSWrite at the resulting position. */
+    ppc.r[3] = (uint32_t)(int16_t)ref; ppc.r[4] = 1; ppc.r[5] = 0;
+    ppc_call_import((unsigned)import_index("SetFPos"));
+    CHECK_EQ((int32_t)ppc.r[3], 0);
+    WR32(cnt, 2);
+    ppc.r[3] = (uint32_t)(int16_t)ref; ppc.r[4] = cnt; ppc.r[5] = wb;
+    ppc_call_import((unsigned)import_index("FSRead"));
+    CHECK_EQ((int32_t)ppc.r[3], 0);
+    CHECK_EQ(RD32(cnt), 2u);
+    CHECK(!memcmp(mem + wb, "ab", 2));
+    WR32(cnt, 2); memcpy(mem + wb, "XY", 2);
+    ppc.r[3] = (uint32_t)(int16_t)ref; ppc.r[4] = cnt; ppc.r[5] = wb;
+    ppc_call_import((unsigned)import_index("FSWrite"));
+    CHECK_EQ((int32_t)ppc.r[3], 0);
+    CHECK_EQ(RD32(cnt), 2u);
     ppc.r[3] = (uint32_t)(int16_t)ref; ppc.r[4] = 1; ppc.r[5] = 2;
     ppc_call_import((unsigned)import_index("SetFPos"));
     CHECK_EQ((int32_t)ppc.r[3], 0);
@@ -1050,6 +1090,18 @@ static void test_ppc_imports(const char *dir) {
     ppc.r[3] = (uint32_t)(int16_t)ref;
     ppc_call_import((unsigned)import_index("FSClose"));
     CHECK_EQ((int32_t)ppc.r[3], 0);
+    {
+        char pdata[16];
+        host_read(dir, "PpcFile", pdata, sizeof pdata);
+        CHECK(!strcmp(pdata, "abXY"));
+    }
+
+    /* GetDateTime follows the headless virtual clock instead of the host wall clock. */
+    uint32_t dtbuf = new_buf(4);
+    ppc.r[3] = dtbuf;
+    ppc_custom_GetDateTime();
+    CHECK_EQ(RD32(dtbuf), rt_mactime());
+    mm_dispose_ptr(dtbuf);
 
     /* old-style OpenRF/Rename/GetFInfo imports */
     pstr_at(name, "PpcFile");
@@ -1084,12 +1136,58 @@ static void test_ppc_imports(const char *dir) {
     ppc_call_import((unsigned)import_index("HDelete"));
     CHECK_EQ((int32_t)ppc.r[3], 0);
     CHECK(!host_exists(dir, "PpcRenamed"));
+
+    /* A StandardFileReply for a file in a subdirectory carries that subdirectory's ID, so
+     * FSpOpenDF on the returned FSSpec resolves the nested file instead of the volume root. */
+    char sub[1024], nested[1024];
+    snprintf(sub, sizeof sub, "%s/SubDir", dir);
+    CHECK_EQ(plat_fs_mkdir(sub), 0);
+    snprintf(nested, sizeof nested, "%s/SubDir/Inner", dir);
+    FILE *nf = fopen(nested, "wb");
+    CHECK(nf != NULL);
+    if (nf) { fwrite("inner", 1, 5, nf); fclose(nf); }
+    uint32_t reply = new_buf(128), nrefp = new_buf(4);
+    ppc_fill_std_reply(reply, nested, 0);
+    CHECK(RD32(reply + 8) > 2u);
+    ppc.r[3] = reply + 6; ppc.r[4] = 1; ppc.r[5] = nrefp;
+    ppc_call_import((unsigned)import_index("FSpOpenDF"));
+    CHECK_EQ((int32_t)ppc.r[3], 0);
+    if ((int32_t)ppc.r[3] == 0) {
+        ppc.r[3] = (uint32_t)(int16_t)RD16(nrefp);
+        ppc_call_import((unsigned)import_index("FSClose"));
+        CHECK_EQ((int32_t)ppc.r[3], 0);
+    }
+    mm_dispose_ptr(reply); mm_dispose_ptr(nrefp);
+
+    /* A file at the root of a secondary mounted volume keeps directory ID 2. */
+    char other[1024], otherfile[1024];
+    snprintf(other, sizeof other, "%s/OtherVol", dir);
+    CHECK_EQ(plat_fs_mkdir(other), 0);
+    snprintf(otherfile, sizeof otherfile, "%s/OtherVol/AtRoot", dir);
+    FILE *of = fopen(otherfile, "wb");
+    CHECK(of != NULL);
+    if (of) { fwrite("root", 1, 4, of); fclose(of); }
+    int16_t other_vref = 0;
+    CHECK_EQ(file_add_volume("OtherVol", other, &other_vref), 0);
+    CHECK(other_vref < -1);
+    uint32_t reply2 = new_buf(128);
+    ppc_fill_std_reply(reply2, otherfile, 0);
+    CHECK_EQ((int16_t)RD16(reply2 + 6), other_vref);
+    CHECK_EQ(RD32(reply2 + 8), 2u);
+    mm_dispose_ptr(reply2);
     (void)call_import;
     mm_dispose_ptr(spec); mm_dispose_ptr(name); mm_dispose_ptr(refp);
     mm_dispose_ptr(oldname); mm_dispose_ptr(newname); mm_dispose_ptr(cnt); mm_dispose_ptr(wb);
     mm_dispose_ptr(posp); mm_dispose_ptr(hinfo);
 }
 #endif
+
+static void test_headless_clock(void) {
+    uint32_t t0 = rt_mactime();
+    CHECK_EQ(t0, 2082844800u + plat_ticks() / 60);
+    plat_sleep_ms(1000);
+    CHECK(rt_mactime() >= t0 + 1u);
+}
 
 static void test_bit9_non_hfs_os_trap_fallback(void) {
     /* 0xA31E is NewPtrClear: bit 9 is an OS-trap modifier, not an HFS File Manager trap. */
@@ -1110,6 +1208,7 @@ int main(int argc, char **argv) {
     }
     rt_init(true, 1, NULL);
     plat_set_data_dir(argv[1]);
+    test_headless_clock();
     test_bit9_non_hfs_os_trap_fallback();
     test_old_traps(argv[1]);
     test_hfs_and_fsdispatch(argv[1]);
