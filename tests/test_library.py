@@ -592,10 +592,13 @@ void rt_fatal_at(uint32_t pc, const char *msg) { fprintf(stderr, "fatal %06X %s\
         def __init__(self):
             self.layout = Layout()
             self.switches = {}
+            self.glue = {}
+            self.tvector_stub = None
+            self.entry_set = set()
+            self.labels = set()
 
-        @staticmethod
-        def labels_for(func):
-            return set()
+        def labels_for(self, func):
+            return self.labels
 
     @staticmethod
     def X(op, rd=1, ra=2, rb=3, xo=0, rc=0):
@@ -610,8 +613,8 @@ void rt_fatal_at(uint32_t pc, const char *msg) { fprintf(stderr, "fatal %06X %s\
         return (op << 26) | (frt << 21) | (fra << 16) | (frb << 11) | (frc << 6) | (xo << 1) | rc
 
     @classmethod
-    def run_case(cls, words, body, declarations=""):
-        an = cls.AnalysisStub()
+    def run_case(cls, words, body, declarations="", analysis=None):
+        an = analysis if analysis is not None else cls.AnalysisStub()
         insns = [ppc_decode(i * 4, w) for i, w in enumerate(words)]
         func = {"entry": 0, "end": len(words) * 4, "insns": insns}
         generated = ppc_emit_function(an, func)
@@ -822,6 +825,9 @@ int main(void) {
             X(31, rd=3, ra=6, rb=0, xo=535),                  # lfsx f3, r6, r0
             X(31, rd=3, ra=6, rb=29, xo=663),                 # stfsx f3, r6, r29
             X(31, rd=4, ra=6, rb=25, xo=631),                 # lfdux f4, r6, r25
+            D(14, 0, 22, 0x1234),                             # addi r0, r22, 0x1234
+            X(31, rd=31, ra=22, rb=8, xo=725),                # stswi r31, r22, 8 (wraps r31->r0)
+            X(31, rd=31, ra=1, rb=8, xo=597),                 # lswi r31, r1, 8 (wraps r31->r0)
         ]
         body = r'''
     memset(&ppc, 0, sizeof ppc);
@@ -841,6 +847,10 @@ int main(void) {
     ppc.r[30] = 0x200400u; ppc.r[2] = 0x200410u;
     ppc.r[6] = 0x200400u; ppc.r[25] = 8u;
     ppc.r[17] = 4u; ppc.r[29] = 4u;
+    ppc.r[22] = 0x200600u; ppc.r[1] = 0x200620u;
+    ppc.r[31] = 0x11223344u;
+    WR32(0x200604u, 0xDEADBEEFu);
+    WR32(0x200620u, 0x11223344u); WR32(0x200624u, 0x55667788u);
     ppc.xer_so = 0u;
 ''' + "    %s();\n" % name + r'''
     if (ppc.r[4] != 0x44332211u) return 1;
@@ -868,6 +878,10 @@ int main(void) {
     if (ppc.r[30] != 0x200400u) return 23;      /* lfsu updated r30 (unchanged value) */
     if (ppc.r[2] != 0x200408u) return 24;       /* stfdu updated r2 */
     if (ppc.r[6] != 0x200408u) return 25;       /* lfdux updated r6 */
+    if (RD32(0x200600u) != 0x11223344u) return 26;
+    if (RD32(0x200604u) != 0x201834u) return 27; /* stswi wrapped r31->r0 */
+    if (ppc.r[31] != 0x11223344u) return 28;
+    if (ppc.r[0] != 0x55667788u) return 29;      /* lswi wrapped r31->r0 */
     return 0;
 '''
         # note: lwarx r18 executes before stwcx, so r18 holds the pre-store value
@@ -921,6 +935,165 @@ int main(void) {
 '''
         self.run_case([bclrl, addi, ret], body3)
 
+        def bc_word(bo, bi, bd, aa=0, lk=0):
+            return (16 << 26) | (bo << 21) | (bi << 16) | (bd & 0xFFFC) | (aa << 1) | lk
+
+        def b_word(li, aa=0, lk=0):
+            return (18 << 26) | (li & 0x03FFFFFC) | (aa << 1) | lk
+
+        # bcl (bc with LK=1) conditionally calls a function and falls through either way.
+        bcl_fn = bc_word(12, 0, 8, lk=1)
+        an_bcl = self.AnalysisStub()
+        an_bcl.entry_set = {8}
+        decl_bcl = "static int called;\nvoid fn_020008(void) { called++; }\n"
+        body4 = r'''
+    memset(&ppc, 0, sizeof ppc);
+    called = 0;
+    ppc.lr = 0x11112222u;
+    ppc.r[4] = 5u;
+    ppc.cr[0] = 0u;
+''' + "    %s();\n" % name + r'''
+    if (ppc.r[4] != 12u) return 1;
+    if (ppc.lr != 0x11112222u) return 2;
+    if (called != 0) return 3;
+    ppc.lr = 0x11112222u;
+    ppc.r[4] = 5u;
+    ppc.cr[0] = 8u;
+''' + "    %s();\n" % name + r'''
+    if (ppc.r[4] != 12u) return 4;
+    if (ppc.lr != 0x00020004u) return 5;
+    if (called != 1) return 6;
+    return 0;
+'''
+        self.run_case([bcl_fn, addi, ret], body4, declarations=decl_bcl, analysis=an_bcl)
+
+        # bcl 20,31,$+4 is the get-PC idiom: set LR to the next instruction and fall through.
+        getpc = bc_word(20, 31, 4, lk=1)
+        body5 = r'''
+    memset(&ppc, 0, sizeof ppc);
+    ppc.lr = 0x11112222u;
+    ppc.r[4] = 5u;
+''' + "    %s();\n" % name + r'''
+    if (ppc.lr != 0x00020004u) return 1;
+    if (ppc.r[4] != 12u) return 2;
+    return 0;
+'''
+        self.run_case([getpc, addi, ret], body5)
+
+        # aa=1 absolute branches resolve targets against CODE_BASE.
+        ba = b_word(0x00020008, aa=1)
+        bla = b_word(0x00020008, aa=1, lk=1)
+        an_abs = self.AnalysisStub()
+        an_abs.labels = {8}
+        an_abs.entry_set = {8}
+        decl_abs = "void fn_020008(void) { ppc.r[7] = 99u; }\n"
+        body6 = r'''
+    memset(&ppc, 0, sizeof ppc);
+    ppc.r[4] = 5u;
+''' + "    %s();\n" % name + r'''
+    if (ppc.r[4] != 5u) return 1;
+    return 0;
+'''
+        self.run_case([ba, addi, ret], body6, declarations=decl_abs, analysis=an_abs)
+        body7 = r'''
+    memset(&ppc, 0, sizeof ppc);
+    ppc.r[4] = 5u;
+''' + "    %s();\n" % name + r'''
+    if (ppc.lr != 0x00020004u) return 1;
+    if (ppc.r[7] != 99u) return 2;
+    if (ppc.r[4] != 12u) return 3;
+    return 0;
+'''
+        self.run_case([bla, addi, ret], body7, declarations=decl_abs, analysis=an_abs)
+
+        # With a low code base, absolute BC targets fit the 14-bit BD field: bcla conditional call
+        # and the bcla $+4 get-PC form.
+        an_low = self.AnalysisStub()
+        an_low.layout = Layout(CODE_BASE=0x1000)
+        an_low.entry_set = {8}
+        name_low = ppc_fname(an_low, 0)
+        bcla_fn = bc_word(12, 0, 0x1008, aa=1, lk=1)
+        decl_low = "static int called;\nvoid fn_001008(void) { called++; }\n"
+        body8 = r'''
+    memset(&ppc, 0, sizeof ppc);
+    called = 0;
+    ppc.lr = 0x11112222u;
+    ppc.r[4] = 5u;
+    ppc.cr[0] = 0u;
+''' + "    %s();\n" % name_low + r'''
+    if (ppc.r[4] != 12u) return 1;
+    if (ppc.lr != 0x11112222u) return 2;
+    if (called != 0) return 3;
+    ppc.lr = 0x11112222u;
+    ppc.r[4] = 5u;
+    ppc.cr[0] = 8u;
+''' + "    %s();\n" % name_low + r'''
+    if (ppc.r[4] != 12u) return 4;
+    if (ppc.lr != 0x00001004u) return 5;
+    if (called != 1) return 6;
+    return 0;
+'''
+        self.run_case([bcla_fn, addi, ret], body8, declarations=decl_low, analysis=an_low)
+        bcla_getpc = bc_word(20, 31, 0x1004, aa=1, lk=1)
+        body9 = r'''
+    memset(&ppc, 0, sizeof ppc);
+    ppc.lr = 0x11112222u;
+    ppc.r[4] = 5u;
+''' + "    %s();\n" % name_low + r'''
+    if (ppc.lr != 0x00001004u) return 1;
+    if (ppc.r[4] != 12u) return 2;
+    return 0;
+'''
+        self.run_case([bcla_getpc, addi, ret], body9, analysis=an_low)
+
+    def test_powerpc_bcl_targets_are_functions(self):
+        from centris.ppc.analyze import Analysis
+
+        blr = (19 << 26) | (20 << 21) | (16 << 1)
+
+        def run_analysis(words, layout):
+            code = struct.pack(">%dI" % len(words), *words)
+            data = struct.pack(">II", layout.CODE_BASE, layout.DATA_BASE)
+
+            class PefStub:
+                main_offset = 0
+                symbols = ()
+                loader_data = b""
+                reloc_instr_offset = 0
+                loader_strings_offset = 0
+
+                @staticmethod
+                def section_bytes(index):
+                    return code if index == 0 else data
+
+                @staticmethod
+                def decode_relocations(blob):
+                    return [], []
+
+            return Analysis(PefStub(), layout)
+
+        # A relative bcl target becomes a function entry; bcl 20,31,$+4 does not.
+        words = [
+            (16 << 26) | (12 << 21) | (0 << 16) | 16 | 1,      # bcl 12,0,+16
+            (16 << 26) | (20 << 21) | (31 << 16) | 4 | 1,      # bcl 20,31,$+4
+            blr, blr, blr,
+        ]
+        an = run_analysis(words, Layout())
+        self.assertEqual(an.entry_set, {0, 16})
+        self.assertEqual([f["entry"] for f in an.functions], [0, 16])
+        self.assertEqual([len(f["insns"]) for f in an.functions], [4, 1])
+
+        # Absolute bcla targets likewise become entries, and bcla $+4 does not.
+        low = Layout(CODE_BASE=0x1000)
+        words = [
+            (16 << 26) | (12 << 21) | (0 << 16) | 0x1010 | (1 << 1) | 1,   # bcla 12,0,0x1010,+16
+            (16 << 26) | (20 << 21) | (31 << 16) | 0x1008 | (1 << 1) | 1,  # bcla 20,31,0x1008,$+4
+            blr, blr, blr,
+        ]
+        an = run_analysis(words, low)
+        self.assertEqual(an.entry_set, {0, 16})
+        self.assertEqual([f["entry"] for f in an.functions], [0, 16])
+
     def test_powerpc_float_emit_executes(self):
         A = self.A
         name = ppc_fname(self.AnalysisStub(), 0)
@@ -943,6 +1116,8 @@ int main(void) {
             (63 << 26) | (20 << 21) | (4 << 11) | (26 << 1),    # frsqrte f20, f4
             (63 << 26) | (21 << 21) | (3 << 11) | (15 << 1),    # fctiwz f21, f3
             (63 << 26) | (22 << 21) | (2 << 11) | (14 << 1),    # fctiw f22, f2
+            (63 << 26) | (25 << 21) | (1 << 11) | (15 << 1),    # fctiwz f25, f1
+            (63 << 26) | (26 << 21) | (1 << 11) | (14 << 1),    # fctiw f26, f1
             (63 << 26) | (2 << 23) | (1 << 16) | (2 << 11),     # fcmpu cr2, f1, f2
             (63 << 26) | (1 << 21) | (38 << 1),                 # mtfsb1 1
             (63 << 26) | (1 << 21) | (70 << 1),                 # mtfsb0 1
@@ -981,6 +1156,18 @@ int main(void) {
     if ((uint32_t)(ppc.f[23] >> 32) != 0xFFF80000u) return 22;
     if (ppc.fpscr != 0x00001234u) return 23;        /* mtfsf/mtfsfi/mcrfs */
     if (ppc.cr[3] != 9u) return 24;                 /* mcrfs cr3, cr1 */
+    ppc_fs(1, NAN);
+    ''' + "    %s();\n" % name + r'''
+    if ((uint32_t)ppc.f[25] != 0x80000000u) return 25;
+    if ((uint32_t)ppc.f[26] != 0x80000000u) return 26;
+    ppc_fs(1, 1e30);
+    ''' + "    %s();\n" % name + r'''
+    if ((uint32_t)ppc.f[25] != 0x7FFFFFFFu) return 27;
+    if ((uint32_t)ppc.f[26] != 0x7FFFFFFFu) return 28;
+    ppc_fs(1, -1e30);
+    ''' + "    %s();\n" % name + r'''
+    if ((uint32_t)ppc.f[25] != 0x80000000u) return 29;
+    if ((uint32_t)ppc.f[26] != 0x80000000u) return 30;
     return 0;
 '''
         self.run_case(words, body)

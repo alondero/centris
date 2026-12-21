@@ -181,23 +181,20 @@ static inline uint32_t ppc_bswap32(uint32_t v) {
 static inline uint32_t ppc_bswap16(uint32_t v) {
     return ((v & 0x00FFu) << 8) | ((v & 0xFF00u) >> 8);
 }
-/* lsw/stsw: move n bytes between memory and consecutive registers starting at reg. */
+/* lsw/stsw: move n bytes between memory and consecutive registers starting at reg,
+ * wrapping the register number from r31 back to r0. */
 static inline void ppc_lsw(uint32_t ea, int reg, uint32_t n) {
     if (n == 0) return;
-    uint32_t limit = 32u - (uint32_t)reg;
     for (uint32_t i = 0; i < n; i++) {
-        uint32_t w = i >> 2;
-        if (w >= limit) break;
-        if ((i & 3u) == 0) ppc.r[reg + w] = 0;
-        ppc.r[reg + w] |= RD8(ea + i) << (8u * (3u - (i & 3u)));
+        int r = (reg + (int)(i >> 2)) & 31;
+        if ((i & 3u) == 0) ppc.r[r] = 0;
+        ppc.r[r] |= RD8(ea + i) << (8u * (3u - (i & 3u)));
     }
 }
 static inline void ppc_stsw(uint32_t ea, int reg, uint32_t n) {
-    uint32_t limit = 32u - (uint32_t)reg;
     for (uint32_t i = 0; i < n; i++) {
-        uint32_t w = i >> 2;
-        if (w >= limit) break;
-        WR8(ea + i, (ppc.r[reg + w] >> (8u * (3u - (i & 3u)))) & 0xFFu);
+        int r = (reg + (int)(i >> 2)) & 31;
+        WR8(ea + i, (ppc.r[r] >> (8u * (3u - (i & 3u)))) & 0xFFu);
     }
 }
 static inline uint32_t ppc_cntlzw(uint32_t v) {
@@ -218,7 +215,6 @@ static inline uint32_t ppc_divwu(uint32_t a, uint32_t b, uint32_t pc) {
 /* ---- floating point helpers ----------------------------------------------- */
 static inline double ppc_fd(int i) { double d; memcpy(&d, &ppc.f[i], 8); return d; }
 static inline void ppc_fs(int i, double d) { memcpy(&ppc.f[i], &d, 8); }
-static inline uint32_t ppc_rd32f_bits(uint32_t a) { return RD32(a); }
 static inline double ppc_load_f32(uint32_t a) {
     uint32_t u = RD32(a);
     float f;

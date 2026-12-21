@@ -390,7 +390,9 @@ def emit_insn(ins, an):
         if ins.lk:
             ret = an.layout.CODE_BASE + ins.addr + 4
             out.append("ppc.lr = 0x%08Xu;" % ret)
-            if target in an.glue:
+            if target == ins.addr + 4:
+                pass        # get-PC idiom (bl/b $+4): set LR and fall through
+            elif target in an.glue:
                 out.append("WR32(ppc.r[1] + 20, ppc.r[2]);")
                 out.append("ppc_call_import(%du);" % an.glue[target])
             elif target == an.tvector_stub:
@@ -406,15 +408,16 @@ def emit_insn(ins, an):
         lab = "L_%06X" % target
         if ins.lk:
             ret = an.layout.CODE_BASE + ins.addr + 4
-            if target in an.glue:
-                call = "WR32(ppc.r[1] + 20, ppc.r[2]); ppc_call_import(%du);" % an.glue[target]
+            if target == ins.addr + 4:
+                body = "ppc.lr = 0x%08Xu;" % ret     # get-PC idiom: set LR and fall through
+            elif target in an.glue:
+                body = "ppc.lr = 0x%08Xu; WR32(ppc.r[1] + 20, ppc.r[2]); ppc_call_import(%du);" % (ret, an.glue[target])
             elif target == an.tvector_stub:
-                call = "ppc_call_tvector();"
+                body = "ppc.lr = 0x%08Xu; ppc_call_tvector();" % ret
             elif target in an.entry_set:
-                call = "%s();" % fname(an, target)
+                body = "ppc.lr = 0x%08Xu; %s();" % (ret, fname(an, target))
             else:
                 raise ValueError(f"bcl to unknown target {target:06x} at {ins.addr:06x}")
-            body = "ppc.lr = 0x%08Xu; %s" % (ret, call)
             if ins.bo == 12:
                 out.append("if (ppc_cr_bit(%d)) { %s }" % (ins.bi, body))
             elif ins.bo == 4:
@@ -502,11 +505,13 @@ def emit_insn(ins, an):
     elif op == "fsqrts":
         out.append("ppc_fs(%d, (double)sqrtf((float)ppc_fd(%d)));" % (ins.frt, ins.frb))
     elif op == "fctiw":
-        out.append("{ double d = ppc_fd(%d); int32_t v = (int32_t)nearbyint(d); ppc.f[%d] = (uint32_t)v; }" % (
-            ins.frb, ins.frt))
+        out.append("{ double d = nearbyint(ppc_fd(%d)); uint32_t v = d != d ? 0x80000000u : "
+                   "(d >= 2147483648.0 ? 0x7FFFFFFFu : (d < -2147483648.0 ? 0x80000000u : (uint32_t)(int32_t)d)); "
+                   "ppc.f[%d] = v; }" % (ins.frb, ins.frt))
     elif op == "fctiwz":
-        out.append("{ double d = ppc_fd(%d); int32_t v = (int32_t)d; ppc.f[%d] = (uint32_t)v; }" % (
-            ins.frb, ins.frt))
+        out.append("{ double d = ppc_fd(%d); uint32_t v = d != d ? 0x80000000u : "
+                   "(d >= 2147483648.0 ? 0x7FFFFFFFu : (d < -2147483648.0 ? 0x80000000u : (uint32_t)(int32_t)d)); "
+                   "ppc.f[%d] = v; }" % (ins.frb, ins.frt))
     elif op == "fsel":
         out.append("ppc_fs(%d, (ppc_fd(%d) >= 0.0) ? ppc_fd(%d) : ppc_fd(%d));" % (
             ins.frt, ins.fra, ins.frc, ins.frb))

@@ -130,8 +130,13 @@ class Analysis:
         for v in self.tvectors.values():
             entries.add(v)
         for i in insns:
-            if i.op == "b" and i.lk == 1:
-                target = (i.li - self.layout.CODE_BASE) if i.aa else (i.addr + i.li)
+            if i.lk == 1 and i.op in ("b", "bc"):
+                if i.op == "b":
+                    target = (i.li - self.layout.CODE_BASE) if i.aa else (i.addr + i.li)
+                else:
+                    target = (i.bd - self.layout.CODE_BASE) if i.aa else (i.addr + i.bd)
+                if target == i.addr + 4:
+                    continue        # get-PC idiom (bcl/bcla 20,31,$+4), not a call
                 if target not in self.glue and target != self.tvector_stub:
                     entries.add(target)
         entries = sorted(e for e in entries if 0 <= e < self.code_end)
