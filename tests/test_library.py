@@ -27,6 +27,8 @@ from centris.m68k.analyze import Analysis, Function  # noqa: E402
 from centris.m68k.emit import emit_function  # noqa: E402
 from centris.m68k.program import Program  # noqa: E402
 from centris.ppc.decode import decode as ppc_decode  # noqa: E402
+from centris.ppc.emit import emit_function as ppc_emit_function  # noqa: E402
+from centris.ppc.emit import fname as ppc_fname  # noqa: E402
 
 MINIMAL = '[game]\nname = "Test Game"\nexe = "testgame"\n'
 
@@ -79,7 +81,7 @@ def compile_and_run_c(source):
             raise AssertionError(built.stderr)
         run = subprocess.run([exe], capture_output=True, text=True)
         if run.returncode:
-            raise AssertionError(run.stdout + run.stderr)
+            raise AssertionError("%s%s (exit code %d)" % (run.stdout, run.stderr, run.returncode))
 
 
 class ConfigTest(unittest.TestCase):
@@ -563,6 +565,646 @@ class DecoderTest(unittest.TestCase):
         self.assertEqual((ins.op, ins.lk, ins.li), ("b", 1, -16))
         with self.assertRaises(ValueError):
             ppc_decode(0, 0x00000000)
+
+
+class PowerPcIsaTest(unittest.TestCase):
+    PRELUDE = r'''
+#include <stdio.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+void rt_fatal_at(uint32_t pc, const char *msg);
+#include "ppc.h"
+PPC ppc;
+CPU cpu;
+static uint8_t backing[1u << 24];
+uint8_t *mem = backing;
+uint32_t ppc_time_base(void) { return 0x11223344u; }
+uint32_t ppc_last_call;
+void ppc_call_code(uint32_t a) { ppc_last_call = a; }
+void ppc_call_import(unsigned i) { (void)i; }
+void ppc_call_tvector(void) {}
+void rt_fatal_at(uint32_t pc, const char *msg) { fprintf(stderr, "fatal %06X %s\n", pc, msg); exit(1); }
+'''
+
+    class AnalysisStub:
+        def __init__(self):
+            self.layout = Layout()
+            self.switches = {}
+            self.glue = {}
+            self.tvector_stub = None
+            self.entry_set = set()
+            self.labels = set()
+
+        def labels_for(self, func):
+            return self.labels
+
+    @staticmethod
+    def X(op, rd=1, ra=2, rb=3, xo=0, rc=0):
+        return (op << 26) | (rd << 21) | (ra << 16) | (rb << 11) | (xo << 1) | rc
+
+    @staticmethod
+    def D(op, rt=1, ra=3, imm=4):
+        return (op << 26) | (rt << 21) | (ra << 16) | (imm & 0xFFFF)
+
+    @staticmethod
+    def A(op, frt=1, fra=2, frb=3, frc=4, xo=0, rc=0):
+        return (op << 26) | (frt << 21) | (fra << 16) | (frb << 11) | (frc << 6) | (xo << 1) | rc
+
+    @classmethod
+    def run_case(cls, words, body, declarations="", analysis=None):
+        an = analysis if analysis is not None else cls.AnalysisStub()
+        insns = [ppc_decode(i * 4, w) for i, w in enumerate(words)]
+        func = {"entry": 0, "end": len(words) * 4, "insns": insns}
+        generated = ppc_emit_function(an, func)
+        source = cls.PRELUDE + declarations + "\n" + generated + r'''
+int main(void) {
+''' + body + "\n    return 0;\n}\n"
+        compile_and_run_c(source)
+
+    @staticmethod
+    def assert_close(c_expr, want):
+        return "if (fabs(%s - (%s)) > 1e-5) return __LINE__;" % (c_expr, want)
+
+    def test_powerpc_extended_instruction_decode(self):
+        X, D, A = self.X, self.D, self.A
+        ins = ppc_decode(0, D(48, 1, 3, 4))
+        self.assertEqual((ins.op, ins.frt, ins.ra, ins.simm), ("lfs", 1, 3, 4))
+        self.assertEqual(ppc_decode(0, D(49, 1, 3, 4)).op, "lfsu")
+        self.assertEqual(ppc_decode(0, D(51, 1, 3, 4)).op, "lfdu")
+        self.assertEqual(ppc_decode(0, D(52, 1, 3, 4)).op, "stfs")
+        self.assertEqual(ppc_decode(0, D(53, 1, 3, 4)).op, "stfsu")
+        self.assertEqual(ppc_decode(0, D(55, 1, 3, 4)).op, "stfdu")
+        self.assertEqual(ppc_decode(0, D(41, 1, 3, 4)).op, "lhzu")
+        self.assertEqual(ppc_decode(0, D(43, 1, 3, 4)).op, "lhau")
+        self.assertEqual(ppc_decode(0, D(45, 1, 3, 4)).op, "sthu")
+        ins = ppc_decode(0, A(59, 1, 2, 3, 0, 21))
+        self.assertEqual((ins.op, ins.frt, ins.fra, ins.frb), ("fadds", 1, 2, 3))
+        ins = ppc_decode(0, A(59, 1, 2, 3, 4, 29, 1))
+        self.assertEqual((ins.op, ins.frc, ins.rc), ("fmadds", 4, 1))
+        ins = ppc_decode(0, A(63, 1, 2, 3, 4, 23))
+        self.assertEqual((ins.op, ins.frc), ("fsel", 4))
+        ins = ppc_decode(0, (63 << 26) | (1 << 21) | (3 << 11) | (24 << 1))
+        self.assertEqual((ins.op, ins.frt, ins.frb), ("fres", 1, 3))
+        ins = ppc_decode(0, (63 << 26) | (1 << 21) | (3 << 11) | (26 << 1))
+        self.assertEqual(ins.op, "frsqrte")
+        ins = ppc_decode(0, (63 << 26) | (1 << 21) | (13 << 11) | (264 << 1))
+        self.assertEqual((ins.op, ins.frt, ins.frb), ("fabs", 1, 13))
+        ins = ppc_decode(0, (63 << 26) | (1 << 21) | (583 << 1))
+        self.assertEqual(ins.op, "mffs")
+        ins = ppc_decode(0, (63 << 26) | (0xFF << 17) | (711 << 1))
+        self.assertEqual((ins.op, ins.flm), ("mtfsf", 0xFF))
+        self.assertEqual(ppc_decode(0, (63 << 26) | (1 << 21) | (70 << 1)).op, "mtfsb0")
+        self.assertEqual(ppc_decode(0, (63 << 26) | (1 << 21) | (38 << 1)).op, "mtfsb1")
+        ins = ppc_decode(0, (20 << 26) | (1 << 21) | (2 << 16) | (3 << 11) | (4 << 6) | (5 << 1) | 1)
+        self.assertEqual((ins.op, ins.rs, ins.ra, ins.sh, ins.mb, ins.me, ins.rc),
+                         ("rlwimi", 1, 2, 3, 4, 5, 1))
+        ins = ppc_decode(0, (23 << 26) | (1 << 21) | (2 << 16) | (3 << 11) | (4 << 6) | (5 << 1))
+        self.assertEqual((ins.op, ins.rb, ins.mb, ins.me), ("rlwnm", 3, 4, 5))
+        for xo, op in ((24, "slw"), (536, "srw"), (10, "addc"), (136, "subfe"), (234, "addme"),
+                       (200, "subfze"), (232, "subfme"), (75, "mulhw"), (11, "mulhwu"),
+                       (150, "stwcx."), (20, "lwarx"), (534, "lwbrx"), (662, "stwbrx"),
+                       (533, "lswx"), (661, "stswx"), (1014, "dcbz"), (598, "sync"), (854, "eieio"),
+                       (86, "dcbf"), (982, "icbi")):
+            rc = 1 if op == "stwcx." else 0
+            self.assertEqual(ppc_decode(0, X(31, xo=xo, rc=rc)).op, op)
+        self.assertEqual(ppc_decode(0, X(31, xo=284)).op, "eqv")
+        self.assertEqual(ppc_decode(0, X(31, ra=6, rb=7, xo=306)).op, "tlbie")
+        self.assertEqual(ppc_decode(0, X(31, xo=370)).op, "tlbia")
+        self.assertEqual(ppc_decode(0, X(31, xo=566)).op, "tlbsync")
+        ins = ppc_decode(0, (63 << 26) | (3 << 23) | (5 << 18) | (64 << 1))
+        self.assertEqual((ins.op, ins.bf, ins.bfa), ("mcrfs", 3, 5))
+        ins = ppc_decode(0, (63 << 26) | (1 << 23) | (9 << 12) | (134 << 1))
+        self.assertEqual((ins.op, ins.bf, ins.uimm), ("mtfsfi", 1, 9))
+        ins = ppc_decode(0, X(31, ra=20, rb=21, xo=1014))
+        self.assertEqual((ins.op, ins.ra, ins.rb), ("dcbz", 20, 21))
+        ins = ppc_decode(0, X(31, rd=1, ra=2, rb=12, xo=597))
+        self.assertEqual((ins.op, ins.rd, ins.rb), ("lswi", 1, 12))
+        ins = ppc_decode(0, X(31, rd=1, ra=2, rb=12, xo=725))
+        self.assertEqual((ins.op, ins.rs, ins.rb), ("stswi", 1, 12))
+        ins = ppc_decode(0, (31 << 26) | (1 << 21) | (0xFF << 12) | (144 << 1))
+        self.assertEqual((ins.op, ins.rs, ins.crm), ("mtcrf", 1, 0xFF))
+        self.assertEqual(ppc_decode(0, (31 << 26) | (1 << 21) | (19 << 1)).op, "mfcr")
+        self.assertEqual(ppc_decode(0, (31 << 26) | (1 << 21) | (9 << 16) | (339 << 1)).op, "mfctr")
+        ins = ppc_decode(0, (31 << 26) | (1 << 21) | (1 << 16) | (339 << 1))
+        self.assertEqual((ins.op, ins.spr), ("mfspr", 1))
+        ins = ppc_decode(0, (31 << 26) | (1 << 21) | (12 << 16) | (8 << 11) | (371 << 1))
+        self.assertEqual((ins.op, ins.tbr), ("mftb", 268))
+        ins = ppc_decode(0, (19 << 26) | (1 << 21) | (2 << 16) | (3 << 11) | (449 << 1))
+        self.assertEqual((ins.op, ins.bt, ins.ba, ins.bb), ("cror", 1, 2, 3))
+        ins = ppc_decode(0, (19 << 26) | (1 << 23) | (2 << 18))
+        self.assertEqual((ins.op, ins.bf, ins.bfa), ("mcrf", 1, 2))
+        self.assertEqual(ppc_decode(0, (19 << 26) | (8 << 21) | (2 << 16) | (16 << 1)).bo, 8)
+        ins = ppc_decode(0, (16 << 26) | (22 << 21) | (2 << 16) | (8 << 2))
+        self.assertEqual((ins.op, ins.bo, ins.bi), ("bc", 22, 2))
+        ins = ppc_decode(0, (3 << 26) | (1 << 21) | (2 << 16) | 4)
+        self.assertEqual((ins.op, ins.to, ins.ra, ins.simm), ("twi", 1, 2, 4))
+        self.assertEqual(ppc_decode(0, 0x44000002).op, "sc")
+        self.assertEqual(ppc_decode(0, X(31, ra=6, rb=7, xo=470)).op, "dcbi")
+        ins = ppc_decode(0, X(31, rd=4, ra=2, rb=3, xo=310))
+        self.assertEqual((ins.op, ins.rd, ins.ra, ins.rb), ("eciwx", 4, 2, 3))
+        self.assertEqual(ppc_decode(0, X(31, rd=4, ra=2, rb=3, xo=438)).op, "ecowx")
+        ins = ppc_decode(0, X(31, rd=4, ra=2, rb=3, xo=659))
+        self.assertEqual((ins.op, ins.rd, ins.rb), ("mfsrin", 4, 3))
+        ins = ppc_decode(0, X(31, rd=4, ra=2, rb=3, xo=242))
+        self.assertEqual((ins.op, ins.rs, ins.rb), ("mtsrin", 4, 3))
+        ins = ppc_decode(0, (31 << 26) | (4 << 21) | (2 << 16) | (595 << 1))
+        self.assertEqual((ins.op, ins.rd, ins.sr), ("mfsr", 4, 2))
+        ins = ppc_decode(0, (31 << 26) | (4 << 21) | (2 << 16) | (210 << 1))
+        self.assertEqual((ins.op, ins.rs, ins.sr), ("mtsr", 4, 2))
+        ins = ppc_decode(0, X(31, rd=4, ra=2, rb=3, xo=983))
+        self.assertEqual((ins.op, ins.frt, ins.ra, ins.rb), ("stfiwx", 4, 2, 3))
+        ins = ppc_decode(0, (63 << 26) | (25 << 21) | (2 << 11) | (22 << 1))
+        self.assertEqual((ins.op, ins.frt, ins.frb), ("fsqrt", 25, 2))
+        ins = ppc_decode(0, (59 << 26) | (25 << 21) | (2 << 11) | (22 << 1))
+        self.assertEqual((ins.op, ins.frt, ins.frb), ("fsqrts", 25, 2))
+
+    def test_powerpc_alu_emit_executes(self):
+        X = self.X
+        words = [
+            X(31, rd=4, ra=3, rb=5, xo=10),                  # addc r4, r3, r5
+            X(31, rd=6, ra=4, rb=7, xo=138),                 # adde r6, r4, r7
+            (20 << 26) | (9 << 21) | (8 << 16) | (4 << 11) | (28 << 6) | (3 << 1),     # rlwimi r8,r9,4,28,3
+            (23 << 26) | (11 << 21) | (10 << 16) | (12 << 11) | (0 << 6) | (31 << 1),  # rlwnm r10,r11,r12,0,31
+            (21 << 26) | (14 << 21) | (13 << 16) | (28 << 6) | (3 << 1),               # rlwinm r13,r14,0,28,3
+            X(31, rd=16, ra=15, rb=17, xo=24),               # slw r15, r16, r17
+            X(31, rd=20, ra=19, rb=17, xo=536),              # srw r19, r20, r17
+            X(31, rd=21, ra=22, rb=23, xo=75),               # mulhw r21, r22, r23
+            X(31, rd=24, ra=22, rb=23, xo=11),               # mulhwu r24, r22, r23
+            X(31, rd=25, ra=22, xo=234, rc=1),               # addme. r25, r22
+            X(31, rd=26, ra=22, xo=200),                     # subfze r26, r22
+            X(31, rd=27, ra=22, xo=232),                     # subfme r27, r22
+            X(31, rd=28, ra=22, rb=23, xo=136),              # subfe r28, r22, r23
+            (31 << 26) | (29 << 21) | (9 << 16) | (339 << 1),      # mfctr r29
+            (31 << 26) | (30 << 21) | (12 << 16) | (8 << 11) | (371 << 1),  # mftb r30
+            (31 << 26) | (0 << 21) | (1 << 16) | (339 << 1),       # mfspr r0, XER
+            (19 << 26) | (0 << 21) | (1 << 16) | (2 << 11) | (449 << 1),   # cror 0,1,2
+            (19 << 26) | (2 << 21) | (2 << 16) | (2 << 11) | (193 << 1),   # crxor 2,2,2
+            (31 << 26) | (31 << 21) | (19 << 1),                   # mfcr r31
+            (19 << 26) | (2 << 23) | (1 << 18),                    # mcrf cr2, cr1
+            (31 << 26) | (31 << 21) | (0x40 << 12) | (144 << 1),   # mtcrf cr1, r31 (0x40)
+            (31 << 26) | (23 << 21) | (0x01 << 12) | (144 << 1),   # mtcrf cr7, r23 (0x01)
+            (31 << 26) | (3 << 23) | (512 << 1),                   # mcrxr cr3
+            (31 << 26) | (8 << 21) | (2 << 16) | (9 << 11) | (284 << 1),  # eqv r2, r8, r9
+        ]
+        body = r'''
+    memset(&ppc, 0, sizeof ppc);
+    ppc.r[3] = 0x7FFFFFFFu; ppc.r[5] = 1u; ppc.r[7] = 5u;
+    ppc.r[8] = 0x12345678u; ppc.r[9] = 0xDEADBEEFu;
+    ppc.r[11] = 0x80000001u; ppc.r[12] = 1u;
+    ppc.r[14] = 0xFFFFFFFFu;
+    ppc.r[16] = 1u; ppc.r[17] = 33u;
+    ppc.r[20] = 0x80000001u;
+    ppc.r[22] = 0x80000000u; ppc.r[23] = 2u;
+    ppc.ctr = 0xDEADBEEFu;
+    ppc.cr[0] = 0x6u; ppc.cr[1] = 0x3u;
+    ppc.xer_so = 1u; ppc.xer_ov = 1u; ppc.xer_ca = 0u; ppc.xer_bc = 77u;
+''' + "    %s();\n" % ppc_fname(self.AnalysisStub(), 0) + r'''
+    if (ppc.r[4] != 0x80000000u) return 1;
+    if (ppc.r[6] != 0x80000005u) return 2;
+    if (ppc.r[8] != 0xE234567Du) return 3;
+    if (ppc.r[10] != 3u) return 4;
+    if (ppc.r[13] != 0xF000000Fu) return 5;
+    if (ppc.r[15] != 0u) return 6;              /* 1 << 33 == 0 */
+    if (ppc.r[19] != 0u) return 7;              /* 0x80000001 >> 33 == 0 */
+    if (ppc.r[21] != 0xFFFFFFFFu) return 8;     /* mulhw(-2^31, 2) == -1 */
+    if (ppc.r[24] != 1u) return 9;              /* mulhwu(0x80000000, 2) == 1 */
+    if (ppc.r[25] != 0x7FFFFFFFu) return 10;    /* addme 0x80000000, CA=0 */
+    if (ppc.r[26] != 0x80000000u) return 11;    /* subfze with CA=1 */
+    if (ppc.r[27] != 0x7FFFFFFEu) return 12;    /* subfme with CA=0 */
+    if (ppc.r[28] != 0x80000002u) return 13;    /* subfe with CA=1 */
+    if (ppc.r[29] != 0xDEADBEEFu) return 14;
+    if (ppc.r[30] != 0x11223344u) return 15;
+    if (ppc.r[0] != 0xC000004Du) return 16;     /* XER: SO|OV|bytecount 77 */
+    if (ppc.r[31] != 0xD3000000u) return 17;    /* CR after addme./cror/crxor */
+    if (ppc.cr[2] != 0x3u) return 18;           /* mcrf cr2,cr1 */
+    if (ppc.cr[7] != 2u) return 19;             /* mtcrf cr7 from r23 */
+    if (ppc.cr[1] != 0x3u) return 20;           /* mtcrf cr1 from r31 (same value) */
+    if (ppc.cr[3] != 0xCu) return 21;           /* mcrxr: SO,OV in cr3 */
+    if (ppc.xer_so || ppc.xer_ov || ppc.xer_ca) return 22;
+    if (ppc.r[2] != 0xC366176Du) return 31;     /* eqv r2, r8, r9 */
+    /* second call: shift amount 31 and clean CR arithmetic */
+    memset(&ppc, 0, sizeof ppc);
+    ppc.r[16] = 1u; ppc.r[17] = 31u; ppc.r[20] = 0x80000001u;
+    %s();
+    if (ppc.r[15] != 0x80000000u) return 23;
+    if (ppc.r[19] != 1u) return 24;
+    /* branch condition helper */
+    ppc.ctr = 2u; if (!ppc_branch_cond(16, 0)) return 25;
+    if (ppc_branch_cond(16, 0)) return 26;
+    ppc.ctr = 1u; if (!ppc_branch_cond(18, 0)) return 27;
+    ppc.cr[0] = 0x8u;
+    if (!ppc_branch_cond(12, 0)) return 28;
+    if (ppc_branch_cond(4, 0)) return 29;
+    if (!ppc_branch_cond(20, 5)) return 30;
+''' % ppc_fname(self.AnalysisStub(), 0)
+        self.run_case(words, body)
+
+    def test_powerpc_memory_emit_executes(self):
+        X, D = self.X, self.D
+        name = ppc_fname(self.AnalysisStub(), 0)
+        words = [
+            X(31, rd=4, ra=3, rb=5, xo=534),                  # lwbrx r4, r3, r5
+            X(31, rd=23, ra=3, rb=5, xo=918),                 # sthbrx r23, r3, r5
+            X(31, rd=7, ra=3, rb=17, xo=662),                 # stwbrx r7, r3, r17
+            X(31, rd=8, ra=3, rb=17, xo=534),                 # lwbrx r8, r3, r17
+            X(31, rd=10, ra=9, rb=12, xo=725),                # stswi r10, r9, 12
+            X(31, rd=13, ra=9, rb=12, xo=597),                # lswi r13, r9, 12
+            X(31, rd=16, ra=9, rb=12 - 7, xo=597),            # lswi r16, r9, 5
+            X(31, rd=18, ra=9, rb=5, xo=20),                  # lwarx r18, r9, r5
+            X(31, rd=19, ra=9, rb=5, xo=150, rc=1),           # stwcx. r19, r9, r5
+            X(31, ra=20, rb=21, xo=1014),                     # dcbz r20, r21
+            D(41, 27, 24, 0),                                 # lhzu r27, 0(r24)
+            D(43, 28, 24, 2),                                 # lhau r28, 2(r24)
+            D(45, 26, 24, 2),                                 # sthu r26, 2(r24)
+            D(48, 1, 30, 0),                                  # lfs f1, 0(r30)
+            D(52, 1, 30, 4),                                  # stfs f1, 4(r30)
+            D(49, 2, 30, 0),                                  # lfsu f2, 0(r30)
+            D(55, 2, 2, -8),                                  # stfdu f2, -8(r2)
+            X(31, rd=3, ra=6, rb=0, xo=535),                  # lfsx f3, r6, r0
+            X(31, rd=3, ra=6, rb=29, xo=663),                 # stfsx f3, r6, r29
+            X(31, rd=4, ra=6, rb=25, xo=631),                 # lfdux f4, r6, r25
+            D(14, 0, 22, 0x1234),                             # addi r0, r22, 0x1234
+            X(31, rd=31, ra=22, rb=8, xo=725),                # stswi r31, r22, 8 (wraps r31->r0)
+            X(31, rd=31, ra=1, rb=8, xo=597),                 # lswi r31, r1, 8 (wraps r31->r0)
+        ]
+        body = r'''
+    memset(&ppc, 0, sizeof ppc);
+    memset(mem + 0x200000, 0, 0x1000);
+    WR32(0x200000u, 0x11223344u);
+    ppc.r[3] = 0x200000u; ppc.r[5] = 0u;
+    ppc.r[23] = 0xAABBu; ppc.r[7] = 0x11223344u;
+    ppc.r[9] = 0x200100u;
+    ppc.r[10] = 0x11223344u; ppc.r[11] = 0x55667788u; ppc.r[12] = 0xAABBCCDDu;
+    ppc.r[19] = 0xCAFEBABEu;
+    for (int i = 0; i < 0x40; i++) mem[0x2001F0 + i] = 0xFF;
+    ppc.r[20] = 0x200200u; ppc.r[21] = 0x1Fu;
+    mem[0x200300] = 0x80; mem[0x200301] = 0x01;
+    mem[0x200302] = 0xF2; mem[0x200303] = 0x34;
+    ppc.r[24] = 0x200300u; ppc.r[26] = 0x1234u;
+    WR32(0x200400u, 0x3FC00000u);   /* 1.5f */
+    ppc.r[30] = 0x200400u; ppc.r[2] = 0x200410u;
+    ppc.r[6] = 0x200400u; ppc.r[25] = 8u;
+    ppc.r[17] = 4u; ppc.r[29] = 4u;
+    ppc.r[22] = 0x200600u; ppc.r[1] = 0x200620u;
+    ppc.r[31] = 0x11223344u;
+    WR32(0x200604u, 0xDEADBEEFu);
+    WR32(0x200620u, 0x11223344u); WR32(0x200624u, 0x55667788u);
+    ppc.xer_so = 0u;
+''' + "    %s();\n" % name + r'''
+    if (ppc.r[4] != 0x44332211u) return 1;
+    if (RD16(0x200000u) != 0xBBAAu) return 2;
+    if (RD32(0x200004u) != 0x44332211u) return 3;
+    if (ppc.r[8] != 0x11223344u) return 4;
+    if (RD32(0x20010Cu) != 0u) return 5;        /* stswi writes exactly 12 bytes */
+    if (RD32(0x200104u) != 0x55667788u) return 6;
+    if (RD32(0x200108u) != 0xAABBCCDDu) return 7;
+    if (ppc.r[13] != 0x11223344u || ppc.r[14] != 0x55667788u || ppc.r[15] != 0xAABBCCDDu) return 8;
+    if (ppc.r[16] != 0x11223344u || ppc.r[17] != 0x55000000u) return 9;
+    if (ppc.r[18] != 0xCAFEBABEu) return 10;    /* lwarx before stwcx overwrite? checked below */
+    if (RD32(0x200100u) != 0xCAFEBABEu) return 11;
+    if (ppc.cr[0] != 2u) return 12;              /* stwcx. succeeded */
+    for (int i = 0; i < 32; i++) if (mem[0x200200 + i] != 0) return 13;
+    if (mem[0x2001FF] != 0xFF || mem[0x200220] != 0xFF) return 14;
+    if (ppc.r[27] != 0x8001u) return 15;
+    if (ppc.r[28] != 0xFFFFF234u) return 16;
+    if (ppc.r[24] != 0x200304u) return 17;
+    if (mem[0x200304] != 0x12 || mem[0x200305] != 0x34) return 18;
+    if (ppc_fd(1) != 1.5 || ppc_fd(2) != 1.5) return 19;
+    if (RD32(0x200400u) != 0x3FC00000u || RD32(0x200404u) != 0x3FC00000u) return 20;
+    if (RD32(0x200408u) != 0x3FF80000u || RD32(0x20040Cu) != 0u) return 21;
+    if (ppc_fd(3) != 1.5 || ppc_fd(4) != 1.5) return 22;
+    if (ppc.r[30] != 0x200400u) return 23;      /* lfsu updated r30 (unchanged value) */
+    if (ppc.r[2] != 0x200408u) return 24;       /* stfdu updated r2 */
+    if (ppc.r[6] != 0x200408u) return 25;       /* lfdux updated r6 */
+    if (RD32(0x200600u) != 0x11223344u) return 26;
+    if (RD32(0x200604u) != 0x201834u) return 27; /* stswi wrapped r31->r0 */
+    if (ppc.r[31] != 0x11223344u) return 28;
+    if (ppc.r[0] != 0x55667788u) return 29;      /* lswi wrapped r31->r0 */
+    return 0;
+'''
+        # note: lwarx r18 executes before stwcx, so r18 holds the pre-store value
+        body = body.replace("if (ppc.r[18] != 0xCAFEBABEu) return 10;    /* lwarx before stwcx overwrite? checked below */",
+                            "if (ppc.r[18] != 0x11223344u) return 10;")
+        self.run_case(words, body)
+
+    def test_powerpc_branch_emit_executes(self):
+        name = ppc_fname(self.AnalysisStub(), 0)
+        mtctr = (31 << 26) | (5 << 21) | (9 << 16) | (467 << 1)
+        bctrl = (19 << 26) | (20 << 21) | (528 << 1) | 1
+        bctr = (19 << 26) | (20 << 21) | (528 << 1)
+        bclrl = (19 << 26) | (20 << 21) | (16 << 1) | 1
+        addi = (14 << 26) | (4 << 21) | (4 << 16) | 7
+        ret = (19 << 26) | (20 << 21) | (16 << 1)
+        # bctrl (bcctr with LK=1) calls the target, sets LR to the next insn, then continues.
+        body = r'''
+    memset(&ppc, 0, sizeof ppc);
+    ppc_last_call = 0u;
+    ppc.r[5] = 0x00012345u;
+''' + "    %s();\n" % name + r'''
+    if (ppc_last_call != 0x00012345u) return 1;
+    if (ppc.r[4] != 7u) return 2;
+    if (ppc.lr != 0x00020008u) return 3;
+    return 0;
+'''
+        self.run_case([mtctr, bctrl, addi, ret], body)
+        # bctr (LK=0) is an indirect tail jump: call target and leave the function.
+        body2 = r'''
+    memset(&ppc, 0, sizeof ppc);
+    ppc_last_call = 0u;
+    ppc.r[5] = 0x00012345u;
+    ppc.lr = 0x00099999u;
+''' + "    %s();\n" % name + r'''
+    if (ppc_last_call != 0x00012345u) return 1;
+    if (ppc.r[4] != 0u) return 2;
+    if (ppc.lr != 0x00099999u) return 3;
+    return 0;
+'''
+        self.run_case([mtctr, bctr, addi, ret], body2)
+        # blrl (bclr with LK=1) calls through LR and continues after the call.
+        body3 = r'''
+    memset(&ppc, 0, sizeof ppc);
+    ppc_last_call = 0u;
+    ppc.lr = 0x00012345u;
+''' + "    %s();\n" % name + r'''
+    if (ppc_last_call != 0x00012345u) return 1;
+    if (ppc.r[4] != 7u) return 2;
+    if (ppc.lr != 0x00020004u) return 3;
+    return 0;
+'''
+        self.run_case([bclrl, addi, ret], body3)
+
+        def bc_word(bo, bi, bd, aa=0, lk=0):
+            return (16 << 26) | (bo << 21) | (bi << 16) | (bd & 0xFFFC) | (aa << 1) | lk
+
+        def b_word(li, aa=0, lk=0):
+            return (18 << 26) | (li & 0x03FFFFFC) | (aa << 1) | lk
+
+        # bcl (bc with LK=1) conditionally calls a function and falls through either way.
+        bcl_fn = bc_word(12, 0, 8, lk=1)
+        an_bcl = self.AnalysisStub()
+        an_bcl.entry_set = {8}
+        decl_bcl = "static int called;\nvoid fn_020008(void) { called++; }\n"
+        body4 = r'''
+    memset(&ppc, 0, sizeof ppc);
+    called = 0;
+    ppc.lr = 0x11112222u;
+    ppc.r[4] = 5u;
+    ppc.cr[0] = 0u;
+''' + "    %s();\n" % name + r'''
+    if (ppc.r[4] != 12u) return 1;
+    if (ppc.lr != 0x11112222u) return 2;
+    if (called != 0) return 3;
+    ppc.lr = 0x11112222u;
+    ppc.r[4] = 5u;
+    ppc.cr[0] = 8u;
+''' + "    %s();\n" % name + r'''
+    if (ppc.r[4] != 12u) return 4;
+    if (ppc.lr != 0x00020004u) return 5;
+    if (called != 1) return 6;
+    return 0;
+'''
+        self.run_case([bcl_fn, addi, ret], body4, declarations=decl_bcl, analysis=an_bcl)
+
+        # bcl 20,31,$+4 is the get-PC idiom: set LR to the next instruction and fall through.
+        getpc = bc_word(20, 31, 4, lk=1)
+        body5 = r'''
+    memset(&ppc, 0, sizeof ppc);
+    ppc.lr = 0x11112222u;
+    ppc.r[4] = 5u;
+''' + "    %s();\n" % name + r'''
+    if (ppc.lr != 0x00020004u) return 1;
+    if (ppc.r[4] != 12u) return 2;
+    return 0;
+'''
+        self.run_case([getpc, addi, ret], body5)
+
+        # aa=1 absolute branches resolve targets against CODE_BASE.
+        ba = b_word(0x00020008, aa=1)
+        bla = b_word(0x00020008, aa=1, lk=1)
+        an_abs = self.AnalysisStub()
+        an_abs.labels = {8}
+        an_abs.entry_set = {8}
+        decl_abs = "void fn_020008(void) { ppc.r[7] = 99u; }\n"
+        body6 = r'''
+    memset(&ppc, 0, sizeof ppc);
+    ppc.r[4] = 5u;
+''' + "    %s();\n" % name + r'''
+    if (ppc.r[4] != 5u) return 1;
+    return 0;
+'''
+        self.run_case([ba, addi, ret], body6, declarations=decl_abs, analysis=an_abs)
+        body7 = r'''
+    memset(&ppc, 0, sizeof ppc);
+    ppc.r[4] = 5u;
+''' + "    %s();\n" % name + r'''
+    if (ppc.lr != 0x00020004u) return 1;
+    if (ppc.r[7] != 99u) return 2;
+    if (ppc.r[4] != 12u) return 3;
+    return 0;
+'''
+        self.run_case([bla, addi, ret], body7, declarations=decl_abs, analysis=an_abs)
+
+        # With a low code base, absolute BC targets fit the 14-bit BD field: bcla conditional call
+        # and the bcla $+4 get-PC form.
+        an_low = self.AnalysisStub()
+        an_low.layout = Layout(CODE_BASE=0x1000)
+        an_low.entry_set = {8}
+        name_low = ppc_fname(an_low, 0)
+        bcla_fn = bc_word(12, 0, 0x1008, aa=1, lk=1)
+        decl_low = "static int called;\nvoid fn_001008(void) { called++; }\n"
+        body8 = r'''
+    memset(&ppc, 0, sizeof ppc);
+    called = 0;
+    ppc.lr = 0x11112222u;
+    ppc.r[4] = 5u;
+    ppc.cr[0] = 0u;
+''' + "    %s();\n" % name_low + r'''
+    if (ppc.r[4] != 12u) return 1;
+    if (ppc.lr != 0x11112222u) return 2;
+    if (called != 0) return 3;
+    ppc.lr = 0x11112222u;
+    ppc.r[4] = 5u;
+    ppc.cr[0] = 8u;
+''' + "    %s();\n" % name_low + r'''
+    if (ppc.r[4] != 12u) return 4;
+    if (ppc.lr != 0x00001004u) return 5;
+    if (called != 1) return 6;
+    return 0;
+'''
+        self.run_case([bcla_fn, addi, ret], body8, declarations=decl_low, analysis=an_low)
+        bcla_getpc = bc_word(20, 31, 0x1004, aa=1, lk=1)
+        body9 = r'''
+    memset(&ppc, 0, sizeof ppc);
+    ppc.lr = 0x11112222u;
+    ppc.r[4] = 5u;
+''' + "    %s();\n" % name_low + r'''
+    if (ppc.lr != 0x00001004u) return 1;
+    if (ppc.r[4] != 12u) return 2;
+    return 0;
+'''
+        self.run_case([bcla_getpc, addi, ret], body9, analysis=an_low)
+
+    def test_powerpc_bcl_targets_are_functions(self):
+        from centris.ppc.analyze import Analysis
+
+        blr = (19 << 26) | (20 << 21) | (16 << 1)
+
+        def run_analysis(words, layout):
+            code = struct.pack(">%dI" % len(words), *words)
+            data = struct.pack(">II", layout.CODE_BASE, layout.DATA_BASE)
+
+            class PefStub:
+                main_offset = 0
+                symbols = ()
+                loader_data = b""
+                reloc_instr_offset = 0
+                loader_strings_offset = 0
+
+                @staticmethod
+                def section_bytes(index):
+                    return code if index == 0 else data
+
+                @staticmethod
+                def decode_relocations(blob):
+                    return [], []
+
+            return Analysis(PefStub(), layout)
+
+        # A relative bcl target becomes a function entry; bcl 20,31,$+4 does not.
+        words = [
+            (16 << 26) | (12 << 21) | (0 << 16) | 16 | 1,      # bcl 12,0,+16
+            (16 << 26) | (20 << 21) | (31 << 16) | 4 | 1,      # bcl 20,31,$+4
+            blr, blr, blr,
+        ]
+        an = run_analysis(words, Layout())
+        self.assertEqual(an.entry_set, {0, 16})
+        self.assertEqual([f["entry"] for f in an.functions], [0, 16])
+        self.assertEqual([len(f["insns"]) for f in an.functions], [4, 1])
+
+        # Absolute bcla targets likewise become entries, and bcla $+4 does not.
+        low = Layout(CODE_BASE=0x1000)
+        words = [
+            (16 << 26) | (12 << 21) | (0 << 16) | 0x1010 | (1 << 1) | 1,   # bcla 12,0,0x1010,+16
+            (16 << 26) | (20 << 21) | (31 << 16) | 0x1008 | (1 << 1) | 1,  # bcla 20,31,0x1008,$+4
+            blr, blr, blr,
+        ]
+        an = run_analysis(words, low)
+        self.assertEqual(an.entry_set, {0, 16})
+        self.assertEqual([f["entry"] for f in an.functions], [0, 16])
+
+    def test_powerpc_float_emit_executes(self):
+        A = self.A
+        name = ppc_fname(self.AnalysisStub(), 0)
+        words = [
+            A(59, 5, 1, 2, 0, 21, 1),          # fadds. f5, f1, f2
+            A(59, 6, 1, 0, 2, 25),             # fmuls f6, f1, f2
+            A(59, 7, 1, 2, 4, 28),             # fmsubs f7, f1, f2, f4
+            A(59, 8, 1, 2, 4, 30),             # fnmsubs f8, f1, f2, f4
+            A(59, 9, 1, 2, 0, 20),             # fsubs f9, f1, f2
+            A(59, 10, 1, 2, 0, 18),            # fdivs f10, f1, f2
+            A(63, 11, 1, 2, 0, 21),            # fadd f11, f1, f2
+            A(63, 12, 1, 2, 4, 25),            # fmul f12, f1, f4
+            (63 << 26) | (13 << 21) | (1 << 11) | (40 << 1),    # fneg f13, f1
+            (63 << 26) | (14 << 21) | (3 << 11) | (264 << 1),   # fabs f14, f3
+            (63 << 26) | (15 << 21) | (1 << 11) | (136 << 1),   # fnabs f15, f1
+            (63 << 26) | (16 << 21) | (2 << 11) | (12 << 1),    # frsp f16, f2
+            A(63, 17, 1, 2, 4, 23),            # fsel f17, f1, f2, f4
+            A(63, 18, 3, 2, 4, 23),            # fsel f18, f3, f2, f4
+            (63 << 26) | (19 << 21) | (2 << 11) | (24 << 1),    # fres f19, f2
+            (63 << 26) | (20 << 21) | (4 << 11) | (26 << 1),    # frsqrte f20, f4
+            (63 << 26) | (21 << 21) | (3 << 11) | (15 << 1),    # fctiwz f21, f3
+            (63 << 26) | (22 << 21) | (2 << 11) | (14 << 1),    # fctiw f22, f2
+            (63 << 26) | (25 << 21) | (1 << 11) | (15 << 1),    # fctiwz f25, f1
+            (63 << 26) | (26 << 21) | (1 << 11) | (14 << 1),    # fctiw f26, f1
+            (63 << 26) | (2 << 23) | (1 << 16) | (2 << 11),     # fcmpu cr2, f1, f2
+            (63 << 26) | (1 << 21) | (38 << 1),                 # mtfsb1 1
+            (63 << 26) | (1 << 21) | (70 << 1),                 # mtfsb0 1
+            (63 << 26) | (2 << 21) | (38 << 1),                 # mtfsb1 2
+            (63 << 26) | (23 << 21) | (583 << 1),               # mffs f23
+            (63 << 26) | (0xFF << 17) | (24 << 11) | (711 << 1),  # mtfsf 0xff, f24
+            (63 << 26) | (1 << 23) | (9 << 12) | (134 << 1),      # mtfsfi cr1, 9
+            (63 << 26) | (3 << 23) | (1 << 18) | (64 << 1),       # mcrfs cr3, cr1
+        ]
+        body = r'''
+    memset(&ppc, 0, sizeof ppc);
+    ppc_fs(1, 1.5); ppc_fs(2, 2.25); ppc_fs(3, -3.0); ppc_fs(4, 4.0);
+    { uint64_t bits = 0x0000000000001234ULL; memcpy(&ppc.f[24], &bits, 8); }
+''' + "    %s();\n" % name + r'''
+    if (fabs(ppc_fd(5) - 3.75) > 1e-5) return 1;
+    if ((ppc.cr[1] & 7u) != 4u) return 2;          /* fadds. set CR1 GT */
+    if (fabs(ppc_fd(6) - 3.375) > 1e-5) return 3;
+    if (fabs(ppc_fd(7) - 3.75) > 1e-5) return 4;
+    if (fabs(ppc_fd(8) + 3.75) > 1e-5) return 5;
+    if (fabs(ppc_fd(9) + 0.75) > 1e-5) return 6;
+    if (fabs(ppc_fd(10) - 1.5/2.25) > 1e-5) return 7;
+    if (fabs(ppc_fd(11) - 3.75) > 1e-6) return 8;
+    if (fabs(ppc_fd(12) - 6.0) > 1e-6) return 9;
+    if (ppc_fd(13) != -1.5) return 10;
+    if (ppc_fd(14) != 3.0) return 11;
+    if (ppc_fd(15) != -1.5) return 12;
+    if (ppc_fd(16) != 2.25) return 13;
+    if (ppc_fd(17) != 4.0) return 14;
+    if (ppc_fd(18) != 2.25) return 15;
+    if (fabs(ppc_fd(19) - 1.0f/2.25f) > 1e-5) return 16;
+    if (fabs(ppc_fd(20) - 0.5) > 1e-5) return 17;
+    if ((uint32_t)ppc.f[21] != 0xFFFFFFFDu) return 18;
+    if ((uint32_t)ppc.f[22] != 2u) return 19;
+    if (ppc.cr[2] != 8u) return 20;                 /* fcmpu 1.5 < 2.25: LT */
+    if ((uint32_t)ppc.f[23] != 0x20000000u) return 21; /* fpscr bit 2 set */
+    if ((uint32_t)(ppc.f[23] >> 32) != 0xFFF80000u) return 22;
+    if (ppc.fpscr != 0x00001234u) return 23;        /* mtfsf/mtfsfi/mcrfs */
+    if (ppc.cr[3] != 9u) return 24;                 /* mcrfs cr3, cr1 */
+    ppc_fs(1, NAN);
+    ''' + "    %s();\n" % name + r'''
+    if ((uint32_t)ppc.f[25] != 0x80000000u) return 25;
+    if ((uint32_t)ppc.f[26] != 0x80000000u) return 26;
+    ppc_fs(1, 1e30);
+    ''' + "    %s();\n" % name + r'''
+    if ((uint32_t)ppc.f[25] != 0x7FFFFFFFu) return 27;
+    if ((uint32_t)ppc.f[26] != 0x7FFFFFFFu) return 28;
+    ppc_fs(1, -1e30);
+    ''' + "    %s();\n" % name + r'''
+    if ((uint32_t)ppc.f[25] != 0x80000000u) return 29;
+    if ((uint32_t)ppc.f[26] != 0x80000000u) return 30;
+    return 0;
+'''
+        self.run_case(words, body)
+
+    def test_powerpc_extra_emit_executes(self):
+        X = self.X
+        name = ppc_fname(self.AnalysisStub(), 0)
+        words = [
+            (63 << 26) | (5 << 21) | (2 << 11) | (22 << 1),      # fsqrt f5, f2
+            (59 << 26) | (6 << 21) | (2 << 11) | (22 << 1),      # fsqrts f6, f2
+            (31 << 26) | (1 << 21) | (2 << 16) | (595 << 1),     # mfsr r1, sr2
+            (31 << 26) | (7 << 21) | (2 << 16) | (210 << 1),     # mtsr sr2, r7
+            (31 << 26) | (1 << 21) | (2 << 16) | (595 << 1),     # mfsr r1, sr2
+            X(31, rd=8, ra=2, rb=9, xo=242),                     # mtsrin r8, r9
+            X(31, rd=10, ra=2, rb=9, xo=659),                    # mfsrin r10, r9
+            X(31, rd=11, ra=3, rb=12, xo=983),                   # stfiwx f11, r3, r12
+            X(31, ra=3, rb=12, xo=470),                          # dcbi r3, r12
+        ]
+        body = r'''
+    memset(&ppc, 0, sizeof ppc);
+    memset(mem + 0x200000, 0, 0x1000);
+    ppc_fs(2, 9.0);
+    ppc.r[7] = 0x12345678u;
+    ppc.r[8] = 0xCAFEBABEu;
+    ppc.r[9] = 0x50000000u;
+    ppc.r[3] = 0x200500u; ppc.r[12] = 0x10u;
+    { uint64_t bits = 0x3FF8000012345678ULL; memcpy(&ppc.f[11], &bits, 8); }
+''' + "    %s();\n" % name + r'''
+    if (fabs(ppc_fd(5) - 3.0) > 1e-9) return 1;
+    if (fabs(ppc_fd(6) - 3.0) > 1e-6) return 2;
+    if (ppc.r[1] != 0x12345678u) return 3;
+    if (ppc.sr[2] != 0x12345678u || ppc.sr[5] != 0xCAFEBABEu) return 4;
+    if (ppc.r[10] != 0xCAFEBABEu) return 5;
+    if (RD32(0x200510u) != 0x12345678u) return 6;
+    return 0;
+'''
+        self.run_case(words, body)
 
 
 class MdefTest(unittest.TestCase):

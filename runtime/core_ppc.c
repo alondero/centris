@@ -5,6 +5,10 @@
 
 PPC ppc;
 
+uint32_t ppc_time_base(void) {
+    return (uint32_t)plat_microseconds();
+}
+
 void rt_dump_cpu(void) {
     fprintf(stderr, "  PPC r0=%08X r1=%08X r2=%08X r3=%08X r4=%08X r5=%08X r6=%08X lr=%08X ctr=%08X\n",
             ppc.r[0], ppc.r[1], ppc.r[2], ppc.r[3], ppc.r[4], ppc.r[5], ppc.r[6], ppc.lr, ppc.ctr);
