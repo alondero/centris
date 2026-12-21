@@ -68,13 +68,177 @@ static void t_Gestalt(uint32_t op) {
     D(0) = (uint32_t)(int32_t)err;
 }
 
-static void t_FixRatio(uint32_t op) {
+static uint32_t uabs32(int32_t v) {
+    return v < 0 ? (uint32_t)(-(int64_t)v) : (uint32_t)v;
+}
+
+static uint32_t fixed_saturate(int64_t v) {
+    if (v > INT32_MAX) return 0x7FFFFFFFu;
+    if (v < INT32_MIN) return 0x80000000u;
+    return (uint32_t)v;
+}
+
+static uint32_t fixed_saturate_mag(int negative, uint64_t mag) {
+    if (!negative) return mag > 0x7FFFFFFFu ? 0x7FFFFFFFu : (uint32_t)mag;
+    if (mag >= 0x80000000u) return 0x80000000u;
+    return 0u - (uint32_t)mag;
+}
+
+static int fixed_round_extra(int negative, uint64_t rem, uint64_t threshold) {
+#if RT_CPU_PPC
+    return rem > threshold || (rem == threshold && !negative);
+#else
+    (void)negative;
+    return rem >= threshold;
+#endif
+}
+
+static uint32_t mul_scaled(int32_t a, int32_t b, int bits) {
+    int negative = (a < 0) != (b < 0);
+    uint64_t product = (uint64_t)uabs32(a) * uabs32(b);
+    uint64_t q = product >> bits;
+    uint64_t rem = product & ((1ull << bits) - 1);
+    if (fixed_round_extra(negative, rem, 1ull << (bits - 1))) q++;
+    return fixed_saturate_mag(negative, q);
+}
+
+static uint32_t div_scaled(int32_t a, int32_t b, int bits) {
+    if (!b) return a < 0 ? 0x80000000u : 0x7FFFFFFFu;
+    int negative = (a < 0) != (b < 0);
+    uint64_t num = (uint64_t)uabs32(a) << bits;
+    uint64_t den = uabs32(b);
+    uint64_t q = num / den;
+    uint64_t rem = num % den;
+    if (fixed_round_extra(negative, 2 * rem, den)) q++;
+    return fixed_saturate_mag(negative, q);
+}
+
+static uint32_t round_shift_away(int32_t v, int bits) {
+    int negative = v < 0;
+    uint64_t mag = uabs32(v);
+    uint64_t q = (mag + (1ull << (bits - 1))) >> bits;
+    return fixed_saturate_mag(negative, q);
+}
+
+static int64_t floor_shift_signed(int64_t v, int bits) {
+    if (v >= 0) return v >> bits;
+    return -(int64_t)(((uint64_t)(-v) + ((1ull << bits) - 1)) >> bits);
+}
+
+void t_FixRatio(uint32_t op) {
     (void)op;
     int16_t den = pop_w(), num = pop_w();
-    ret_l(den ? (uint32_t)(((int32_t)num << 16) / den) : 0);
+    ret_l(div_scaled(num, den, 16));
 }
-static void t_HiWord(uint32_t op) { (void)op; ret_w(pop_l() >> 16); }
-static void t_LoWord(uint32_t op) { (void)op; ret_w(pop_l() & 0xFFFF); }
+
+void t_FixMul(uint32_t op) {
+    (void)op;
+    int32_t b = (int32_t)pop_l(), a = (int32_t)pop_l();
+    ret_l(mul_scaled(a, b, 16));
+}
+
+void t_FixDiv(uint32_t op) {
+    (void)op;
+    int32_t b = (int32_t)pop_l(), a = (int32_t)pop_l();
+    ret_l(div_scaled(a, b, 16));
+}
+
+void t_FixRound(uint32_t op) {
+    (void)op;
+    int64_t rounded = floor_shift_signed((int64_t)(int32_t)pop_l() + 0x8000, 16);
+    if (rounded > INT16_MAX) rounded = INT16_MAX;
+    if (rounded < INT16_MIN) rounded = INT16_MIN;
+    ret_w((uint32_t)rounded);
+}
+
+void t_Long2Fix(uint32_t op) {
+    (void)op;
+    ret_l(fixed_saturate((int64_t)(int32_t)pop_l() * 65536));
+}
+
+void t_Fix2Long(uint32_t op) {
+    (void)op;
+    ret_l(round_shift_away((int32_t)pop_l(), 16));
+}
+
+void t_Fix2Frac(uint32_t op) {
+    (void)op;
+    ret_l(fixed_saturate((int64_t)(int32_t)pop_l() * 16384));
+}
+
+void t_Frac2Fix(uint32_t op) {
+    (void)op;
+    ret_l(round_shift_away((int32_t)pop_l(), 14));
+}
+
+void t_FracMul(uint32_t op) {
+    (void)op;
+    int32_t b = (int32_t)pop_l(), a = (int32_t)pop_l();
+    ret_l(mul_scaled(a, b, 30));
+}
+
+void t_FracDiv(uint32_t op) {
+    (void)op;
+    int32_t b = (int32_t)pop_l(), a = (int32_t)pop_l();
+    ret_l(div_scaled(a, b, 30));
+}
+
+static uint64_t isqrt64(uint64_t n) {
+    uint64_t root = 0, bit = 1ull << 62;
+    while (bit > n) bit >>= 2;
+    for (; bit; bit >>= 2) {
+        if (n >= root + bit) {
+            n -= root + bit;
+            root = (root >> 1) + bit;
+        } else {
+            root >>= 1;
+        }
+    }
+    return root;
+}
+
+void t_FracSqrt(uint32_t op) {
+    (void)op;
+    uint64_t n = (uint64_t)pop_l() << 30;
+    uint64_t root = isqrt64(n);
+    if (n - root * root >= root + 1) root++;
+    ret_l((uint32_t)root);
+}
+
+static uint32_t floating_to_scaled(long double x, int bits) {
+    if (isnan(x)) return signbit(x) ? 0x80000000u : 0x7FFFFFFFu;
+    long double scaled = ldexpl(x, bits);
+    long double rounded = scaled >= 0 ? floorl(scaled + 0.5L) : ceill(scaled - 0.5L);
+    if (rounded > 2147483647.0L) return 0x7FFFFFFFu;
+    if (rounded < -2147483648.0L) return 0x80000000u;
+    return (uint32_t)(int32_t)rounded;
+}
+
+void t_FracSin(uint32_t op) {
+    (void)op;
+    double x = (double)(int32_t)pop_l() / 65536.0;
+    ret_l(floating_to_scaled(sin(x), 30));
+}
+
+void t_FracCos(uint32_t op) {
+    (void)op;
+    double x = (double)(int32_t)pop_l() / 65536.0;
+    ret_l(floating_to_scaled(cos(x), 30));
+}
+
+void t_FixATan2(uint32_t op) {
+    (void)op;
+    int32_t y = (int32_t)pop_l(), x = (int32_t)pop_l();
+    if (!y) {
+        if (x < 0) ret_l(x == INT32_MIN ? 234019u : 0x00032440u);
+        else ret_l(0);
+        return;
+    }
+    ret_l(floating_to_scaled(atan2((double)y, (double)x), 16));
+}
+
+void t_HiWord(uint32_t op) { (void)op; ret_w(pop_l() >> 16); }
+void t_LoWord(uint32_t op) { (void)op; ret_w(pop_l() & 0xFFFF); }
 
 void t_MovePortTo(uint32_t op) {
     (void)op;
@@ -101,6 +265,130 @@ static long double rd_ext80(uint32_t a) {
     else if (e == 0 && m == 0) v = 0.0L;
     else v = ldexpl((long double)m, e - 16383 - 63);
     return sign ? -v : v;
+}
+
+static void wr_ext80(uint32_t a, long double x) {
+    int sign = signbit(x) != 0;
+    if (isnan(x)) {
+        WR16(a, (uint16_t)(0x7FFF | (sign << 15)));
+        WR32(a + 2, 0xC0000000u);
+        WR32(a + 6, 0);
+        return;
+    }
+    if (isinf(x)) {
+        WR16(a, (uint16_t)(0x7FFF | (sign << 15)));
+        WR32(a + 2, 0x80000000u);
+        WR32(a + 6, 0);
+        return;
+    }
+    if (x == 0) {
+        WR16(a, (uint16_t)(sign << 15));
+        WR32(a + 2, 0);
+        WR32(a + 6, 0);
+        return;
+    }
+    int e = 0;
+    long double f = frexpl(fabsl(x), &e);
+    uint64_t m = (uint64_t)ldexpl(f, 64);
+    int exponent = e - 1 + 16383;
+    if (exponent >= 0x7FFF) {
+        wr_ext80(a, sign ? -INFINITY : INFINITY);
+        return;
+    }
+    WR16(a, (uint16_t)(exponent | (sign << 15)));
+    WR32(a + 2, (uint32_t)(m >> 32));
+    WR32(a + 6, (uint32_t)m);
+}
+
+uint32_t fixmath_x2fix(long double x) { return floating_to_scaled(x, 16); }
+uint32_t fixmath_x2frac(long double x) { return floating_to_scaled(x, 30); }
+
+void t_Fix2X(uint32_t op) {
+    (void)op;
+    int32_t x = (int32_t)pop_l();
+    uint32_t out = pop_l();
+    wr_ext80(out, (long double)x / 65536.0L);
+}
+
+void t_X2Fix(uint32_t op) {
+    (void)op;
+    ret_l(fixmath_x2fix(rd_ext80(pop_l())));
+}
+
+void t_Frac2X(uint32_t op) {
+    (void)op;
+    int32_t x = (int32_t)pop_l();
+    uint32_t out = pop_l();
+    wr_ext80(out, (long double)x / 1073741824.0L);
+}
+
+void t_X2Frac(uint32_t op) {
+    (void)op;
+    ret_l(fixmath_x2frac(rd_ext80(pop_l())));
+}
+
+void t_PackBits(uint32_t op) {
+    (void)op;
+    int remaining = pop_w();
+    uint32_t dstvar = pop_l(), srcvar = pop_l();
+    uint32_t src = RD32(srcvar), dst = RD32(dstvar);
+    while (remaining > 0) {
+        uint32_t byte = RD8(src);
+        int limit = remaining < 128 ? remaining : 128;
+        int run = 1;
+        while (run < limit && RD8(src + run) == byte) run++;
+        if (run >= 3) {
+            WR8(dst++, (uint32_t)(257 - run));
+            WR8(dst++, byte);
+            src += run;
+            remaining -= run;
+            continue;
+        }
+        uint32_t literal = src;
+        int count = 0;
+        while (remaining > 0 && count < 128) {
+            byte = RD8(src);
+            run = 1;
+            while (run < remaining && run < 3 && RD8(src + run) == byte) run++;
+            if (run >= 3) break;
+            src++;
+            remaining--;
+            count++;
+        }
+        WR8(dst++, (uint32_t)(count - 1));
+        for (int i = 0; i < count; i++) WR8(dst + i, RD8(literal + i));
+        dst += count;
+    }
+    WR32(srcvar, src);
+    WR32(dstvar, dst);
+}
+
+void t_UnpackBits(uint32_t op) {
+    (void)op;
+    int remaining = pop_w();
+    uint32_t dstvar = pop_l(), srcvar = pop_l();
+    uint32_t src = RD32(srcvar), dst = RD32(dstvar);
+    int produced = 0;
+    while (produced < remaining) {
+        uint32_t control = RD8(src++);
+        if (control < 128) {
+            int count = (int)control + 1;
+            int take = count;
+            if (take > remaining - produced) take = remaining - produced;
+            for (int i = 0; i < take; i++) WR8(dst + produced + i, RD8(src + i));
+            src += count;
+            produced += take;
+        } else if (control > 128) {
+            int count = 257 - (int)control;
+            uint32_t byte = RD8(src++);
+            int take = count;
+            if (take > remaining - produced) take = remaining - produced;
+            for (int i = 0; i < take; i++) WR8(dst + produced + i, byte);
+            produced += take;
+        }
+    }
+    WR32(srcvar, src);
+    WR32(dstvar, dst + produced);
 }
 
 static void scriptutil_string_to_format_rec(void) {
@@ -342,10 +630,29 @@ void extras_register(void) {
     TB(0xA03C, t_CmpString);
     TB(0xA090, t_SysEnvirons);
     TB(0xA1AD, t_Gestalt);
+    TB(0xA818, t_FixATan2);
+    TB(0xA83F, t_Long2Fix);
+    TB(0xA840, t_Fix2Long);
+    TB(0xA841, t_Fix2Frac);
+    TB(0xA842, t_Frac2Fix);
+    TB(0xA843, t_Fix2X);
+    TB(0xA844, t_X2Fix);
+    TB(0xA845, t_Frac2X);
+    TB(0xA846, t_X2Frac);
+    TB(0xA847, t_FracCos);
+    TB(0xA848, t_FracSin);
+    TB(0xA849, t_FracSqrt);
+    TB(0xA84A, t_FracMul);
+    TB(0xA84B, t_FracDiv);
+    TB(0xA84D, t_FixDiv);
+    TB(0xA868, t_FixMul);
     TB(0xA869, t_FixRatio);
     TB(0xA86A, t_HiWord);
     TB(0xA86B, t_LoWord);
+    TB(0xA86C, t_FixRound);
     TB(0xA877, t_MovePortTo);
+    TB(0xA8CF, t_PackBits);
+    TB(0xA8D0, t_UnpackBits);
     TB(0xA8B5, t_TextDispatch);
     TB(0xA827, t_HideDialogItem);
     TB(0xA828, t_ShowDialogItem);

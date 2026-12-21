@@ -35,6 +35,8 @@ extern void t_GetDblTime(uint32_t);
 extern void t_GetToolTrapAddress(uint32_t);
 extern void t_Delay(uint32_t);
 extern void t_FlushEvents(uint32_t);
+extern uint32_t fixmath_x2fix(long double x);
+extern uint32_t fixmath_x2frac(long double x);
 
 
 /* ---- math library (double in f1/f2, result in f1) -------------------------------- */
@@ -43,6 +45,10 @@ void ppc_custom_cos(void) { ppc_fs(1, cos(ppc_fd(1))); }
 void ppc_custom_sqrt(void) { ppc_fs(1, sqrt(ppc_fd(1))); }
 void ppc_custom_sin(void) { ppc_fs(1, sin(ppc_fd(1))); }
 void ppc_custom_atan2(void) { ppc_fs(1, atan2(ppc_fd(1), ppc_fd(2))); }
+void ppc_custom_Fix2X(void) { ppc_fs(1, (double)(int32_t)ppc.r[3] / 65536.0); }
+void ppc_custom_X2Fix(void) { ppc.r[3] = fixmath_x2fix(ppc_fd(1)); }
+void ppc_custom_Frac2X(void) { ppc_fs(1, (double)(int32_t)ppc.r[3] / 1073741824.0); }
+void ppc_custom_X2Frac(void) { ppc.r[3] = fixmath_x2frac(ppc_fd(1)); }
 
 void ppc_custom_SndSoundManagerVersion(void) { ppc.r[3] = 0x00030001u; }
 
