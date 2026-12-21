@@ -127,6 +127,7 @@ typedef struct {
     int perm;
     int is_rsrc;
     int writable;
+    int io_state;          /* 0 = no direction pending, 1 = last read, 2 = last write */
     int16_t vref;
     int16_t ref;
     long pos;              /* mark for the virtual empty resource fork (fp == NULL) */
@@ -211,6 +212,22 @@ static int path_has_prefix(const char *path, const char *prefix) {
     if (strncasecmp(path, prefix, n) != 0) return 0;
 #endif
     return path_is_sep(path[n]);
+}
+
+/* Host paths arriving from native dialogs or game hooks may mix separators. Normalise the
+ * separators before comparing paths or using one as an ID-cache key. */
+static void path_clean_copy(const char *in, char *out, int max) {
+    size_t n = 0;
+    if (!in) in = "";
+    for (const char *p = in; *p && n + 1 < (size_t)max; p++)
+        out[n++] = path_is_sep(*p) ? RT_PATH_SEP : *p;
+    out[n] = 0;
+    while (n > 1 && path_is_sep(out[n - 1])) {
+#if RT_WINDOWS
+        if (n == 3 && out[1] == ':') break;
+#endif
+        out[--n] = 0;
+    }
 }
 
 static int is_sidecar_name(const char *n) {
@@ -530,6 +547,31 @@ static int resolve_dir_ci(const char *in, char *out, int max, int create) {
     if (!built[0]) return 0;
     snprintf(out, (size_t)max, "%s", built);
     return 1;
+}
+
+static void canonical_dir_copy(const char *in, char *out, int max) {
+    char clean[RT_PATH_MAX];
+    path_clean_copy(in, clean, sizeof clean);
+    if (!resolve_dir_ci(clean, out, max, 0)) snprintf(out, (size_t)max, "%s", clean);
+}
+
+/* The mounted volume with the longest root prefix for a host directory. */
+static int volume_for_host_dir(const char *dir) {
+    char clean_dir[RT_PATH_MAX], clean_root[RT_PATH_MAX];
+    path_clean_copy(dir, clean_dir, sizeof clean_dir);
+    int vol = 0;
+    size_t root_len = 0;
+    for (int i = 0; i < MAXVOLS; i++) {
+        if (!volumes[i].used || !volumes[i].mounted) continue;
+        const char *root = volume_root_path(i);
+        if (!root) continue;
+        path_clean_copy(root, clean_root, sizeof clean_root);
+        if (path_has_prefix(clean_dir, clean_root) && strlen(clean_root) >= root_len) {
+            vol = i;
+            root_len = strlen(clean_root);
+        }
+    }
+    return vol;
 }
 
 /* ---- Mac names to host paths ------------------------------------------------------------- */
@@ -907,7 +949,21 @@ static int do_seek(HostFile *f, int mode, int32_t off) {
     long target = (mode == 1 ? 0 : base) + (long)off;
     if (target < 0) return posErr;
     if (fseek(f->fp, target, SEEK_SET) != 0) return ioErr;
+    f->io_state = 0;
     return noErr;
+}
+
+/* C update streams need a positioning operation when input changes to output, and a flush plus
+ * positioning when output changes to input. The Mac File Manager has no such rule, so keep the
+ * direction of the last operation and insert the required transition here. */
+static void stream_direction(HostFile *f, int writing) {
+    if (!f || !f->fp) return;
+    if (writing && f->io_state == 1) {
+        fseek(f->fp, 0, SEEK_CUR);
+    } else if (!writing && f->io_state == 2) {
+        fflush(f->fp);
+        fseek(f->fp, 0, SEEK_CUR);
+    }
 }
 
 static long do_tell(HostFile *f) {
@@ -919,6 +975,7 @@ static long do_tell(HostFile *f) {
 
 static int16_t do_read(HostFile *f, uint32_t want, uint32_t buf, uint16_t mode, uint32_t *got_out) {
     if (!f) return rfNumErr;
+    stream_direction(f, 0);
     buf &= ADDR_MASK;
     uint32_t got = 0;
     int io_error = 0;
@@ -943,6 +1000,7 @@ static int16_t do_read(HostFile *f, uint32_t want, uint32_t buf, uint16_t mode, 
         if (n < want && ferror(f->fp)) io_error = 1;
     }
     *got_out = got;
+    f->io_state = 1;
     if (io_error) return ioErr;
     int hit_nl = nl_mode && got > 0 && mem[buf + got - 1] == nl;
     return (got < want && !hit_nl) ? eofErr : noErr;
@@ -957,9 +1015,11 @@ static int16_t do_write(HostFile *f, uint32_t want, uint32_t buf, uint32_t *put_
         if (f->fp && f->pos) fseek(f->fp, f->pos, SEEK_SET);
     }
     if (!f->fp) return wrPermErr;
+    stream_direction(f, 1);
     buf &= ADDR_MASK;
     size_t n = want ? fwrite(mem + buf, 1, want, f->fp) : 0;
     *put_out = (uint32_t)n;
+    f->io_state = 2;
     if (n < want) return dskFulErr;
     return noErr;
 }
@@ -973,6 +1033,7 @@ static int16_t do_get_eof(HostFile *f, int32_t *eofp) {
     fseek(f->fp, cur, SEEK_SET);
     if (end < 0) return ioErr;
     *eofp = (int32_t)end;
+    f->io_state = 0;
     return noErr;
 }
 
@@ -988,6 +1049,7 @@ static int16_t do_set_eof(HostFile *f, int32_t size) {
     long cur = ftell(f->fp);
     int err = plat_fs_chsize(f->fp, (uint64_t)size);
     if (cur >= 0) fseek(f->fp, cur, SEEK_SET);
+    f->io_state = 0;
     return (int16_t)err;
 }
 
@@ -2955,11 +3017,20 @@ void ppc_fill_std_reply(uint32_t reply, const char *path, int replacing) {
     snprintf(name, sizeof name, "%.63s", base);
     FileMeta m;
     read_meta(path, &m);
+
+    /* Enhanced Standard File returns a real volume reference and parent directory ID in the
+     * embedded FSSpec (unlike the original SFReply's working-directory reference). */
+    char canonical[RT_PATH_MAX];
+    canonical_dir_copy(dir, canonical, sizeof canonical);
+    int vol = volume_for_host_dir(canonical);
+    uint32_t parID = id_for_path(vol, canonical, 1, 1);
+    if (!parID) parID = 2;
+
     WR8(reply, 1);
     WR8(reply + 1, replacing ? 1 : 0);
     for (int i = 0; i < 4; i++) WR8(reply + 2 + i, m.info[i]);
-    WR16(reply + 6, (uint16_t)vref_for_dir(dir));
-    WR32(reply + 8, 2);
+    WR16(reply + 6, (uint16_t)volumes[vol].ref);
+    WR32(reply + 8, parID);
     c_to_pstr(name, reply + 12);
     WR16(reply + 76, 0);
     WR16(reply + 78, 0);

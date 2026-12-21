@@ -240,6 +240,46 @@ static void test_old_traps(const char *dir) {
     WR16(pb + 24, (uint16_t)ref);
     CHECK_EQ(call_pb(0xA001, pb, 0), 0); /* Close */
 
+    /* A read followed immediately by a write is legal Mac File Manager use. The C stream
+     * underneath needs an explicit positioning call when the direction changes. */
+    char rwpath[1024];
+    snprintf(rwpath, sizeof rwpath, "%s/ReadWrite", dir);
+    FILE *rw = fopen(rwpath, "wb");
+    CHECK(rw != NULL);
+    if (rw) {
+        fputs("abcdef", rw);
+        fclose(rw);
+    }
+    pstr_at(name, "ReadWrite");
+    memset(mem + pb, 0, 128);
+    WR32(pb + 18, name);
+    WR16(pb + 22, (uint16_t)-1);
+    WR8(pb + 27, 3);
+    CHECK_EQ(call_pb(0xA000, pb, 0), 0);
+    int rwref = (int16_t)RD16(pb + 24);
+    CHECK(rwref >= 10);
+    memset(mem + pb, 0, 128);
+    WR16(pb + 24, (uint16_t)rwref);
+    WR32(pb + 32, buf);
+    WR32(pb + 36, 2);
+    memset(mem + buf, 0, 8);
+    CHECK_EQ(call_pb(0xA002, pb, 0), 0);
+    memcpy(mem + buf, "XY", 2);
+    memset(mem + pb, 0, 128);
+    WR16(pb + 24, (uint16_t)rwref);
+    WR32(pb + 32, buf);
+    WR32(pb + 36, 2);
+    CHECK_EQ(call_pb(0xA003, pb, 0), 0);
+    memset(mem + pb, 0, 128);
+    WR16(pb + 24, (uint16_t)rwref);
+    CHECK_EQ(call_pb(0xA001, pb, 0), 0);
+    {
+        char contents[32];
+        host_read(dir, "ReadWrite", contents, sizeof contents);
+        CHECK(!strcmp(contents, "abXYef"));
+    }
+    pstr_at(name, "DataFile");
+
     /* Metadata through the old FileParam trap. */
     memset(mem + pb, 0, 128);
     WR32(pb + 18, name);
@@ -412,6 +452,31 @@ static void test_hfs_and_fsdispatch(const char *dir) {
     uint32_t sub_id = RD32(pb + 48);
     CHECK(sub_id > 2);
     CHECK(host_exists(dir, "Sub"));
+
+    /* Enhanced Standard File replies carry a volume reference and the selected file's
+     * parent directory ID, so the embedded FSSpec opens files below the volume root. */
+    char selected_path[1024];
+    snprintf(selected_path, sizeof selected_path, "%s/Sub/ReplySelected", dir);
+    FILE *sf = fopen(selected_path, "wb");
+    CHECK(sf != NULL);
+    if (sf) {
+        fputs("reply", sf);
+        fclose(sf);
+    }
+    uint32_t stdreply = new_buf(96);
+    uint32_t stdrefp = new_buf(4);
+    ppc_fill_std_reply(stdreply, selected_path, 0);
+    CHECK_EQ(RD8(stdreply), 1);
+    CHECK_EQ((int16_t)RD16(stdreply + 6), -1);
+    CHECK_EQ(RD32(stdreply + 8), sub_id);
+    memset(mem + spec, 0, 128);
+    memcpy(mem + spec, mem + stdreply + 6, 70);
+    CHECK_EQ(call_hl(0x0002, "LWL", spec, 3, stdrefp), 0);
+    int16_t reply_ref = (int16_t)RD16(stdrefp);
+    CHECK(reply_ref >= 10);
+    if (reply_ref >= 10) ppc_FSClose(reply_ref);
+    mm_dispose_ptr(stdreply);
+    mm_dispose_ptr(stdrefp);
 
     pstr_at(name, "Nested");
     WR16(pb + 16, 0);
