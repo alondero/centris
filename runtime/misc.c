@@ -512,6 +512,45 @@ void t_PrGlue(uint32_t op) {
     rt_fatal("printing is not supported (PrGlue selector %08X)", RD32(A(7)));
 }
 
+void t_BitAnd(uint32_t op) {
+    (void)op;
+    uint32_t b = pop_l(), a = pop_l();
+    ret_l(a & b);
+}
+
+void t_BitXOr(uint32_t op) {
+    (void)op;
+    uint32_t b = pop_l(), a = pop_l();
+    ret_l(a ^ b);
+}
+
+void t_BitNot(uint32_t op) {
+    (void)op;
+    ret_l(~pop_l());
+}
+
+void t_BitOr(uint32_t op) {
+    (void)op;
+    uint32_t b = pop_l(), a = pop_l();
+    ret_l(a | b);
+}
+
+void t_BitShift(uint32_t op) {
+    (void)op;
+    int count = (int)(int16_t)pop_w();
+    uint32_t value = pop_l();
+    count %= 32;
+    ret_l(count >= 0 ? value << count : value >> -count);
+}
+
+void t_LongMul(uint32_t op) {
+    (void)op;
+    uint32_t result = pop_l(), b = pop_l(), a = pop_l();
+    int64_t product = (int64_t)(int32_t)a * (int64_t)(int32_t)b;
+    WR32(result, (uint32_t)((uint64_t)product >> 32));
+    WR32(result + 4, (uint32_t)product);
+}
+
 void t_BitTst(uint32_t op) {
     (void)op;
     uint32_t bit = pop_l(), ptr = pop_l();
@@ -692,6 +731,12 @@ void misc_register(void) {
     TB(0xA9B7, t_CloseDeskAcc);
     TB(0xA9FB, t_LoadScrap);
     TB(0xA9FC, t_ZeroScrap);
+    TB(0xA858, t_BitAnd);
+    TB(0xA859, t_BitXOr);
+    TB(0xA85A, t_BitNot);
+    TB(0xA85B, t_BitOr);
+    TB(0xA85C, t_BitShift);
+    TB(0xA867, t_LongMul);
     TB(0xA85D, t_BitTst);
     TB(0xA85E, t_BitSet);
     TB(0xA85F, t_BitClr);
