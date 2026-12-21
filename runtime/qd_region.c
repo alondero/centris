@@ -194,6 +194,40 @@ void hr_sect_rect(HRgn *r, Rect rc) {
     hr_free(&t);
 }
 
+/* Along one axis, (h, v) being its unit vector: shrinking by n keeps the points that all copies
+ * shifted by -n..n share, and growing takes every point of any copy. r always covers the shifts
+ * -k..k, so each step can move it by up to 2k + 1. */
+static void hr_inset_axis(HRgn *r, int n, int h, int v) {
+    int op = n < 0 ? HR_UNION : HR_SECT;
+    if (n < 0) n = -n;
+    for (int k = 0, step; k < n && !hr_is_empty(r); k += step) {
+        step = n - k < 2 * k + 1 ? n - k : 2 * k + 1;
+        HRgn a, b;
+        hr_init(&a);
+        hr_init(&b);
+        hr_copy(&a, r);
+        hr_copy(&b, r);
+        hr_offset(&a, step * h, step * v);
+        hr_offset(&b, -step * h, -step * v);
+        hr_op(r, r, &a, op);
+        hr_op(r, r, &b, op);
+        hr_free(&a);
+        hr_free(&b);
+    }
+}
+
+/* InsetRgn: move every boundary point inward by (dh, dv), or outward where negative. */
+void hr_inset(HRgn *r, int dh, int dv) {
+    Rect b = hr_bbox(r);
+    if (2 * dh >= b.right - b.left || 2 * dv >= b.bottom - b.top) {
+        hr_free(r);
+        hr_init(r);
+        return;
+    }
+    hr_inset_axis(r, dh, 1, 0);
+    hr_inset_axis(r, dv, 0, 1);
+}
+
 static long long hr_floor_div(long long n, long long d) {
     long long q = n / d, r = n % d;
     if (r != 0 && n < 0) q--;

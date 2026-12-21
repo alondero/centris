@@ -1505,6 +1505,137 @@ static int bytes_contain(const uint8_t *hay, size_t n, const uint8_t *needle, si
     return 0;
 }
 
+/* ---- InsetRgn and the framing calls ----------------------------------------------------- */
+enum { SHAPE_W = 40, SHAPE_H = 30 };
+
+/* An L (or, with a hole, a ring joined to a bar), kept clear of the edges of the test port. */
+static uint32_t make_l_region(int hole) {
+    uint32_t rgn = call_trap(0xA8D8, 'L', ""), part = call_trap(0xA8D8, 'L', "");
+    call_trap(0xA8DE, 'V', "LWWWW", rgn, 6, 5, 18, 25);   /* SetRectRgn(left, top, right, bottom) */
+    call_trap(0xA8DE, 'V', "LWWWW", part, 6, 15, 33, 25);
+    call_trap(0xA8E5, 'V', "LLL", rgn, part, rgn);        /* UnionRgn */
+    if (hole) {
+        call_trap(0xA8DE, 'V', "LWWWW", part, 11, 10, 13, 13);
+        call_trap(0xA8E6, 'V', "LLL", rgn, part, rgn);    /* DiffRgn */
+    }
+    call_trap(0xA8D9, 'V', "L", part);
+    return rgn;
+}
+
+/* The definition: a point stays inside when everything within (dh, dv) of it was inside, and
+ * with negative distances it joins when anything within reach was inside. */
+static int inset_axis_has(uint32_t rgn, int x, int y, int dv) {
+    int n = dv < 0 ? -dv : dv;
+    for (int i = -n; i <= n; i++) {
+        int in = rgn_pt_in(rgn, (Point){(int16_t)(y + i), (int16_t)x});
+        if (dv < 0 && in) return 1;
+        if (dv >= 0 && !in) return 0;
+    }
+    return dv >= 0;
+}
+
+static void test_inset_region(void) {
+    static const int d[][2] = {{1, 1}, {2, 1}, {0, 3}, {4, 0}, {-1, -1}, {-3, -2}, {5, 4}, {0, 0}};
+    for (int hole = 0; hole < 2; hole++)
+        for (size_t k = 0; k < sizeof d / sizeof d[0]; k++) {
+            int dh = d[k][0], dv = d[k][1], n = dh < 0 ? -dh : dh, wrong = 0;
+            uint32_t src = make_l_region(hole), rgn = make_l_region(hole);
+            call_trap(0xA8E1, 'V', "LWW", rgn, dh, dv);   /* InsetRgn */
+            for (int y = 0; y < SHAPE_H; y++)
+                for (int x = 0; x < SHAPE_W; x++) {
+                    int want = dh >= 0;
+                    for (int i = -n; i <= n; i++) {
+                        int in = inset_axis_has(src, x + i, y, dv);
+                        if (dh < 0 && in) want = 1;
+                        if (dh >= 0 && !in) want = 0;
+                    }
+                    if (rgn_pt_in(rgn, (Point){(int16_t)y, (int16_t)x}) != want) wrong++;
+                }
+            if (wrong) fprintf(stderr, "InsetRgn(%d, %d) hole %d:\n", dh, dv, hole);
+            CHECK_EQ(wrong, 0);
+            call_trap(0xA8D9, 'V', "L", src);
+            call_trap(0xA8D9, 'V', "L", rgn);
+        }
+
+    /* Past the middle nothing is left, whatever the shape; a rectangle matches InsetRect. */
+    uint32_t rgn = make_l_region(0);
+    call_trap(0xA8E1, 'V', "LWW", rgn, 300, 1);
+    CHECK_EQ(call_trap(0xA8E2, 'B', "L", rgn), 1);        /* EmptyRgn */
+    Rect b = rgn_bbox(rgn);
+    CHECK(b.top == 0 && b.left == 0 && b.bottom == 0 && b.right == 0);
+    call_trap(0xA8DE, 'V', "LWWWW", rgn, 6, 5, 18, 25);
+    call_trap(0xA8E1, 'V', "LWW", rgn, -300, 2);
+    b = rgn_bbox(rgn);
+    CHECK(b.top == 7 && b.left == -294 && b.bottom == 23 && b.right == 318);
+    call_trap(0xA8D9, 'V', "L", rgn);
+}
+
+/* Counts the pixels where the port differs from "inside outer and not inside inner". */
+static int frame_errors(uint32_t port, uint32_t outer, uint32_t inner) {
+    int wrong = 0;
+    for (int y = 0; y < SHAPE_H; y++)
+        for (int x = 0; x < SHAPE_W; x++) {
+            Point p = {(int16_t)y, (int16_t)x};
+            int want = rgn_pt_in(outer, p) && !rgn_pt_in(inner, p);
+            if ((get_rgb_pixel(port, x, y) == 0x000000u) != want) wrong++;
+        }
+    return wrong;
+}
+
+static void test_frame_pen_size(void) {
+    uint32_t main_gd = qd_get_device_list();
+    uint32_t out = mm_new_ptr(4), rp = put_rect(mm_new_ptr(8), mkrect(0, 0, SHAPE_H, SHAPE_W));
+    CHECK_EQ(new_gworld(out, 32, rp, 0, 0, 0), 0);
+    uint32_t port = RD32(out);
+    set_gworld(port, main_gd);
+    uint32_t none = call_trap(0xA8D8, 'L', "");
+
+    static const int pens[][2] = {{1, 1}, {3, 3}, {1, 3}, {3, 1}, {0, 2}, {2, 0}};
+    for (size_t k = 0; k < sizeof pens / sizeof pens[0]; k++) {
+        int pw = pens[k][0], ph = pens[k][1], draws = pw > 0 && ph > 0;
+        uint32_t outer = make_l_region(0), inner = make_l_region(0);
+        call_trap(0xA89E, 'V', "");                       /* PenNormal */
+        call_trap(0xA89B, 'V', "WW", pw, ph);             /* PenSize */
+        if (draws) call_trap(0xA8E1, 'V', "LWW", inner, pw, ph);
+        fill_port_rgb(port, 0xFFFFFF);
+        call_trap(0xA8D2, 'V', "L", outer);               /* FrameRgn */
+        CHECK_EQ(frame_errors(port, outer, inner), 0);
+
+        /* The straight edges of ovals and round rectangles are as thick as the pen. */
+        put_rect(rp, mkrect(4, 5, 26, 35));
+        for (int oval = 0; oval < 2; oval++) {
+            fill_port_rgb(port, 0xFFFFFF);
+            if (oval) call_trap(0xA8B7, 'V', "L", rp);    /* FrameOval */
+            else call_trap(0xA8B0, 'V', "LWW", rp, 8, 8); /* FrameRoundRect */
+            int top = 0, left = 0;
+            while (top < 11 && get_rgb_pixel(port, 20, 4 + top) == 0x000000u) top++;
+            while (left < 15 && get_rgb_pixel(port, 5 + left, 15) == 0x000000u) left++;
+            CHECK_EQ(top, draws ? ph : 0);
+            CHECK_EQ(left, draws ? pw : 0);
+        }
+        call_trap(0xA8D9, 'V', "L", outer);
+        call_trap(0xA8D9, 'V', "L", inner);
+    }
+
+    /* Between OpenRgn and CloseRgn the framed region is recorded and nothing is drawn. */
+    uint32_t shape = make_l_region(1), got = call_trap(0xA8D8, 'L', "");
+    call_trap(0xA89E, 'V', "");
+    fill_port_rgb(port, 0xFFFFFF);
+    call_trap(0xA8DA, 'V', "");                           /* OpenRgn */
+    call_trap(0xA8D2, 'V', "L", shape);
+    call_trap(0xA8DB, 'V', "L", got);                     /* CloseRgn */
+    CHECK_EQ(call_trap(0xA8E3, 'B', "LL", shape, got), 1); /* EqualRgn */
+    CHECK_EQ(frame_errors(port, none, none), 0);
+
+    call_trap(0xA8D9, 'V', "L", shape);
+    call_trap(0xA8D9, 'V', "L", got);
+    call_trap(0xA8D9, 'V', "L", none);
+    set_gworld(0, main_gd);
+    dispose_gworld(port);
+    mm_dispose_ptr(rp);
+    mm_dispose_ptr(out);
+}
+
 static void test_port_geometry(void) {
     uint32_t main_gd = qd_get_device_list();
     uint32_t out = mm_new_ptr(4), rp = mm_new_ptr(8);
@@ -4445,6 +4576,8 @@ int main(void) {
     test_std_traps();
     test_move_port_to();
     test_port_geometry();
+    test_inset_region();
+    test_frame_pen_size();
     test_devices_and_gray();
     test_cursors();
     test_pixpat_and_modes();

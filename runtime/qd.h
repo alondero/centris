@@ -21,6 +21,7 @@ void hr_from_mac(HRgn *r, uint32_t rgnh);
 void hr_to_mac(const HRgn *r, uint32_t rgnh);
 void hr_op(HRgn *out, const HRgn *a, const HRgn *b, int op);
 void hr_offset(HRgn *r, int dh, int dv);
+void hr_inset(HRgn *r, int dh, int dv);
 int hr_row(const HRgn *r, int y, const int16_t **xs);
 int hr_is_empty(const HRgn *r);
 Rect hr_bbox(const HRgn *r);

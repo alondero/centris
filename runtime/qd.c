@@ -3791,12 +3791,13 @@ void t_FillCRect(uint32_t op) {
 }
 static void frame_oval_port(Rect r) {
     uint32_t p = cur_port_checked();
-    int pw = (int16_t)RD16(p + PORT_PNSIZE + 2);
+    int pw = (int16_t)RD16(p + PORT_PNSIZE + 2), ph = (int16_t)RD16(p + PORT_PNSIZE);
+    if (pw <= 0 || ph <= 0) return;
     HRgn o, i;
     hr_init(&o);
     hr_init(&i);
     hr_oval(&o, r);
-    hr_oval(&i, mkrect(r.top + pw, r.left + pw, r.bottom - pw, r.right - pw));
+    hr_oval(&i, mkrect(r.top + ph, r.left + pw, r.bottom - ph, r.right - pw));
     hr_op(&o, &o, &i, HR_DIFF);
     port_fill_shape(&o, 0);
     hr_free(&o);
@@ -3843,13 +3844,15 @@ static void rrect_apply(Rect r, int ow, int oh, int kind) {
     hr_round_rect(&s, r, ow, oh);
     if (kind == 4) {
         uint32_t p = cur_port_checked();
-        int pw = (int16_t)RD16(p + PORT_PNSIZE + 2);
-        HRgn i;
-        hr_init(&i);
-        hr_round_rect(&i, mkrect(r.top + pw, r.left + pw, r.bottom - pw, r.right - pw), ow - 2 * pw, oh - 2 * pw);
-        hr_op(&s, &s, &i, HR_DIFF);
-        hr_free(&i);
-        port_fill_shape(&s, 0);
+        int pw = (int16_t)RD16(p + PORT_PNSIZE + 2), ph = (int16_t)RD16(p + PORT_PNSIZE);
+        if (pw > 0 && ph > 0) {
+            HRgn i;
+            hr_init(&i);
+            hr_round_rect(&i, mkrect(r.top + ph, r.left + pw, r.bottom - ph, r.right - pw), ow - 2 * pw, oh - 2 * ph);
+            hr_op(&s, &s, &i, HR_DIFF);
+            hr_free(&i);
+            port_fill_shape(&s, 0);
+        }
     } else {
         port_fill_shape(&s, kind);
     }
@@ -3872,24 +3875,25 @@ static void rgn_apply(uint32_t h, int kind) {
         picrec_handle_data(ops[kind], h);
     }
     if (kind == 4) {
-        /* frame region: extract the shape and drop the 1-pixel border */
-        HRgn s, i, t;
+        HRgn s;
         hr_init(&s);
-        hr_init(&i);
-        hr_init(&t);
         hr_from_mac(&s, h);
-        hr_copy(&i, &s);
-        int d[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
-        for (int k = 0; k < 4; k++) {
-            hr_copy(&t, &s);
-            hr_offset(&t, d[k][0], d[k][1]);
-            hr_op(&i, &i, &t, HR_SECT);
+        if (rgn_open_flag) {
+            rgn_open_add(&s);
+        } else {
+            uint32_t p = cur_port_checked();
+            int pw = (int16_t)RD16(p + PORT_PNSIZE + 2), ph = (int16_t)RD16(p + PORT_PNSIZE);
+            if (pw > 0 && ph > 0) {
+                HRgn i;
+                hr_init(&i);
+                hr_copy(&i, &s);
+                hr_inset(&i, pw, ph);
+                hr_op(&s, &s, &i, HR_DIFF);
+                port_fill_shape(&s, 0);
+                hr_free(&i);
+            }
         }
-        hr_op(&s, &s, &i, HR_DIFF);
-        port_fill_shape(&s, 0);
         hr_free(&s);
-        hr_free(&i);
-        hr_free(&t);
         return;
     }
     HRgn s;
@@ -3989,8 +3993,12 @@ void t_InsetRgn(uint32_t op) {
     (void)op;
     int16_t dv = pop_w(), dh = pop_w();
     uint32_t h = pop_l();
-    Rect b = rgn_bbox(h);
-    rgn_set_rect(h, mkrect(b.top + dv, b.left + dh, b.bottom - dv, b.right - dh));
+    HRgn r;
+    hr_init(&r);
+    hr_from_mac(&r, h);
+    hr_inset(&r, dh, dv);
+    hr_to_mac(&r, h);
+    hr_free(&r);
 }
 void t_EmptyRgn(uint32_t op) { (void)op; ret_bool(rgn_is_empty(pop_l())); }
 void t_SectRgn(uint32_t op) { (void)op; uint32_t d = pop_l(), b = pop_l(), a = pop_l(); rgn_op(a, b, d, HR_SECT); }
