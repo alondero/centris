@@ -615,6 +615,7 @@ uint32_t ctl_new(uint32_t w, Rect r, const char *title, int vis, int value, int 
     pb_init(c);
     if (def_entry) cdef_call(c, initCntl, 0);
     /* New controls are the frontmost hit target: the Macintosh control list is newest-first. */
+    p = cp(c);
     WR32(p + C_NEXT, RD32(w + W_CTLLIST));
     WR32(w + W_CTLLIST, c);
     if (vis) draw_control(c, 0);
@@ -648,8 +649,9 @@ static void set_value(uint32_t c, int v) {
     if (v < mn) v = mn;
     if (v > mx) v = mx;
     WR16(cp(c) + C_VALUE, (uint16_t)v);
-    if (custom_cdef_value(c)) cdef_call(c, drawCntl, 129);
-    else draw_control(c, 0);
+    if (custom_cdef_value(c)) {
+        if (RD8(cp(c) + C_VIS)) cdef_call(c, drawCntl, 129);
+    } else draw_control(c, 0);
 }
 
 static void call_action(uint32_t c, uint32_t action, int part) {

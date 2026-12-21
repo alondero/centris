@@ -600,8 +600,13 @@ static void layout(void) {
         hr_free(&nvc);
         hr_free(&exposed);
     }
-    for (int i = 0; i < nwins; i++)
-        if (RD8(wins[i].w + W_VISIBLE) && custom_wdef_value(wins[i].w)) wdef_call(wins[i].w, wDraw, 0);
+    uint32_t z[MAXWIN];
+    int nz = 0;
+    for (uint32_t w = RD32(LM_WindowList); w && nz < MAXWIN; w = RD32(w + W_NEXT)) z[nz++] = w;
+    for (int i = nz - 1; i >= 0; i--) {
+        WinInfo *wi = info(z[i]);
+        if (wi && RD8(z[i] + W_VISIBLE) && custom_wdef_value(z[i])) wdef_call(z[i], wDraw, 0);
+    }
     sync_fullscreen();
     host_sync();
 
@@ -956,7 +961,8 @@ static int find_part(Point pt, uint32_t *win) {
         if (custom_wdef_value(w)) {
             if (!rgn_pt_in(RD32(w + W_STRUC), pt)) continue;
             int part = part_in(w, pt);
-            if (part != inDesk) *win = w;
+            if (part == inDesk) continue;
+            *win = w;
             return part;
         }
         if (!pt_in_rect(pt, wm_content_global(w))) continue;

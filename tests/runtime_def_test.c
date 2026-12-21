@@ -149,17 +149,23 @@ enum { CDEF_DRAW = 0, CDEF_TEST = 1, CDEF_CALC = 2, CDEF_INIT = 3, CDEF_DISPOSE 
 enum { WINCONTENT = 1, WINDRAG = 2, WINGROW = 3, WINGOAWAY = 4, WINZOOMOUT = 6 };
 
 /* ControlRecord offsets; control.c keeps these private, so the test names them here. */
+#define TEST_C_NEXT 0
 #define TEST_C_RECT 8
 #define TEST_C_VIS 16
 #define TEST_C_TITLE 40
 #define TEST_C_DEFPROC 24
 #define TEST_C_DATA 28
 #define TEST_C_ACTION 32
+#define TEST_C_REFCON 36
+#define RESIZE_INIT_REFCON 0xC0DE1234u
 
 static int wdef_calls[16], cdef_calls[16];
 static uint32_t wdef_params[16], cdef_params[16];
 static uint16_t wdef_variations[16], cdef_variations[16];
 static uint32_t wdef_draw_port, cdef_draw_port;
+static uint32_t wdef_draw_windows[32];
+static int wdef_draw_window_count;
+static uint32_t resize_initial_record, resize_resized_record;
 static Rect last_wgrow_rect;
 
 /* The synthetic WDEF gives the window a twenty-pixel title bar and four-pixel side and
@@ -191,6 +197,8 @@ static void fake_wdef(void) {
     switch (a.message) {
     case WDRAW:
         wdef_draw_port = qd_port();
+        if (wdef_draw_window_count < (int)(sizeof wdef_draw_windows / sizeof wdef_draw_windows[0]))
+            wdef_draw_windows[wdef_draw_window_count++] = a.object;
         paint_rect_trap(deref(RD32(a.object + W_STRUC)) + 2);
         break;
     case WHIT: {
@@ -259,6 +267,12 @@ static void fake_cdef(void) {
         break;
     }
     case CDEF_INIT:
+        if (RD32(rec + TEST_C_REFCON) == RESIZE_INIT_REFCON) {
+            resize_initial_record = rec;
+            mm_set_handle_size(a.object, 512);
+            rec = deref(a.object);
+            resize_resized_record = rec;
+        }
         /* A recompiled definition function can contain enough backward branches to reach the
          * runtime's cooperative polling hook. It is still executing inside one Toolbox call. */
         for (int i = 0; i < 5000; i++) POLL(0);
@@ -358,6 +372,10 @@ static void load_input_script(const char *text) {
 static void test_custom_wdef(void) {
     enum { WT = 100, WL = 120, WB = 220, WR = 360 };
     uint32_t bounds = mm_new_ptr(8), title = new_string("custom window");
+    wr_rect(bounds, mkrect(180, 180, 260, 300));
+    uint32_t rear = call_trap(0xA913, 'L', "LLLBWLBL", 0, bounds, title, 1, 4,
+                              0xFFFFFFFFu, 0, 0);
+    CHECK(rear != 0);
     wr_rect(bounds, mkrect(WT, WL, WB, WR));
     int proc = (128 << 4) | 5;
     uint32_t w = call_trap(0xA913, 'L', "LLLBWLBL", 0, bounds, title, 1, (uint32_t)proc,
@@ -388,7 +406,8 @@ static void test_custom_wdef(void) {
     CHECK_EQ(hit, w);
     CHECK_EQ(find_window_part(mkpt(WB + 2, WR - 5), &hit), 5);        /* inGrow */
     CHECK_EQ(hit, w);
-    CHECK_EQ(find_window_part(mkpt(WB + 2, WL + 100), &hit), 0);      /* frame edge: wNoHit */
+    CHECK_EQ(find_window_part(mkpt(WB + 2, WL + 100), &hit), 3);     /* wNoHit falls through */
+    CHECK_EQ(hit, rear);
 
     /* DragWindow follows the custom drag region and moves the window by the mouse delta. */
     uint32_t draglimits = mm_new_ptr(8);
@@ -453,9 +472,93 @@ static void test_custom_wdef(void) {
     int disposals = wdef_calls[WDISPOSE];
     call_trap(0xA914, 'V', "L", w);                                    /* DisposeWindow */
     CHECK_EQ(wdef_calls[WDISPOSE], disposals + 1);
+    call_trap(0xA914, 'V', "L", rear);
+}
+
+static void test_custom_wdef_draw_order(void) {
+    uint32_t bounds = mm_new_ptr(8), title = new_string("draw order");
+    int proc = (128 << 4) | 5;
+    wr_rect(bounds, mkrect(100, 100, 180, 260));
+    uint32_t first = call_trap(0xA913, 'L', "LLLBWLBL", 0, bounds, title, 1, (uint32_t)proc,
+                               0xFFFFFFFFu, 0, 0);
+    wr_rect(bounds, mkrect(140, 140, 220, 300));
+    uint32_t second = call_trap(0xA913, 'L', "LLLBWLBL", 0, bounds, title, 1, (uint32_t)proc,
+                                0xFFFFFFFFu, 0, 0);
+    CHECK(first != 0);
+    CHECK(second != 0);
+
+    /* Window list order is front-to-back, so after first is selected the correct frame
+     * drawing order is second (behind) and then first (front). */
+    wdef_draw_window_count = 0;
+    call_trap(0xA91F, 'V', "L", first);                               /* SelectWindow */
+    CHECK_EQ(wdef_draw_window_count, 2);
+    CHECK_EQ(wdef_draw_windows[0], second);
+    CHECK_EQ(wdef_draw_windows[1], first);
+
+    call_trap(0xA914, 'V', "L", first);
+    call_trap(0xA914, 'V', "L", second);
+    mm_dispose_ptr(bounds);
+    mm_dispose_ptr(title);
+}
+
+static void test_custom_cdef_init_resize(void) {
+#if !RT_CPU_PPC
+    uint32_t bounds = mm_new_ptr(8), title = new_string("resize owner");
+    wr_rect(bounds, mkrect(100, 100, 200, 320));
+    uint32_t w = call_trap(0xA913, 'L', "LLLBWLBL", 0, bounds, title, 0, 4,
+                           0xFFFFFFFFu, 0, 0);
+    CHECK(w != 0);
+
+    uint32_t crect = mm_new_ptr(8), ctitle = new_string("resize control");
+    wr_rect(crect, mkrect(10, 10, 30, 90));
+    uint32_t existing = call_trap(0xA954, 'L', "LLLBWWWWL", w, crect, ctitle, 0, 0, 0, 1,
+                                  0, 0x1111u);
+    CHECK(existing != 0);
+
+    /* Give the control handle a control-sized free hole bounded by live blocks. When the
+     * synthetic CDEF enlarges the handle during initCntl, the Memory Manager must move it. */
+    uint32_t warm[32] = {0};
+    for (int i = 0; i < 32; i++) warm[i] = mm_new_ptr(TEST_C_TITLE + 256);
+    uint32_t before = mm_new_ptr(64);
+    uint32_t hole = mm_new_ptr(TEST_C_TITLE + 256);
+    uint32_t after = mm_new_ptr(64);
+    CHECK(before != 0);
+    CHECK(hole != 0);
+    CHECK(after != 0);
+    mm_dispose_ptr(hole);
+
+    resize_initial_record = resize_resized_record = 0;
+    wr_rect(crect, mkrect(40, 10, 60, 90));
+    int proc = (129 << 4) | 5;
+    uint32_t c = call_trap(0xA954, 'L', "LLLBWWWWL", w, crect, ctitle, 0, 0, 0, 100,
+                           (uint32_t)proc, RESIZE_INIT_REFCON);
+    CHECK(c != 0);
+    CHECK_EQ(resize_initial_record, hole);
+    CHECK(resize_resized_record != 0);
+    CHECK(resize_resized_record != hole);
+    if (c) {
+        uint32_t rec = deref(c);
+        CHECK_EQ(RD32(rec + TEST_C_NEXT), existing);
+        /* Keep cleanup independent of whether the regression occurred. */
+        WR32(rec + TEST_C_NEXT, existing);
+        call_trap(0xA955, 'V', "L", c);
+    }
+
+    call_trap(0xA955, 'V', "L", existing);
+    call_trap(0xA914, 'V', "L", w);
+    mm_dispose_ptr(after);
+    mm_dispose_ptr(before);
+    for (int i = 0; i < 32; i++)
+        if (warm[i]) mm_dispose_ptr(warm[i]);
+    mm_dispose_ptr(crect);
+    mm_dispose_ptr(ctitle);
+    mm_dispose_ptr(bounds);
+    mm_dispose_ptr(title);
+#endif
 }
 
 static void test_custom_cdef(void) {
+    int init_calls_before = cdef_calls[CDEF_INIT];
     enum { WT = 120, WL = 140, WB = 240, WR = 380 };
     uint32_t bounds = mm_new_ptr(8), title = new_string("control owner");
     wr_rect(bounds, mkrect(WT, WL, WB, WR));
@@ -477,7 +580,7 @@ static void test_custom_cdef(void) {
     mm_dispose_ptr(ctitle);
     CHECK(c != 0);
     uint32_t rec = deref(c);
-    CHECK_EQ(cdef_calls[CDEF_INIT], 1);
+    CHECK_EQ(cdef_calls[CDEF_INIT], init_calls_before + 1);
     CHECK_EQ(cdef_variations[CDEF_INIT], 5);
     CHECK_EQ(RD32(rec + TEST_C_DATA), 0x12345678u);
     CHECK_EQ(RD32(rec + TEST_C_DEFPROC) & 0x00FFFFFFu, CUSTOM_CDEF_ENTRY);
@@ -538,9 +641,12 @@ static void test_custom_cdef(void) {
     int calcs = cdef_calls[CDEF_CALC];
     call_trap(0xA958, 'V', "L", c);                                      /* HideControl */
     CHECK_EQ(cdef_calls[CDEF_CALC], calcs + 1);
+    int draws = cdef_calls[CDEF_DRAW];
+    call_trap(0xA963, 'V', "LW", c, 7);                                /* SetCtlValue while hidden */
+    CHECK_EQ(cdef_calls[CDEF_DRAW], draws);
     call_trap(0xA957, 'V', "L", c);                                      /* ShowControl */
 
-    int draws = cdef_calls[CDEF_DRAW];
+    draws = cdef_calls[CDEF_DRAW];
     call_trap(0xA963, 'V', "LW", c, 7);                                /* SetCtlValue */
     CHECK_EQ(cdef_calls[CDEF_DRAW], draws + 1);
     CHECK_EQ(cdef_params[CDEF_DRAW] & 0xFFFFu, 129u);
@@ -729,13 +835,17 @@ int main(void) {
     call_trap(0xA912, 'V', "");           /* InitWindows */
 #if RT_CPU_PPC
     (void)test_custom_wdef;
+    (void)test_custom_wdef_draw_order;
+    (void)test_custom_cdef_init_resize;
     (void)test_custom_cdef;
     (void)test_high_definition_ids;
     (void)test_missing_definitions_fall_back;
     (void)test_builtin_picture_drawproc_is_atomic;
     test_ppc_custom_ids_use_builtin_path();
 #else
+    test_custom_cdef_init_resize();
     test_custom_wdef();
+    test_custom_wdef_draw_order();
     test_custom_cdef();
     test_high_definition_ids();
     test_missing_definitions_fall_back();
