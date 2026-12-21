@@ -453,16 +453,11 @@ void palette_get_entry_color(uint32_t pal, int index, uint32_t rgb_ptr) {
     }
 }
 
+/* The display follows at the next palette_activate, which reinstalls every entry. */
 void palette_set_entry_color(uint32_t pal, int index, uint32_t rgb_ptr) {
     if (!rgb_ptr) return;
     uint16_t rgb[3] = {(uint16_t)RD16(rgb_ptr), (uint16_t)RD16(rgb_ptr + 2), (uint16_t)RD16(rgb_ptr + 4)};
     if (pal && palette_ptr(pal)) palette_write_entry_rgb(pal, index, rgb);
-    /* Only the palette driving the display may change the device CTab. */
-    uint32_t ct = qd_display_ctab();
-    if (ct && pmap.valid && pmap.pal == pal && map_update_entry(ct, pal, index, rgb)) {
-        ctab_bump_seed(ct);
-        wm_palette_changed();
-    }
 }
 
 void palette_pm_color(uint32_t port, int index, int foreground) {

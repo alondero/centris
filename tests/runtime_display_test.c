@@ -730,7 +730,20 @@ static void test_palette_usage_and_aliasing(void) {
     CHECK_EQ(rgb_from_mac(scratch), 0x123456);
 
     rgb_to_mac(0xABCDEF, scratch);
+    /* SetEntryColor on the active palette waits for the next ActivatePalette. */
+    int at = -1;
+    for (int i = 0; i < 256; i++)
+        if (qd_raw_to_rgb(8, ctab, (uint32_t)i) == 0x123456) at = i;
+    put_raw(130, 230, (uint32_t)at);
+    uint32_t seed = RD32(deref(ctab));
     call_trap(0xAA9C, 'V', "LWL", pal, 1, scratch); /* SetEntryColor(active, tolerant, ...) */
+    WR32(scratch, 0);
+    call_trap(0xAA9B, 'V', "LWL", pal, 1, scratch); /* GetEntryColor */
+    CHECK_EQ(rgb_from_mac(scratch), 0xABCDEF);
+    CHECK_EQ(wm_screen_pixel(130, 230), 0x123456);
+    CHECK_EQ(RD32(deref(ctab)), seed);
+    call_trap(0xAA94, 'V', "L", win); /* ActivatePalette */
+    CHECK(RD32(deref(ctab)) != seed);
     orange_slots = color_slots = 0;
     int new_slots = 0;
     for (int i = 0; i < 256; i++) {
@@ -743,6 +756,33 @@ static void test_palette_usage_and_aliasing(void) {
     CHECK_EQ(color_slots, 0);
     CHECK_EQ(new_slots, 1);
 
+    mm_dispose_ptr(scratch);
+    call_trap(0xAA93, 'V', "L", pal);
+    wm_dispose(win, 1);
+}
+
+/* A program that blanks its palette and refills it before activating it shows neither step, so
+ * black drawn in between keeps the protected index. */
+static void test_palette_prepared_before_activation(void) {
+    uint32_t win = wm_new_window(0, display_bounds(), "prepare", 1, 0, 0xFFFFFFFFu, 0, 0, 1);
+    qd_set_port(win);
+    uint32_t scratch = mm_new_ptr(16);
+    uint32_t pal = call_trap(0xAA91, 'L', "WLWW", 256, 0, 0x0002, 0); /* pmTolerant */
+    for (int step = 0; step < 3; step++) {
+        for (int i = 0; i < 256; i++) {
+            uint32_t rgb = i == 255 ? 0x000000 : i == 0 ? 0xFFFFFF : (uint32_t)(0x102040 * (step + 1) + i * 0x010100);
+            rgb_to_mac(step == 1 ? 0x000000 : rgb, scratch);
+            call_trap(0xAA9C, 'V', "LWL", pal, (uint32_t)i, scratch); /* SetEntryColor */
+        }
+        if (step == 1) {
+            CHECK_EQ(qd_rgb_to_raw(8, qd_display_ctab(), 0x000000), 255);
+            CHECK_EQ(qd_raw_to_rgb(8, qd_display_ctab(), 0), 0xFFFFFF);
+            continue;
+        }
+        call_trap(0xAA95, 'V', "LLB", win, pal, 1); /* SetPalette */
+        call_trap(0xAA94, 'V', "L", win); /* ActivatePalette */
+    }
+    CHECK_EQ(qd_rgb_to_raw(8, qd_display_ctab(), 0x000000), 255);
     mm_dispose_ptr(scratch);
     call_trap(0xAA93, 'V', "L", pal);
     wm_dispose(win, 1);
@@ -1258,6 +1298,7 @@ int main(void) {
     test_panel_rule();
     test_palette_allocation();
     test_palette_usage_and_aliasing();
+    test_palette_prepared_before_activation();
     test_palette_front_window_activation();
     test_palettes();
     test_watch_pixel();
