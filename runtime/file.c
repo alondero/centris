@@ -253,9 +253,7 @@ static void finder_sidecar_path(const char *data_path, char *out, int max) {
 }
 
 static uint32_t mac_now(void) {
-    time_t t = time(NULL);
-    long long v = (long long)t + 2082844800LL;
-    return v < 0 ? 0 : (uint32_t)v;
+    return rt_mactime();
 }
 
 static uint32_t be32p(const uint8_t *p) {

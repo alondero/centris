@@ -321,7 +321,7 @@ void ppc_custom_StringToNum(void) {
     WR32(ppc.r[4], (uint32_t)(int32_t)strtol(buf, NULL, 10));
 }
 void ppc_custom_GetDateTime(void) {
-    if (ppc.r[3]) WR32(ppc.r[3], (uint32_t)(time(NULL) + 2082844800LL));
+    if (ppc.r[3]) WR32(ppc.r[3], rt_mactime());
 }
 void ppc_custom_IUDatePString(void) {
     int32_t dt = (int32_t)ppc.r[3];

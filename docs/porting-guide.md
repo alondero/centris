@@ -93,6 +93,76 @@ colours, regions or whole-image hashes through the helpers in `centris/testing.p
 `--trace-traps` logs every Toolbox call the game makes, which is the main debugging tool: the
 last lines before a wrong picture or a `FATAL` say what the game was trying to do.
 
+### Golden screenshot scenes
+
+For visual regressions there is a lighter-weight suite than `test_game.py`: one script per scene
+under `tests/render/`, run by
+
+```powershell
+.venv\Scripts\python -m centris render D:\src\crystalquest
+```
+
+A scene script is an ordinary headless script, except that `{out}` expands to the scene's output
+folder `build/render/<scene>`:
+
+```
+wait 1200
+cmd n
+wait 600
+screenshot {out}/game.bmp
+quit
+```
+
+`centris render` builds the project incrementally against this Centris checkout, runs every
+`tests/render/*.txt` script in its own fresh data folder, and converts each BMP it writes to
+`tests/render/golden/<scene>/<name>.png`. It compares each screenshot with that golden image. On a
+mismatch it reports the changed-pixel count, bounding box and first differing pixel, and writes
+`build/render/<scene>/<name>.diff.png` with the differences highlighted. A scene takes about a
+second once the project is built.
+
+| Option | Effect |
+| --- | --- |
+| `--update` | replace the goldens with the screenshots just produced |
+| `--only SCENE` | run one scene (repeatable) |
+| `--no-build` | use the existing executable |
+| `--platform` | with `--update`, save goldens as `<name>.<platform>.png`; the runner prefers them over shared goldens |
+| `--skip-missing` | skip projects whose original game archive is not available |
+| `--source PATH` | supply the original archive for a single project |
+
+Several project folders can be passed in one command. The command exits non-zero if any scene
+fails.
+
+Comparisons are exact by default. Host-rasterised system fonts can differ between Windows and
+Linux, so ignore those rectangles in an optional `tests/render.toml`:
+
+```toml
+[defaults]
+tolerance = 0                  # allowed differing pixels outside ignored rectangles
+max_delta = 0                  # per-channel difference treated as identical (0 = exact)
+
+[scenes.options]
+ignore = [[0, 0, 640, 20]]     # [left, top, right, bottom] in Mac screen coordinates
+tolerance = 40
+max_delta = 2
+timeout = 60
+extra_args = ["--screen", "640x480"]
+```
+
+Prefer scenes that use the game's own bitmap fonts (or mask only the system text), so the exact
+comparison stays strict everywhere. Commit the scene scripts and golden PNGs with the project;
+never commit the original game.
+
+**A regression corpus.** Because this repository is generic, programs, their scenes and their
+goldens live outside it. A useful corpus is small and chosen for coverage rather than size: start
+with the projects already being ported (at least one 68k and one PowerPC title), then add a handful
+of small freeware or shareware applications covering 1-bit QuickDraw, indexed 4/8-bit palettes,
+16/32-bit colour, PICT/QuickDraw pictures, bitmap and system fonts, windows, menus, dialogs and
+controls. Put each added application in its own Centris project folder, keep its original archive
+in a local, git-ignored source folder (acquired by the user; do not redistribute originals), and
+keep that project's `tests/render/` scenes and goldens next to its `game.toml`. Running
+`centris render` over all of those project folders is the quick end-to-end render check for a
+runtime change.
+
 ## 6. Implement what is missing
 
 **A 68k trap** is a function that takes its arguments from the emulated stack in Pascal order
@@ -189,3 +259,6 @@ On Linux use `.venv/bin/python` (or `python3`) for the same commands.
 In the game project, run its own tests. A change to the runtime is a library change, so run both:
 the library tests, then the tests of every game project that uses the runtime. A fix for one game
 can break another.
+
+For a quick visual check after a rendering change, run `centris render` over the project folders
+whose scenes cover the affected area; it is much faster than the full project test suites.

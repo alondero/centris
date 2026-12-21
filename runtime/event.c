@@ -18,12 +18,16 @@ static int local_utc_offset(void) {
 #endif
 }
 
+uint32_t rt_mactime(void) {
+    if (plat_headless) return 2082844800u + plat_ticks() / 60;
+    return (uint32_t)(time(NULL) + 2082844800u + local_utc_offset());
+}
+
 void ticks_update(void) {
     uint32_t t = plat_ticks();
     WR32(LM_Ticks, t);
     display_tick(t);
-    if (plat_headless) WR32(LM_Time, 2082844800u + plat_ticks() / 60);
-    else WR32(LM_Time, (uint32_t)(time(NULL) + 2082844800u + local_utc_offset()));
+    WR32(LM_Time, rt_mactime());
     uint32_t now = plat_uptime_ms();
     if (plat_headless || now - last_pump_ms >= 15) {
         last_pump_ms = now;

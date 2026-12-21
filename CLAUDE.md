@@ -10,6 +10,7 @@ project.
 
 ```powershell
 .venv\Scripts\python -m centris build <project folder> [--clean]
+.venv\Scripts\python -m centris render <project folder> [more project folders]
 .venv\Scripts\python -m centris survey <project folder>
 .venv\Scripts\python -m centris check-runtime
 .venv\Scripts\python -m unittest discover -s tests -v
@@ -27,6 +28,8 @@ The runtime is compiled with `-Wall -Wextra -Werror`.
 - Program-specific behaviour goes in the program's `game.toml` or its `hooks.c` through a hook
   variable; add a hook rather than a program check in `runtime/`.
 - A runtime change is a library change: keep the library tests green and check it against a project.
+- After changing rendering code, run `centris render` over the project folders available locally
+  (at least one 68k and one PowerPC project); update goldens only when the new output is intended.
 - Headless runs use virtual time only. Keep it that way: tests compare screenshots exactly.
 - Addresses shared by recompiler and runtime come from `centris/layout.py` (generated `layout.h`);
   never hard-code one in C.
