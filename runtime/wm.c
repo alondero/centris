@@ -140,14 +140,20 @@ static int alloc_pixels(WinInfo *wi, int width, int height) {
     return 1;
 }
 
-static int win_pixel(uint32_t buf, int row_bytes, int depth, uint32_t ctab, int w, int h, int x, int y,
-                     int *ok) {
+static int win_pixel_raw(uint32_t buf, int row_bytes, int depth, uint32_t ctab, int w, int h, int x, int y,
+                         int *ok, uint32_t *raw_out) {
     if (ok) *ok = 0;
     if (!buf || x < 0 || y < 0 || x >= w || y >= h) return 0;
     Surface s = win_raw_surface(buf, row_bytes, depth, ctab, w, h);
     uint32_t raw = qd_surface_get_raw(&s, x, y);
     if (ok) *ok = 1;
+    if (raw_out) *raw_out = raw;
     return qd_raw_to_rgb(depth, ctab, raw);
+}
+
+static int win_pixel(uint32_t buf, int row_bytes, int depth, uint32_t ctab, int w, int h, int x, int y,
+                     int *ok) {
+    return win_pixel_raw(buf, row_bytes, depth, ctab, w, h, x, y, ok, NULL);
 }
 
 int wm_window_surface(uint32_t bm, Surface *s) {
@@ -175,10 +181,11 @@ uint32_t wm_content_pixel(uint32_t w, int h, int v) {
     return ok ? (rgb & 0xFFFFFF) : 0xFFFFFFFFu;
 }
 
-static uint32_t front_page_pixel(int h, int v) {
+static uint32_t front_page_pixel(int h, int v, uint32_t *raw_out) {
     if (!display_initialized()) return 0x808080;
     if (h < 0 || v < 0 || h >= display_width() || v >= display_height()) return 0x808080;
     uint32_t raw = display_front_raw(h, v);
+    if (raw_out) *raw_out = raw;
     return qd_raw_to_rgb(display_depth(), qd_display_ctab(), raw) & 0xFFFFFF;
 }
 
@@ -206,8 +213,11 @@ void wm_overlay_dirty(void) {
         if (wins[i].host && !wins[i].background && RD8(wins[i].w + W_VISIBLE)) plat_win_dirty(wins[i].host);
 }
 
-/* what a Mac screen would show: the frontmost window's content, otherwise the screen itself */
-uint32_t wm_screen_pixel(int h, int v) {
+/* What a Mac screen would show: the frontmost window's content, otherwise the screen itself.
+ * *raw receives the stored pixel value, which on an indexed screen is the colour table index. */
+uint32_t wm_screen_pixel(int h, int v) { return wm_screen_pixel_raw(h, v, NULL); }
+
+uint32_t wm_screen_pixel_raw(int h, int v, uint32_t *raw) {
     uint32_t ov;
     if (wm_overlay_pixel(h, v, &ov)) return ov;
     for (uint32_t w = RD32(LM_WindowList); w; w = RD32(w + W_NEXT)) {
@@ -215,13 +225,13 @@ uint32_t wm_screen_pixel(int h, int v) {
         if (!wi || wi->background || !RD8(w + W_VISIBLE)) continue;
         Rect c = wm_content_global(w);
         if (!pt_in_rect((Point){(int16_t)v, (int16_t)h}, c)) continue;
-        if (wi->fullscreen) return front_page_pixel(h, v);
+        if (wi->fullscreen) return front_page_pixel(h, v, raw);
         int ok = 0;
-        uint32_t rgb = win_pixel(wi->buf, wi->row_bytes, wi->depth, wi->ctab, wi->bw, wi->bh, h - c.left,
-                                 v - c.top, &ok);
+        uint32_t rgb = win_pixel_raw(wi->buf, wi->row_bytes, wi->depth, wi->ctab, wi->bw, wi->bh, h - c.left,
+                                     v - c.top, &ok, raw);
         return ok ? (rgb & 0xFFFFFF) : 0xFFFFFFFFu;
     }
-    return front_page_pixel(h, v);
+    return front_page_pixel(h, v, raw);
 }
 
 static void fill_white(WinInfo *wi, const HRgn *global) {

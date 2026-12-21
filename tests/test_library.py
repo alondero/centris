@@ -2550,6 +2550,98 @@ class SurveyTest(unittest.TestCase):
         self.assertIn("020004", out.getvalue())
         self.assertIn("unsupported coprocessor 2", out.getvalue())
 
+    def test_survey_reports_computed_jumps_it_cannot_follow(self):
+        # move.w (a0),d0 ; jmp 2(pc,d0.w): the index comes from memory, so no table can be sized.
+        base = 0x20000
+        funcs = Analysis(M68kAnalysisTest.FlatProgram(base, bytes.fromhex("3010 4efb0002 4e75 4e75")),
+                         switch_helpers={}).run()
+        self.assertEqual(survey.unresolved_jumps(funcs), [(base, base + 2, base + 6)])
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(survey, "analyse_details", return_value=("m68k", {}, [], funcs)):
+            g = config.load(game_dir(tmp))
+            with contextlib.redirect_stdout(out):
+                survey.report(g)
+        self.assertIn("1 computed jump", out.getvalue())
+        self.assertIn("020002 (function 020000)", out.getvalue())
+        self.assertIn("table at 020006", out.getvalue())
+
+    def test_survey_does_not_report_a_resolved_jump_table(self):
+        base = 0x20000
+        code = bytearray(0x50)
+        code[0x00:0x16] = bytes.fromhex("0c400002 6210 d040 303b0006 4efb0002 0010 0020 0030")
+        for off in (0x16, 0x20, 0x30, 0x40):
+            code[off:off + 2] = bytes.fromhex("4e75")
+        funcs = Analysis(M68kAnalysisTest.FlatProgram(base, code), switch_helpers={}).run()
+        self.assertEqual(survey.unresolved_jumps(funcs), [])
+
+    def test_do_nothing_handlers_are_told_apart_from_working_ones(self):
+        source = '''
+void t_Nothing(uint32_t op) { (void)op; pop_l(); pop_w(); }
+void t_Fixed(uint32_t op) {
+    (void)op;
+    (void)pop_l(); /* the device */
+    ret_w(0);
+}
+void t_Works(uint32_t op) { (void)op; draw(pop_l()); }
+void t_Computes(uint32_t op) { (void)op; ret_w(pop_w() + 1); }
+void r(void) { TB(0xA801, t_Nothing); TB(0xA802, t_Fixed); TB(0xA803, t_Works); TB(0xA804, t_Computes); }
+'''
+        self.assertEqual(survey.do_nothing_traps(source), {0xA801, 0xA802})
+
+    def test_survey_lists_the_do_nothing_handlers_a_game_uses(self):
+        out = io.StringIO()
+        details = ("m68k", {0xA94C: set(), 0xA873: set()}, [], {})  # FlashMenuBar, SetPort
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(survey, "analyse_details", return_value=details):
+            g = config.load(game_dir(tmp))
+            with contextlib.redirect_stdout(out):
+                rc = survey.report(g)
+        self.assertEqual(rc, 0)
+        self.assertIn("A94C FlashMenuBar", out.getvalue())
+        self.assertNotIn("SetPort", out.getvalue())
+
+
+class ProgramExitTest(unittest.TestCase):
+    HARNESS = r'''
+#include <stdio.h>
+#include "core_m68k.c"
+CPU cpu;
+static uint8_t backing[1u << 24];
+uint8_t *mem = backing;
+bool plat_headless = true;
+int rt_trace_traps;
+void plat_sleep_ms(int ms) { (void)ms; }
+void ticks_update(void) {}
+void rt_log(const char *fmt, ...) { (void)fmt; }
+void rt_fatal(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vprintf(fmt, ap);
+    va_end(ap);
+    exit(%(fatal)d);
+}
+const uint32_t rt_jump_table_offset = 0, rt_jump_table_size = 0;
+const uint32_t rt_below_a5 = 0x20000, rt_above_a5 = 0x20000;
+const uint32_t rt_entry_point = 0x20000;
+/* the program: a computed jump to an address the recompiler never saw, or a plain return */
+static void program(void) { %(body)s }
+const FuncEntry rt_functions[] = {{0x20000, program}};
+const int rt_function_count = 1;
+int main(void) {
+    guest_init_registers();
+    guest_start();
+    printf("the program ended normally");
+    return %(ended)d;
+}
+'''
+
+    def test_running_into_code_that_was_not_recompiled_is_fatal(self):
+        compile_and_run_c(self.HARNESS % {"fatal": 0, "ended": 1,
+                                          "body": "cpu.pc = 0x201DA; rt_tail_jump(cpu.pc);"})
+
+    def test_returning_from_the_main_program_is_a_normal_end(self):
+        compile_and_run_c(self.HARNESS % {"fatal": 1, "ended": 0, "body": "cpu.pc = POP32();"})
+
 
 class BuildBackendTest(unittest.TestCase):
     def test_backend_resolution(self):

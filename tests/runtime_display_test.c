@@ -1184,6 +1184,64 @@ static void test_ppc(void) {
 }
 #endif
 
+/* The pixel watch names the call that changed a screen pixel, and tells a draw from a colour
+ * table change and from a direct write by the program. */
+static void test_watch_pixel(void) {
+    Rect bounds = display_bounds();
+    uint32_t win = wm_new_window(0, bounds, "watch", 1, 0, 0xFFFFFFFFu, 0, 0, 1);
+    qd_set_port(win);
+    uint32_t rectp = mm_new_ptr(8), rgbp = mm_new_ptr(8);
+    wr_rect(rectp, mkrect(10, 10, 20, 20));
+    rgb_to_mac(0x000000, rgbp);
+    call_trap(0xAA14, 'V', "L", rgbp); /* RGBForeColor */
+    put_raw(12, 12, qd_rgb_to_raw(8, qd_display_ctab(), 0xFFFFFF));
+    rt_watch_pixel(1, 12, 12);
+    CHECK_EQ(rt_watch_changes(), 0);
+    call_trap(0xA8A2, 'V', "L", rectp); /* PaintRect */
+    CHECK_EQ(rt_watch_changes(), 1);
+    CHECK(strstr(rt_watch_report(), "watch (12,12)") != NULL);
+    CHECK(strstr(rt_watch_report(), "FFFFFF") != NULL);
+    CHECK(strstr(rt_watch_report(), "-> 000000") != NULL);
+    CHECK(strstr(rt_watch_report(), "drawn by PaintRect") != NULL);
+
+    /* the same call again, and a call elsewhere, change nothing */
+    call_trap(0xA8A2, 'V', "L", rectp);
+    wr_rect(rectp, mkrect(30, 30, 40, 40));
+    call_trap(0xA8A2, 'V', "L", rectp);
+    CHECK_EQ(rt_watch_changes(), 1);
+
+    /* the program writes the pixel itself: noticed at the next call */
+    put_raw(12, 12, qd_rgb_to_raw(8, qd_display_ctab(), 0xFFFFFF));
+    call_trap(0xA975, 'L', ""); /* TickCount */
+    CHECK_EQ(rt_watch_changes(), 2);
+    CHECK(strstr(rt_watch_report(), "drawn by the program before TickCount") != NULL);
+
+    /* the index stays, its colour changes */
+    uint32_t pal = palette_new(2, 0, 0x0004, 0); /* pmAnimated */
+    palette_set(win, pal, 0);
+    rgb_to_mac(0x123456, rgbp);
+    call_trap(0xAA99, 'V', "LWL", win, 1u, rgbp); /* AnimateEntry */
+    uint32_t raw = qd_rgb_to_raw(8, qd_display_ctab(), 0x123456);
+    put_raw(12, 12, raw);
+    call_trap(0xA975, 'L', "");
+    int n = rt_watch_changes();
+    rgb_to_mac(0x654321, rgbp);
+    call_trap(0xAA99, 'V', "LWL", win, 1u, rgbp);
+    CHECK_EQ(rt_watch_changes(), n + 1);
+    CHECK(strstr(rt_watch_report(), "123456") != NULL);
+    CHECK(strstr(rt_watch_report(), "-> 654321") != NULL);
+    CHECK(strstr(rt_watch_report(), "recoloured by AnimateEntry") != NULL);
+
+    rt_watch_pixel(0, 0, 0);
+    put_raw(12, 12, qd_rgb_to_raw(8, qd_display_ctab(), 0x000000));
+    call_trap(0xA975, 'L', "");
+    CHECK_EQ(rt_watch_changes(), 0);
+    call_trap(0xA914, 'V', "L", win); /* DisposeWindow */
+    palette_dispose(pal);
+    mm_dispose_ptr(rectp);
+    mm_dispose_ptr(rgbp);
+}
+
 int main(void) {
     screen_w = 800;
     screen_h = 600;
@@ -1202,6 +1260,7 @@ int main(void) {
     test_palette_usage_and_aliasing();
     test_palette_front_window_activation();
     test_palettes();
+    test_watch_pixel();
     test_popup_menu_select();
 #if RT_CPU_PPC
     test_ppc();

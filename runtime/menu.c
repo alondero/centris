@@ -149,6 +149,25 @@ void menu_item_state(uint32_t m, int item, MenuItemState *out) {
     out->checked = RD8(p + RD8(p) + 3) != 0;
 }
 
+/* The script command `dumpmenus`: the Mac's own menus, so it works in headless runs too. */
+void menu_debug_dump(FILE *f) {
+    for (int i = 0; i < nbar; i++) {
+        char text[256];
+        int id = menu_id(bar[i]), n = count_items(bar[i]);
+        menu_get_title(bar[i], text, sizeof text);
+        fprintf(f, "menu|id=%d|enabled=%d|title=%s\n", id, item_enabled(bar[i], 0), text);
+        for (int k = 1; k <= n; k++) {
+            MenuItemState st;
+            char key[2] = "";
+            menu_item_state(bar[i], k, &st);
+            if (st.key > ' ' && st.key < 0x7F) key[0] = (char)st.key;
+            item_text(bar[i], k, text, sizeof text);
+            fprintf(f, "item|menu=%d|item=%d|enabled=%d|checked=%d|key=%s|text=%s\n",
+                    id, k, st.enabled ? 1 : 0, st.checked ? 1 : 0, key, text);
+        }
+    }
+}
+
 static int find_bar_index(int16_t id) {
     for (int i = 0; i < nbar; i++)
         if (menu_id(bar[i]) == id) return i;

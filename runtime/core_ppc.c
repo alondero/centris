@@ -232,8 +232,10 @@ void ppc_call_import(unsigned idx) {
                ppc.r[3], ppc.r[4], ppc.r[5], ppc.r[6]);
     const Import *im = bound[idx];
     if (!im) rt_fatal("unimplemented import %s (add it to runtime/ppc_imports.inc or register it from the game's hooks)", rt_import_names[idx]);
+    if (rt_watch_active) rt_watch_check(rt_import_names[idx], 0);
     if (im->native) im->native();
     else ppc_bridge(im->trap, im->args, im->ret);
+    if (rt_watch_active) rt_watch_check(rt_import_names[idx], 1);
 }
 
 /* For --list-traps: the imports of this program, each marked bound or missing. */

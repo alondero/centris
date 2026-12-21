@@ -81,6 +81,40 @@ void rt_lag(const char *fmt, ...) {
     fflush(stderr);
 }
 
+/* ---- pixel watch ------------------------------------------------------------------- */
+int rt_watch_active;
+static int watch_h, watch_v, watch_count;
+static uint32_t watch_rgb, watch_raw;
+static char watch_line[256];
+
+void rt_watch_pixel(int on, int h, int v) {
+    rt_watch_active = on;
+    watch_h = h;
+    watch_v = v;
+    watch_count = 0;
+    watch_line[0] = 0;
+    if (!on) return;
+    watch_rgb = wm_screen_pixel_raw(h, v, &watch_raw) & 0xFFFFFF;
+    rt_log("watch (%d,%d) starts at %06X [%X]", h, v, watch_rgb, watch_raw);
+}
+
+/* A pixel whose raw value moved was drawn; one that kept it was recoloured through the colour
+ * table. A change found before a call was made by the program itself since the previous one. */
+void rt_watch_check(const char *call, int after) {
+    uint32_t raw = 0, rgb = wm_screen_pixel_raw(watch_h, watch_v, &raw) & 0xFFFFFF;
+    if (rgb == watch_rgb && raw == watch_raw) return;
+    snprintf(watch_line, sizeof watch_line, "watch (%d,%d) tick %u: %06X [%X] -> %06X [%X] %s by %s%s",
+             watch_h, watch_v, (unsigned)RD32(LM_Ticks), watch_rgb, watch_raw, rgb, raw,
+             raw == watch_raw ? "recoloured" : "drawn", after ? "" : "the program before ", call);
+    watch_rgb = rgb;
+    watch_raw = raw;
+    watch_count++;
+    rt_log("%s", watch_line);
+}
+
+int rt_watch_changes(void) { return watch_count; }
+const char *rt_watch_report(void) { return watch_line; }
+
 static int measure_active;
 static unsigned measure_draws;
 static double measure_input_wall, measure_draw_wall;
@@ -147,8 +181,16 @@ int trap_is_registered(uint32_t op) {
     return os_traps[op & 0xFF] != NULL;
 }
 
+static void dispatch_trap(uint32_t op);
+
 void TRAP(uint32_t op) {
     ticks_update();
+    if (rt_watch_active) rt_watch_check(trap_name(op), 0);
+    dispatch_trap(op);
+    if (rt_watch_active) rt_watch_check(trap_name(op), 1);
+}
+
+static void dispatch_trap(uint32_t op) {
     if (rt_trace_traps) rt_log("trap %04X %s  A7=%06X", op, trap_name(op), A(7));
     if (op & 0x0800) {
         TrapFn fn = tb_traps[op & 0x3FF];

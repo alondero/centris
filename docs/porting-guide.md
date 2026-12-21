@@ -50,6 +50,10 @@ This recompiles nothing; it reads the code and reports which Toolbox calls the g
 which of them the runtime does not implement. A short `MISSING` list is the amount of runtime work
 ahead. An empty one means the game will at least link and start.
 
+Two further lists point at trouble that otherwise shows up only while playing: calls whose handler
+exists but does nothing, and computed jumps the 68k analysis cannot follow, which stop the game when
+reached.
+
 ## 4. Build and run
 
 ```powershell
@@ -61,6 +65,7 @@ Recompiler errors at this stage are about code it could not follow:
 
 | Message | What to do |
 | --- | --- |
+| `the program continued at …, which was not recompiled` at run time | A computed jump the analysis could not follow; `centris survey` lists them. Extend the jump-table recognition in `centris/m68k/analyze.py`, or add the address to `[m68k] extra_entries` |
 | `call to unknown code address` at run time | A function reached only through a pointer. Add its address to `[m68k] extra_entries` |
 | 68k: the code after a `switch` runs wild | A compiler `switch` helper followed by an inline table. Add it to `[m68k.switch_helpers]` |
 | PowerPC: `cannot resolve switch at …` | A jump-table shape the analysis does not know yet; extend `_analyse_switches` in `centris/ppc/analyze.py` |
@@ -78,11 +83,14 @@ A script is a text file, one command per line. Times are in ticks (1/60 s) of th
 | `mousedown X Y`, `mousemove X Y`, `mouseup` | a drag |
 | `type text` | type characters |
 | `key NAME`, `keydown NAME`, `keyup NAME` | a key: a character or `return`, `escape`, `space`, `tab`, `left`, `right`, `up`, `down`, … |
+| `keydown option`, `keyup option` | hold or release `command`, `shift`, `option`, `control` or `capslock` for the clicks and keys that follow |
 | `cmd C` | Command-key shortcut |
 | `menu MENUID ITEM` | choose a menu item by the game's own menu id and item number |
 | `screenshot FILE.bmp` | save the Mac screen |
 | `dumpwindows FILE.txt` | describe the native and Mac windows (windowed runs) |
+| `dumpmenus FILE.txt` | list the menu bar: every menu id, item number, title, state and key, for the `menu` command (works headless) |
 | `waitpixel X Y RRGGBB [TIMEOUT]`, `waitdialog W H [TIMEOUT]` | wait for something to appear |
+| `watchpixel X Y`, `watchpixel off` | log every system call that changes this screen pixel, and whether it drew it or only changed its colour table entry |
 | `trace N` | switch the trap trace on (1) or off (0) from here |
 | `quit` | end the run |
 

@@ -127,9 +127,10 @@ static uint32_t new_test_dialog_at(int top, int left) {
 
 static uint32_t new_test_dialog(void) { return new_test_dialog_at(dialogTop, dialogLeft); }
 
-static int write_script(const char *path) {
+static int write_script(const char *path, const char *menu_dump) {
     FILE *f = fopen(path, "w");
     if (!f) return 0;
+    fprintf(f, "dumpmenus %s\n", menu_dump);
     fputs(
         "mousedown 150 120\n" /* button item */
         "wait 1\n"
@@ -146,6 +147,13 @@ static int write_script(const char *path) {
         "mousedown 150 210\n" /* disabled button item */
         "wait 1\n"
         "mouseup\n"
+        "wait 1\n"
+        "keydown option\n"
+        "keydown shift\n"
+        "click 700 500\n"
+        "keyup shift\n"
+        "keyup option\n"
+        "click 700 500\n"
         "wait 600\n",
         f);
     return fclose(f) == 0;
@@ -503,8 +511,64 @@ static void test_standard_traps(void) {
     cpu.a[7] = saved_a7;
 }
 
+/* ---- modifier keys held by a script ------------------------------------------------------ */
+static void test_script_modifiers(void) {
+    uint32_t ev = mm_new_ptr(16);
+    int mods = modOptionKey | modShiftKey;
+    CHECK(next_event(ev, evMouseDown));
+    CHECK_EQ(RD16(ev + 14) & mods, mods);
+    CHECK(next_event(ev, evMouseUp));
+    CHECK_EQ(RD16(ev + 14) & mods, mods);
+    CHECK(next_event(ev, evMouseDown));
+    CHECK_EQ(RD16(ev + 14) & mods, 0);
+    CHECK(next_event(ev, evMouseUp));
+    mm_dispose_ptr(ev);
+}
+
+/* ---- the script command dumpmenus ------------------------------------------------------ */
+static uint32_t pstring(const char *s) {
+    uint32_t p = mm_new_ptr(256);
+    c_to_pstr(s, p);
+    return p;
+}
+
+static void make_menu_bar(void) {
+    uint32_t file = call_trap(0xA931, 'L', "WL", 130u, pstring("File"));      /* NewMenu */
+    call_trap(0xA933, 'V', "LL", file, pstring("New/N;(-;(Stop;Sound"));      /* AppendMenu */
+    call_trap(0xA945, 'V', "LWB", file, 4u, 1u);                              /* CheckItem */
+    call_trap(0xA935, 'V', "LW", file, 0u);                                   /* InsertMenu */
+    uint32_t level = call_trap(0xA931, 'L', "WL", 131u, pstring("Level"));
+    call_trap(0xA933, 'V', "LL", level, pstring("One"));
+    call_trap(0xA935, 'V', "LW", level, 0u);
+    call_trap(0xA93A, 'V', "LW", level, 0u);                                  /* DisableItem */
+}
+
+static void test_dump_menus(const char *path) {
+    static const char want[] =
+        "menu|id=130|enabled=1|title=File\n"
+        "item|menu=130|item=1|enabled=1|checked=0|key=N|text=New\n"
+        "item|menu=130|item=2|enabled=0|checked=0|key=|text=-\n"
+        "item|menu=130|item=3|enabled=0|checked=0|key=|text=Stop\n"
+        "item|menu=130|item=4|enabled=1|checked=1|key=|text=Sound\n"
+        "menu|id=131|enabled=0|title=Level\n"
+        "item|menu=131|item=1|enabled=0|checked=0|key=|text=One\n";
+    char got[1024] = "";
+    FILE *f = fopen(path, "r");
+    CHECK(f != NULL);
+    if (!f) return;
+    size_t n = fread(got, 1, sizeof got - 1, f);
+    got[n] = 0;
+    fclose(f);
+    if (strcmp(got, want)) {
+        fprintf(stderr, "FAIL dumpmenus wrote:\n%s\nexpected:\n%s\n", got, want);
+        failures++;
+    }
+}
+
 int main(int argc, char **argv) {
-    if (argc < 2 || !write_script(argv[1])) {
+    char menu_dump[1024];
+    snprintf(menu_dump, sizeof menu_dump, "%s.menus", argc > 1 ? argv[1] : "dialog");
+    if (argc < 2 || !write_script(argv[1], menu_dump)) {
         fprintf(stderr, "dialog tests: cannot write input script\n");
         return 2;
     }
@@ -517,8 +581,11 @@ int main(int argc, char **argv) {
     call_trap(0xA912, 'V', "");           /* InitWindows */
     call_trap(0xA930, 'V', "");           /* InitMenus */
     call_trap(0xA97B, 'V', "L", 0);       /* InitDialogs */
+    make_menu_bar();
     script_load(argv[1]);
     test_dialog_select();
+    test_script_modifiers();
+    test_dump_menus(menu_dump);
     test_standard_traps();
     if (failures)
         fprintf(stderr, "dialog tests: %d failure(s)\n", failures);
