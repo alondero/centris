@@ -1,5 +1,5 @@
 """Function discovery and control-flow recovery over the relocated code image."""
-from .decode import DecodeError, Decoder, s16, s32
+from .decode import DecodeError, Decoder, is_auto_pop, s16, s32
 
 FLAG_NEUTRAL = {"addqa", "subqa", "adda", "suba", "lea", "movea"}
 NORETURN_TRAPS = {0xA9F4, 0xA9C9}  # ExitToShell, SysError
@@ -329,7 +329,7 @@ class Analysis:
         elif op in ("rts", "rtd", "rte", "rtr", "illegal", "stop", "reset", "trap"):
             pass
         elif op == "aline":
-            if ins.extra not in NORETURN_TRAPS:
+            if ins.extra not in NORETURN_TRAPS and not is_auto_pop(ins.extra):
                 succ = [nxt]
         else:
             succ = [nxt]
@@ -347,7 +347,7 @@ class Analysis:
                 return True
             ins = f.insns[a]
             op = ins.op
-            if op in ("rts", "rtd", "rte", "rtr"):
+            if op in ("rts", "rtd", "rte", "rtr") or (op == "aline" and is_auto_pop(ins.extra)):
                 return True
             if op in ("illegal", "stop", "reset"):
                 return True
@@ -587,7 +587,7 @@ class Analysis:
             elif op in ("rts", "rtd", "rte", "rtr", "illegal", "stop", "reset", "trap"):
                 pass
             elif op == "aline":
-                if ins.extra not in NORETURN_TRAPS:
+                if ins.extra not in NORETURN_TRAPS and not is_auto_pop(ins.extra):
                     succ = [nxt]
             else:
                 succ = [nxt]

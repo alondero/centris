@@ -116,6 +116,13 @@ def s32(v):
     return v - 0x100000000 if v & 0x80000000 else v
 
 
+def is_auto_pop(op):
+    """Whether a trap word returns to the caller of the glue routine holding it.
+
+    Bit 10 has this meaning in Toolbox trap words (bit 11 set) only."""
+    return op & 0x0C00 == 0x0C00
+
+
 class Decoder:
     def __init__(self, read16):
         """read16(addr) -> int or None if outside code"""

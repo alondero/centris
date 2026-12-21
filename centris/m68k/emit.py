@@ -1,6 +1,6 @@
 """Translate analysed 68k functions to C source."""
 from ..traps import trap_name
-from .decode import FPU_CONDS, FPU_DYADIC, FPU_FORMAT_SIZE, FPU_MONADIC
+from .decode import FPU_CONDS, FPU_DYADIC, FPU_FORMAT_SIZE, FPU_MONADIC, is_auto_pop
 
 BITS = {1: 8, 2: 16, 4: 32}
 MASK = {1: "0xFFu", 2: "0xFFFFu", 4: "0xFFFFFFFFu"}
@@ -589,6 +589,10 @@ class FuncEmitter:
             out.append(f"cpu.pc = POP32(); A(7) += {hx(ins.extra)}; return;")
         elif op == "rtr":
             out.append("set_ccr(POP16()); cpu.pc = POP32(); return;")
+        elif op == "aline" and is_auto_pop(ins.extra):
+            out.append(f"{{ uint32_t caller = POP32(); TRAP(0x{ins.extra & ~0x0400:04X}); cpu.pc = caller; }}"
+                       f" /* {trap_name(ins.extra)}, auto-pop */")
+            out.append("return;")
         elif op == "aline":
             out.append(f"TRAP(0x{ins.extra:04X}); /* {trap_name(ins.extra)} */")
             if ins.extra in (0xA9F4, 0xA9C9):
@@ -753,7 +757,7 @@ class FuncEmitter:
             L.append("    }")
             falls = ins.op not in TERMINATORS and not (ins.op == "jsr" and ins.addr in f.switches) \
                 and not (ins.op in ("bsr", "jsr") and ins.addr in f.nonreturn_calls) \
-                and not (ins.op == "aline" and ins.extra in (0xA9F4, 0xA9C9))
+                and not (ins.op == "aline" and (ins.extra in (0xA9F4, 0xA9C9) or is_auto_pop(ins.extra)))
             nxt = a + ins.length
             if falls and (i + 1 >= len(addrs) or addrs[i + 1] != nxt):
                 if nxt in f.insns or nxt in f.errors:
