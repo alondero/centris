@@ -43,7 +43,7 @@ def _runtime_sources(backend="win32"):
             if f.endswith(".c") and f not in excluded]
 
 
-def build_test(cpu, tmp, test_src=TEST_SRC, backend="win32"):
+def build_test(cpu, tmp, test_src=TEST_SRC, backend="win32", extra_flags=()):
     gcc = find_gcc()
     rsrc = os.path.join(tmp, f"trapnames_cpu{cpu}.c")
     with open(rsrc, "w", encoding="utf-8") as f:
@@ -51,7 +51,7 @@ def build_test(cpu, tmp, test_src=TEST_SRC, backend="win32"):
     sdl = find_sdl2() if not WINDOWS or backend == "sdl2" else None
     freetype = None if WINDOWS else find_freetype()
     base_flags = RUNTIME_FLAGS + ([] if WINDOWS else ["-pthread"])
-    base_flags += ["-I", RUNTIME, "-I", tmp, f"-DRT_CPU_PPC={cpu}"]
+    base_flags += ["-I", RUNTIME, "-I", tmp, f"-DRT_CPU_PPC={cpu}"] + list(extra_flags)
     if sdl:
         base_flags += ["-I", sdl["include"]] + sdl.get("cflags", [])
     if freetype:
