@@ -240,6 +240,19 @@ static void test_old_traps(const char *dir) {
     CHECK_EQ(RD32(pb + 28), 13u);
     memset(mem + pb, 0, 128);
     WR16(pb + 24, (uint16_t)ref);
+    WR16(pb + 44, 1);
+    WR32(pb + 46, 11);
+    CHECK_EQ(call_pb(0xA044, pb, 0), 0); /* SetFPos */
+    memset(mem + pb, 0, 128);
+    WR16(pb + 24, (uint16_t)ref);
+    WR32(pb + 32, buf);
+    WR32(pb + 36, 2);
+    memset(mem + buf, 0, 16);
+    CHECK_EQ(call_pb(0xA002, pb, 0), 0); /* Read */
+    CHECK_EQ(RD32(pb + 40), 2u);
+    CHECK(!memcmp(mem + buf, "!!", 2));
+    memset(mem + pb, 0, 128);
+    WR16(pb + 24, (uint16_t)ref);
     WR32(pb + 28, 5);
     CHECK_EQ(call_pb(0xA012, pb, 0), 0); /* SetEOF */
     memset(mem + pb, 0, 128);
@@ -1062,6 +1075,7 @@ static void test_ppc_imports(const char *dir) {
     ppc_call_import((unsigned)import_index("FSRead"));
     CHECK_EQ((int32_t)ppc.r[3], 0);
     CHECK_EQ(RD32(cnt), 2u);
+    CHECK(!memcmp(mem + wb, "ab", 2));
     WR32(cnt, 2); memcpy(mem + wb, "XY", 2);
     ppc.r[3] = (uint32_t)(int16_t)ref; ppc.r[4] = cnt; ppc.r[5] = wb;
     ppc_call_import((unsigned)import_index("FSWrite"));
@@ -1076,6 +1090,11 @@ static void test_ppc_imports(const char *dir) {
     ppc.r[3] = (uint32_t)(int16_t)ref;
     ppc_call_import((unsigned)import_index("FSClose"));
     CHECK_EQ((int32_t)ppc.r[3], 0);
+    {
+        char pdata[16];
+        host_read(dir, "PpcFile", pdata, sizeof pdata);
+        CHECK(!strcmp(pdata, "abXY"));
+    }
 
     /* GetDateTime follows the headless virtual clock instead of the host wall clock. */
     uint32_t dtbuf = new_buf(4);
@@ -1139,6 +1158,23 @@ static void test_ppc_imports(const char *dir) {
         CHECK_EQ((int32_t)ppc.r[3], 0);
     }
     mm_dispose_ptr(reply); mm_dispose_ptr(nrefp);
+
+    /* A file at the root of a secondary mounted volume keeps directory ID 2. */
+    char other[1024], otherfile[1024];
+    snprintf(other, sizeof other, "%s/OtherVol", dir);
+    CHECK_EQ(plat_fs_mkdir(other), 0);
+    snprintf(otherfile, sizeof otherfile, "%s/OtherVol/AtRoot", dir);
+    FILE *of = fopen(otherfile, "wb");
+    CHECK(of != NULL);
+    if (of) { fwrite("root", 1, 4, of); fclose(of); }
+    int16_t other_vref = 0;
+    CHECK_EQ(file_add_volume("OtherVol", other, &other_vref), 0);
+    CHECK(other_vref < -1);
+    uint32_t reply2 = new_buf(128);
+    ppc_fill_std_reply(reply2, otherfile, 0);
+    CHECK_EQ((int16_t)RD16(reply2 + 6), other_vref);
+    CHECK_EQ(RD32(reply2 + 8), 2u);
+    mm_dispose_ptr(reply2);
     (void)call_import;
     mm_dispose_ptr(spec); mm_dispose_ptr(name); mm_dispose_ptr(refp);
     mm_dispose_ptr(oldname); mm_dispose_ptr(newname); mm_dispose_ptr(cnt); mm_dispose_ptr(wb);

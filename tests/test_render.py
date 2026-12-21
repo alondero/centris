@@ -150,6 +150,8 @@ class ImageTest(unittest.TestCase):
                 f.write(bmp_bytes(3, 2, pixels, bpp=32))
             image32 = read_bmp(path)
             self.assertEqual(image32.rgb, image.rgb)
+            with self.assertRaises(render.RenderError):
+                read_bmp(os.path.join(tmp, "missing.bmp"))
 
     def test_png_roundtrip_and_all_filters(self):
         image = make_image(5, 4, base=(10, 20, 30), changes=[(1, 1, (255, 0, 0)), (4, 0, (0, 128, 255)), (2, 3, (9, 8, 7))])
@@ -162,6 +164,12 @@ class ImageTest(unittest.TestCase):
                 self.assertEqual(read_png(path).rgb, image.rgb, f"filter {kind}")
             with open(path, "wb") as f:
                 f.write(b"not a png")
+            with self.assertRaises(render.RenderError):
+                read_png(path)
+            bad_ihdr = (b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 2) + b"IHDR"
+                        + b"\x00\x01" + struct.pack(">I", 0))
+            with open(path, "wb") as f:
+                f.write(bad_ihdr)
             with self.assertRaises(render.RenderError):
                 read_png(path)
 
@@ -197,6 +205,27 @@ class ImageTest(unittest.TestCase):
         self.assertEqual(out.rgb[at:at + 3], b"\xff\x00\x00")
         other = 0
         self.assertEqual(out.rgb[other:other + 3], bytes([64 + (100 // 2)] * 3))
+
+    def test_diff_with_ignore_rectangle_keeps_pixel_alignment(self):
+        expected = make_image(6, 2, base=(100, 100, 100))
+        actual = make_image(6, 2, base=(100, 100, 100),
+                            changes=[(2, 0, (200, 0, 0)), (4, 0, (0, 200, 0))])
+        diff = compare_images(actual, expected, ignore=[[1, 0, 4, 1]])
+        self.assertIsNotNone(diff)
+        self.assertEqual(diff["pixels"], 1)
+        self.assertEqual(diff["bbox"], (4, 0, 5, 1))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "diff.png")
+            write_diff(path, actual, diff)
+            out = read_png(path)
+
+        def pixel(image, x, y):
+            i = (y * image.width + x) * 3
+            return image.rgb[i:i + 3]
+
+        self.assertEqual(pixel(out, 4, 0), b"\xff\x00\x00")
+        self.assertNotEqual(pixel(out, 2, 0), b"\xff\x00\x00")
+        self.assertNotEqual(pixel(out, 0, 0), b"\xff\x00\x00")
 
 
 class SuiteTest(unittest.TestCase):

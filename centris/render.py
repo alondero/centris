@@ -100,8 +100,11 @@ class ProjectResult:
 
 def read_bmp(path):
     """Read an uncompressed 24- or 32-bit BMP into top-down RGB bytes."""
-    with open(path, "rb") as f:
-        data = f.read()
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError as e:
+        raise RenderError(f"{path}: {e}") from e
     if len(data) < 54 or data[:2] != b"BM":
         raise RenderError(f"{path}: not a BMP file")
     offset = struct.unpack_from("<I", data, 10)[0]
@@ -168,9 +171,13 @@ def read_png(path):
     idat = []
     while pos + 8 <= len(data):
         length, tag = struct.unpack_from(">I4s", data, pos)
+        if pos + 12 + length > len(data):
+            raise RenderError(f"{path}: truncated PNG chunk {tag!r}")
         payload = data[pos + 8:pos + 8 + length]
         pos += 12 + length
         if tag == b"IHDR":
+            if len(payload) != 13:
+                raise RenderError(f"{path}: malformed PNG header")
             width, height, depth, color_type, _, _, interlace = struct.unpack(">IIBBBBB", payload)
             if depth != 8 or color_type not in (2, 6) or interlace != 0:
                 raise RenderError(f"{path}: need a non-interlaced 8-bit RGB/RGBA PNG")
@@ -268,7 +275,7 @@ def compare_images(actual, expected, ignore=(), tolerance=0, max_delta=0):
     for y in range(height):
         spans = rows.get(y)
         arow = y * width * 3
-        changed = bytearray()
+        changed = bytearray(width)
         for x in range(width):
             if spans and _in_spans(x, spans):
                 continue
@@ -293,9 +300,7 @@ def compare_images(actual, expected, ignore=(), tolerance=0, max_delta=0):
                         bbox[3] = y + 1
                 if first is None:
                     first = (x, y, (ar, ag, ab), (er, eg, eb))
-                changed.extend((1, 0, 0))
-            else:
-                changed.extend((0, 0, 0))
+                changed[x] = 1
         changed_rows[y] = changed
     if differing <= tolerance:
         return None
@@ -323,7 +328,7 @@ def write_diff(path, actual, difference):
         buf = bytearray(width * 3)
         for x in range(width):
             r, g, b = rowbytes[x * 3:x * 3 + 3]
-            if changed[x * 3]:
+            if changed[x]:
                 buf[x * 3:x * 3 + 3] = b"\xff\x00\x00"
             else:
                 grey = (r * 30 + g * 59 + b * 11) // 100
