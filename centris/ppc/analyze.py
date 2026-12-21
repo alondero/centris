@@ -130,8 +130,8 @@ class Analysis:
         for v in self.tvectors.values():
             entries.add(v)
         for i in insns:
-            if i.op == "b" and i.lk == 1 and i.aa == 0:
-                target = i.addr + i.li
+            if i.op == "b" and i.lk == 1:
+                target = (i.li - self.layout.CODE_BASE) if i.aa else (i.addr + i.li)
                 if target not in self.glue and target != self.tvector_stub:
                     entries.add(target)
         entries = sorted(e for e in entries if 0 <= e < self.code_end)
@@ -155,7 +155,7 @@ class Analysis:
         for func in self.functions:
             insns = func["insns"]
             for k, ins in enumerate(insns):
-                if ins.op != "bcctr":
+                if ins.op != "bcctr" or ins.lk:
                     continue
                 # Find the nearest preceding addi rX, r2, imm (the table base)
                 table_off = None
@@ -171,7 +171,7 @@ class Analysis:
                         bound = j.uimm
                         break
                 if table_off is None or bound is None:
-                    raise ValueError(f"cannot resolve switch at {ins.addr:06x}")
+                    continue        # ordinary indirect jump/call, not a table switch
                 targets = []
                 for idx in range(bound + 1):
                     o = table_off + idx * 4
@@ -188,10 +188,11 @@ class Analysis:
         lo, hi = func["entry"], func["end"]
         for ins in func["insns"]:
             if ins.op == "b" and ins.lk == 0:
-                labels.add(ins.addr + ins.li)
+                t = (ins.li - self.layout.CODE_BASE) if ins.aa else (ins.addr + ins.li)
+                labels.add(t)
             elif ins.op in ("bc", "bclr", "bcctr"):
-                if ins.op == "bc":
-                    t = ins.addr + ins.bd
+                if ins.op == "bc" and not ins.lk:
+                    t = (ins.bd - self.layout.CODE_BASE) if ins.aa else (ins.addr + ins.bd)
                     if lo <= t < hi:
                         labels.add(t)
                 elif ins.op == "bcctr" and ins.addr in self.switches:
