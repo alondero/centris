@@ -547,6 +547,53 @@ class DecoderTest(unittest.TestCase):
         ins = self.decode68k("f2000421")  # fmod.x fp1,fp0
         self.assertEqual((ins.op, ins.length), ("fmod", 4))
 
+    def test_m68k_bitfield_decode(self):
+        ins = self.decode68k("e9c23108")
+        self.assertEqual((ins.op, ins.length, ins.dst.mode, ins.dst.reg), ("bfextu", 4, "dn", 2))
+        self.assertEqual(ins.extra, (3, 0, 4, 0, 8))
+
+        ins = self.decode68k("eed00108")
+        self.assertEqual((ins.op, ins.length, ins.dst.mode, ins.dst.reg), ("bfset", 4, "ind", 0))
+        self.assertEqual(ins.extra, (0, 0, 4, 0, 8))
+
+        ins = self.decode68k("edd03862")
+        self.assertEqual((ins.op, ins.length, ins.dst.mode), ("bfffo", 4, "ind"))
+        self.assertEqual(ins.extra, (3, 1, 1, 1, 2))
+
+        ins = self.decode68k("ecf9001000001000")
+        self.assertEqual((ins.op, ins.length, ins.dst.mode, ins.dst.addr), ("bfclr", 8, "al", 0x1000))
+        self.assertEqual(ins.extra, (0, 0, 0, 0, 16))
+
+    def test_m68k_cas_cmp2_decode(self):
+        ins = self.decode68k("0ed20040")
+        self.assertEqual((ins.op, ins.sz, ins.length, ins.dst.mode, ins.dst.reg), ("cas", 4, 4, "ind", 2))
+        self.assertEqual(ins.extra, (0, 1))
+
+        ins = self.decode68k("0ef9004000001000")
+        self.assertEqual((ins.op, ins.sz, ins.length, ins.dst.mode, ins.dst.addr), ("cas", 4, 8, "al", 0x1000))
+        self.assertEqual(ins.extra, (0, 1))
+
+        ins = self.decode68k("0cfc808090c1")
+        self.assertEqual((ins.op, ins.sz, ins.length), ("cas2", 2, 6))
+        self.assertEqual(ins.extra, (0, 2, 8, 1, 3, 9))
+
+        ins = self.decode68k("02d01000")
+        self.assertEqual((ins.op, ins.sz, ins.length, ins.src.mode), ("cmp2", 2, 4, "ind"))
+        self.assertEqual(ins.extra, (0, 1))
+
+        ins = self.decode68k("04e8a8000004")
+        self.assertEqual((ins.op, ins.sz, ins.length, ins.src.mode, ins.src.disp), ("chk2", 4, 6, "d16", 4))
+        self.assertEqual(ins.extra, (1, 2))
+
+    def test_m68k_pack_unpk_decode(self):
+        ins = self.decode68k("85413030")
+        self.assertEqual((ins.op, ins.length), ("pack", 4))
+        self.assertEqual(ins.extra, (1, 2, 0, 0x3030))
+
+        ins = self.decode68k("85893030")
+        self.assertEqual((ins.op, ins.length), ("unpk", 4))
+        self.assertEqual(ins.extra, (1, 2, 1, 0x3030))
+
     def test_unar_uses_the_system_tool_off_windows(self):
         from centris import fetch_unar
 
@@ -1330,6 +1377,593 @@ int main(void) {
 }
 '''
         compile_and_run_c(source)
+
+
+class BitfieldEmitTest(unittest.TestCase):
+    def test_generated_bitfield_code_compiles_and_executes(self):
+        sequence = "".join((
+            "e9c01708",
+            "efc02608",
+            "e9d06948",
+            "edd04108",
+            "ecd00004",
+            "eed00104",
+            "ead00008",
+            "efd07008",
+            "4e75",
+        ))
+        generated = FpuEmitTest.emit68k(sequence)
+        source = r'''
+#include <stdio.h>
+#include <stdint.h>
+#include "cpu.h"
+
+CPU cpu;
+static uint8_t backing[1u << 24];
+uint8_t *mem = backing;
+void rt_fatal_at(uint32_t pc, const char *msg) { (void)pc; (void)msg; }
+void rt_tail_jump(uint32_t addr) { (void)addr; }
+''' + generated + r'''
+int main(void) {
+    cpu.d[0] = 0x12345678u;
+    cpu.d[2] = 0xA5u;
+    cpu.d[5] = 0xFFFFFFFCu;
+    cpu.d[7] = 0xA5u;
+    cpu.a[0] = 0x5000;
+    mem[0x4FFF] = 0x3C;
+    mem[0x5000] = 0xF0;
+    mem[0x5001] = 0x80;
+    cpu.x = 1;
+    f_020000();
+    if (cpu.d[1] != 0x81u) { printf("bfextu wrap %08X\n", cpu.d[1]); return 1; }
+    if (cpu.d[0] != 0x123456A5u) { printf("bfins reg %08X\n", cpu.d[0]); return 2; }
+    if (cpu.d[6] != 0xCFu) { printf("bfextu mem %08X\n", cpu.d[6]); return 3; }
+    if (cpu.d[4] != 8u) { printf("bfffo %08X\n", cpu.d[4]); return 4; }
+    if (mem[0x5000] != 0xA5) { printf("bf memory %02X\n", mem[0x5000]); return 5; }
+    if (!(cpu.x && cpu.n && !cpu.z && !cpu.v && !cpu.c)) {
+        printf("flags X%u N%u Z%u V%u C%u\n", cpu.x, cpu.n, cpu.z, cpu.v, cpu.c);
+        return 6;
+    }
+    puts("generated bitfields ok");
+    return 0;
+}
+'''
+        compile_and_run_c(source)
+
+    def test_generated_bitfield_extract_sign_test_and_dynamic_width(self):
+        generated = FpuEmitTest.emit68k("ebc01008e9c03022e8c001044e75")
+        source = r'''
+#include <stdio.h>
+#include <stdint.h>
+#include "cpu.h"
+
+CPU cpu;
+static uint8_t backing[1u << 24];
+uint8_t *mem = backing;
+void rt_fatal_at(uint32_t pc, const char *msg) { (void)pc; (void)msg; }
+void rt_tail_jump(uint32_t addr) { (void)addr; }
+''' + generated + r'''
+int main(void) {
+    cpu.x = 1;
+    cpu.d[0] = 0x88000000u;
+    cpu.d[2] = 0;
+    f_020000();
+    if (cpu.d[1] != 0xFFFFFF88u || cpu.d[3] != 0x88000000u) return 1;
+    if (!(cpu.x && cpu.n && !cpu.z && !cpu.v && !cpu.c)) return 2;
+    cpu.d[0] = 0;
+    cpu.d[2] = 8;
+    cpu.z = 0;
+    f_020000();
+    if (cpu.d[1] != 0 || cpu.d[3] != 0) return 3;
+    if (!(cpu.x && !cpu.n && cpu.z && !cpu.v && !cpu.c)) return 4;
+    puts("generated bitfield variants ok");
+    return 0;
+}
+'''
+        compile_and_run_c(source)
+
+
+class BitfieldFullIndexEmitTest(unittest.TestCase):
+    def test_full_format_index_without_memory_indirection(self):
+        generated = FpuEmitTest.emit68k("e9f031081930000000044e75")
+        source = r'''
+#include <stdio.h>
+#include <stdint.h>
+#include "cpu.h"
+
+CPU cpu;
+static uint8_t backing[1u << 24];
+uint8_t *mem = backing;
+void rt_fatal_at(uint32_t pc, const char *msg) { (void)pc; (void)msg; }
+void rt_tail_jump(uint32_t addr) { (void)addr; }
+''' + generated + r'''
+int main(void) {
+    cpu.a[0] = 0x5000;
+    cpu.d[1] = 2;
+    mem[0x5006] = 0x12;
+    mem[0x5007] = 0x34;
+    f_020000();
+    if (cpu.d[3] != 0x23) return 1;
+    puts("generated full-format indexed bitfield ok");
+    return 0;
+}
+'''
+        compile_and_run_c(source)
+
+    def test_full_format_preindexed_memory_indirection(self):
+        generated = FpuEmitTest.emit68k("e9f0310819320000000400044e75")
+        source = r'''
+#include <stdio.h>
+#include <stdint.h>
+#include "cpu.h"
+
+CPU cpu;
+static uint8_t backing[1u << 24];
+uint8_t *mem = backing;
+void rt_fatal_at(uint32_t pc, const char *msg) { (void)pc; (void)msg; }
+void rt_tail_jump(uint32_t addr) { (void)addr; }
+''' + generated + r'''
+int main(void) {
+    cpu.a[0] = 0x5000;
+    cpu.d[1] = 2;
+    WR32(0x5006, 0x6000);
+    mem[0x6004] = 0x12;
+    mem[0x6005] = 0x34;
+    f_020000();
+    if (cpu.d[3] != 0x23) return 1;
+    puts("generated memory-indirect bitfield ok");
+    return 0;
+}
+'''
+        compile_and_run_c(source)
+
+
+class CasBoundsEmitTest(unittest.TestCase):
+    PRELUDE = r'''
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+#include "cpu.h"
+
+CPU cpu;
+static uint8_t backing[1u << 24];
+uint8_t *mem = backing;
+static unsigned fatals;
+static const char *last_msg;
+void rt_fatal_at(uint32_t pc, const char *msg) { (void)pc; fatals++; last_msg = msg; }
+void rt_tail_jump(uint32_t addr) { (void)addr; }
+'''
+
+    def run_generated(self, hexbytes, body):
+        generated = FpuEmitTest.emit68k(hexbytes + "4e75")
+        source = (self.PRELUDE + generated + chr(10) + "int main(void) {" + chr(10) + body + chr(10) +
+                  "    return 0;" + chr(10) + "}" + chr(10))
+        compile_and_run_c(source)
+
+    def test_cas_success_and_failure(self):
+        self.run_generated("0ed00040", r'''
+    cpu.x = 1;
+    cpu.a[0] = 0x5000;
+    WR32(0x5000, 10);
+    cpu.d[0] = 10;
+    cpu.d[1] = 20;
+    f_020000();
+    if (RD32(0x5000) != 20 || cpu.d[0] != 10) return 1;
+    if (!(cpu.x && !cpu.n && cpu.z && !cpu.v && !cpu.c)) return 2;
+    WR32(0x5000, 15);
+    cpu.d[0] = 10;
+    cpu.d[1] = 20;
+    f_020000();
+    if (RD32(0x5000) != 15 || cpu.d[0] != 15) return 3;
+    if (!(!cpu.n && !cpu.z && !cpu.v && !cpu.c)) return 4;
+    WR32(0x5000, 5);
+    cpu.d[0] = 10;
+    f_020000();
+    if (!(cpu.n && !cpu.z && !cpu.v && cpu.c)) return 5;
+    puts("generated cas ok");
+''')
+
+    def test_cas2_success_and_failure(self):
+        self.run_generated("0cfc808090c1", r'''
+    cpu.x = 1;
+    cpu.a[0] = 0x5000;
+    cpu.a[1] = 0x5002;
+    WR16(0x5000, 100);
+    WR16(0x5002, 200);
+    cpu.d[0] = 100;
+    cpu.d[1] = 200;
+    cpu.d[2] = 101;
+    cpu.d[3] = 201;
+    f_020000();
+    if (RD16(0x5000) != 101 || RD16(0x5002) != 201) return 1;
+    if (!(cpu.x && !cpu.n && cpu.z && !cpu.v && !cpu.c)) return 2;
+    WR16(0x5000, 100);
+    WR16(0x5002, 202);
+    cpu.d[0] = 0xAAAA0000u | 100;
+    cpu.d[1] = 0xBBBB0000u | 200;
+    cpu.d[2] = 101;
+    cpu.d[3] = 201;
+    f_020000();
+    if (RD16(0x5000) != 100 || RD16(0x5002) != 202) return 3;
+    if ((cpu.d[0] & 0xFFFFu) != 100 || (cpu.d[1] & 0xFFFFu) != 202) return 4;
+    if ((cpu.d[0] & 0xFFFF0000u) != 0xAAAA0000u || (cpu.d[1] & 0xFFFF0000u) != 0xBBBB0000u) return 5;
+    if (cpu.z) return 6;
+    puts("generated cas2 ok");
+''')
+
+    def test_cas2_shared_compare_register_keeps_first_operand(self):
+        self.run_generated("0cfc804290c2", r'''
+    cpu.a[0] = 0x5000;
+    cpu.a[1] = 0x5002;
+    WR16(0x5000, 0x2222);
+    WR16(0x5002, 0x3333);
+    cpu.d[1] = 0x1111;
+    cpu.d[2] = 0xAAAA1111u;
+    cpu.d[3] = 0x4444;
+    f_020000();
+    if (cpu.d[2] != 0xAAAA2222u) return 1;
+    if (RD16(0x5000) != 0x2222 || RD16(0x5002) != 0x3333) return 2;
+    puts("generated cas2 shared compare register ok");
+''')
+        self.run_generated("0efc804290c2", r'''
+    cpu.a[0] = 0x5000;
+    cpu.a[1] = 0x5004;
+    WR32(0x5000, 0x22222222u);
+    WR32(0x5004, 0x33333333u);
+    cpu.d[1] = 0x11111111u;
+    cpu.d[2] = 0xAAAA1111u;
+    cpu.d[3] = 0x44444444u;
+    f_020000();
+    if (cpu.d[2] != 0x22222222u) return 3;
+    puts("generated cas2 long shared compare register ok");
+''')
+
+    def test_cmp2_bounds_flags(self):
+        self.run_generated("00d00000", r'''
+    cpu.a[0] = 0x5000;
+    mem[0x5000] = 10;
+    mem[0x5001] = 20;
+    cpu.x = 1;
+    cpu.d[0] = 15;
+    f_020000();
+    if (!cpu.x || cpu.z || cpu.c) return 1;
+    cpu.d[0] = 10;
+    f_020000();
+    if (!cpu.z || cpu.c) return 2;
+    cpu.d[0] = 21;
+    f_020000();
+    if (cpu.z || !cpu.c) return 3;
+    mem[0x5000] = 16;
+    mem[0x5001] = 240;
+    cpu.d[0] = 0xECu;
+    f_020000();
+    if (cpu.z || cpu.c) return 4;
+    cpu.d[0] = 0;
+    f_020000();
+    if (cpu.z || !cpu.c) return 5;
+    puts("generated cmp2 ok");
+''')
+
+    def test_chk2_traps_only_out_of_bounds(self):
+        self.run_generated("02d00800", r'''
+    cpu.a[0] = 0x5000;
+    WR16(0x5000, 10);
+    WR16(0x5002, 20);
+    fatals = 0;
+    cpu.d[0] = 15;
+    f_020000();
+    if (fatals != 0) return 1;
+    cpu.d[0] = 30;
+    f_020000();
+    if (fatals != 1 || strcmp(last_msg, "CHK2")) return 2;
+    puts("generated chk2 ok");
+''')
+
+
+class PackEmitTest(unittest.TestCase):
+    PRELUDE = r'''
+#include <stdio.h>
+#include <stdint.h>
+#include "cpu.h"
+
+CPU cpu;
+static uint8_t backing[1u << 24];
+uint8_t *mem = backing;
+void rt_fatal_at(uint32_t pc, const char *msg) { (void)pc; (void)msg; }
+void rt_tail_jump(uint32_t addr) { (void)addr; }
+'''
+
+    def run_generated(self, hexbytes, body):
+        generated = FpuEmitTest.emit68k(hexbytes + "4e75")
+        source = (self.PRELUDE + generated + chr(10) + "int main(void) {" + chr(10) + body + chr(10) +
+                  "    return 0;" + chr(10) + "}" + chr(10))
+        compile_and_run_c(source)
+
+    def test_pack_unpk_registers(self):
+        self.run_generated("8541000089833030", r'''
+    cpu.x = cpu.n = cpu.z = cpu.v = cpu.c = 1;
+    cpu.d[1] = 0x11113432u;
+    cpu.d[2] = 0x22222200u;
+    cpu.d[3] = 0x00000042u;
+    cpu.d[4] = 0x44440000u;
+    f_020000();
+    if (cpu.d[2] != 0x22222242u) return 1;
+    if (cpu.d[4] != 0x44443432u) return 2;
+    if (!(cpu.x && cpu.n && cpu.z && cpu.v && cpu.c)) return 3;
+    puts("generated pack registers ok");
+''')
+
+    def test_pack_unpk_predecrement_memory(self):
+        self.run_generated("85490000", r'''
+    cpu.x = cpu.n = cpu.z = cpu.v = cpu.c = 1;
+    cpu.a[1] = 0x5002;
+    cpu.a[2] = 0x5101;
+    mem[0x5000] = 0x33;
+    mem[0x5001] = 0x34;
+    mem[0x5100] = 0;
+    f_020000();
+    if (mem[0x5100] != 0x34) return 1;
+    if (cpu.a[1] != 0x5000 || cpu.a[2] != 0x5100) return 2;
+    if (!(cpu.x && cpu.n && cpu.z && cpu.v && cpu.c)) return 3;
+    puts("generated pack memory ok");
+''')
+        self.run_generated("85893030", r'''
+    cpu.a[1] = 0x5001;
+    cpu.a[2] = 0x5102;
+    mem[0x5000] = 0x42;
+    f_020000();
+    if (mem[0x5100] != 0x34 || mem[0x5101] != 0x32) return 4;
+    if (cpu.a[1] != 0x5000 || cpu.a[2] != 0x5100) return 5;
+    puts("generated unpk memory ok");
+''')
+
+    def test_pack_unpk_stack_predecrement_widths(self):
+        self.run_generated("8d4f0000", r'''
+    cpu.a[7] = 0x5004;
+    cpu.a[6] = 0x5101;
+    mem[0x5002] = 0x34;
+    mem[0x5003] = 0x32;
+    f_020000();
+    if (cpu.a[7] != 0x5006) return 1;
+    if (cpu.a[6] != 0x5100 || mem[0x5100] != 0x42) return 2;
+    puts("generated pack stack source ok");
+''')
+        self.run_generated("8f8e3030", r'''
+    cpu.a[6] = 0x5001;
+    cpu.a[7] = 0x5104;
+    mem[0x5000] = 0x42;
+    f_020000();
+    if (cpu.a[6] != 0x5000) return 3;
+    if (cpu.a[7] != 0x5106) return 4;
+    if (mem[0x5102] != 0x34 || mem[0x5103] != 0x32) return 5;
+    puts("generated unpk stack destination ok");
+''')
+
+
+class BcdEmitTest(unittest.TestCase):
+    PRELUDE = r'''
+#include <stdio.h>
+#include <stdint.h>
+#include "cpu.h"
+
+CPU cpu;
+static uint8_t backing[1u << 24];
+uint8_t *mem = backing;
+void rt_fatal_at(uint32_t pc, const char *msg) { (void)pc; (void)msg; }
+void rt_tail_jump(uint32_t addr) { (void)addr; }
+'''
+
+    def run_generated(self, hexbytes, body):
+        generated = FpuEmitTest.emit68k(hexbytes + "4e75")
+        source = (self.PRELUDE + generated + chr(10) + "int main(void) {" + chr(10) + body + chr(10) +
+                  "    return 0;" + chr(10) + "}" + chr(10))
+        compile_and_run_c(source)
+
+    def test_abcd_registers(self):
+        self.run_generated("c101", r'''
+    cpu.z = 1;
+    cpu.x = cpu.c = 0;
+    cpu.d[0] = 0x12345609u;
+    cpu.d[1] = 0x76543209u;
+    f_020000();
+    if (cpu.d[0] != 0x12345618u) return 1;
+    if (cpu.x || cpu.c || cpu.z) return 2;
+    cpu.z = 0;
+    cpu.d[0] = 0x99;
+    cpu.d[1] = 0x01;
+    f_020000();
+    if ((cpu.d[0] & 0xFFu) != 0) return 3;
+    if (!cpu.x || !cpu.c || cpu.z) return 4;
+    cpu.d[0] = 9;
+    cpu.d[1] = 9;
+    cpu.x = 1;
+    cpu.z = 1;
+    f_020000();
+    if ((cpu.d[0] & 0xFFu) != 0x19) return 5;
+    if (cpu.x || cpu.c || cpu.z) return 6;
+    puts("generated abcd registers ok");
+''')
+
+    def test_abcd_predecrement_memory(self):
+        self.run_generated("c109", r'''
+    cpu.a[1] = 0x5001;
+    cpu.a[0] = 0x5101;
+    mem[0x5000] = 0x09;
+    mem[0x5100] = 0x09;
+    f_020000();
+    if (mem[0x5100] != 0x18) return 1;
+    if (cpu.a[1] != 0x5000 || cpu.a[0] != 0x5100) return 2;
+    if (cpu.x || cpu.c || cpu.z) return 3;
+    puts("generated abcd memory ok");
+''')
+
+    def test_sbcd_registers(self):
+        self.run_generated("8101", r'''
+    cpu.z = 1;
+    cpu.x = cpu.c = 0;
+    cpu.d[0] = 0x12345618u;
+    cpu.d[1] = 0x76543209u;
+    f_020000();
+    if (cpu.d[0] != 0x12345609u) return 1;
+    if (cpu.x || cpu.c || cpu.z) return 2;
+    cpu.z = 0;
+    cpu.d[0] = 0;
+    cpu.d[1] = 1;
+    f_020000();
+    if ((cpu.d[0] & 0xFFu) != 0x99) return 3;
+    if (!cpu.x || !cpu.c || cpu.z) return 4;
+    cpu.d[0] = 0x10;
+    cpu.d[1] = 0;
+    cpu.x = 1;
+    cpu.z = 1;
+    f_020000();
+    if ((cpu.d[0] & 0xFFu) != 0x09) return 5;
+    if (cpu.x || cpu.c || cpu.z) return 6;
+    puts("generated sbcd registers ok");
+''')
+
+    def test_nbcd_register_and_memory(self):
+        self.run_generated("4800", r'''
+    cpu.z = 1;
+    cpu.x = cpu.c = 0;
+    cpu.d[0] = 0x12345619u;
+    f_020000();
+    if (cpu.d[0] != 0x12345681u) return 1;
+    if (!cpu.x || !cpu.c || cpu.z) return 2;
+    cpu.d[0] = 0;
+    cpu.z = 1;
+    cpu.x = cpu.c = 1;
+    f_020000();
+    if ((cpu.d[0] & 0xFFu) != 0x99) return 3;
+    if (!cpu.x || !cpu.c || cpu.z) return 4;
+    cpu.d[0] = 0;
+    cpu.x = cpu.c = 0;
+    cpu.z = 1;
+    f_020000();
+    if ((cpu.d[0] & 0xFFu) != 0) return 5;
+    if (cpu.x || cpu.c || !cpu.z) return 6;
+    puts("generated nbcd register ok");
+''')
+        self.run_generated("4810", r'''
+    cpu.a[0] = 0x5000;
+    mem[0x5000] = 0x19;
+    cpu.z = 1;
+    cpu.x = cpu.c = 0;
+    f_020000();
+    if (mem[0x5000] != 0x81) return 1;
+    if (!cpu.x || !cpu.c || cpu.z) return 2;
+    puts("generated nbcd memory ok");
+''')
+
+
+class MovepEmitTest(unittest.TestCase):
+    PRELUDE = r'''
+#include <stdio.h>
+#include <stdint.h>
+#include "cpu.h"
+
+CPU cpu;
+static uint8_t backing[1u << 24];
+uint8_t *mem = backing;
+void rt_fatal_at(uint32_t pc, const char *msg) { (void)pc; (void)msg; }
+void rt_tail_jump(uint32_t addr) { (void)addr; }
+'''
+
+    def run_generated(self, hexbytes, body):
+        generated = FpuEmitTest.emit68k(hexbytes + "4e75")
+        source = (self.PRELUDE + generated + chr(10) + "int main(void) {" + chr(10) + body + chr(10) +
+                  "    return 0;" + chr(10) + "}" + chr(10))
+        compile_and_run_c(source)
+
+    def test_movep_memory_to_register(self):
+        self.run_generated("0308000405480008", r'''
+    cpu.x = cpu.n = cpu.z = cpu.v = cpu.c = 1;
+    cpu.a[0] = 0x5000;
+    cpu.d[1] = 0xAAAA0000u;
+    cpu.d[2] = 0;
+    mem[0x5004] = 0x12;
+    mem[0x5006] = 0x34;
+    mem[0x5008] = 0x11;
+    mem[0x500A] = 0x22;
+    mem[0x500C] = 0x33;
+    mem[0x500E] = 0x44;
+    f_020000();
+    if (cpu.d[1] != 0xAAAA1234u) return 1;
+    if (cpu.d[2] != 0x11223344u) return 2;
+    if (!(cpu.x && cpu.n && cpu.z && cpu.v && cpu.c)) return 3;
+    puts("generated movep loads ok");
+''')
+
+    def test_movep_register_to_memory(self):
+        self.run_generated("0388000405c90008", r'''
+    cpu.x = cpu.n = cpu.z = cpu.v = cpu.c = 1;
+    cpu.a[0] = 0x5000;
+    cpu.a[1] = 0x5000;
+    cpu.d[1] = 0xAAAA5678u;
+    cpu.d[2] = 0x11223344u;
+    mem[0x5004] = mem[0x5006] = mem[0x5008] = mem[0x500A] = mem[0x500C] = mem[0x500E] = 0;
+    f_020000();
+    if (mem[0x5004] != 0x56 || mem[0x5006] != 0x78) return 1;
+    if (mem[0x5008] != 0x11 || mem[0x500A] != 0x22 || mem[0x500C] != 0x33 || mem[0x500E] != 0x44) return 2;
+    if (!(cpu.x && cpu.n && cpu.z && cpu.v && cpu.c)) return 3;
+    puts("generated movep store ok");
+''')
+
+
+class TrapEmitTest(unittest.TestCase):
+    PRELUDE = r'''
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+#include "cpu.h"
+
+CPU cpu;
+static uint8_t backing[1u << 24];
+uint8_t *mem = backing;
+static unsigned fatals;
+static const char *last_msg;
+void rt_fatal_at(uint32_t pc, const char *msg) { (void)pc; fatals++; last_msg = msg; }
+void rt_tail_jump(uint32_t addr) { (void)addr; }
+'''
+
+    def run_generated(self, hexbytes, body):
+        generated = FpuEmitTest.emit68k(hexbytes + "4e75")
+        source = (self.PRELUDE + generated + chr(10) + "int main(void) {" + chr(10) + body + chr(10) +
+                  "    return 0;" + chr(10) + "}" + chr(10))
+        compile_and_run_c(source)
+
+    def test_trap_reports_vector(self):
+        self.run_generated("4e43", r'''
+    fatals = 0;
+    last_msg = 0;
+    f_020000();
+    if (fatals != 1 || !last_msg || strcmp(last_msg, "TRAP #3")) return 1;
+    puts("generated trap ok");
+''')
+
+    def test_trapv_only_on_overflow(self):
+        self.run_generated("4e76", r'''
+    fatals = 0;
+    cpu.v = 0;
+    f_020000();
+    if (fatals != 0) return 1;
+    cpu.v = 1;
+    f_020000();
+    if (fatals != 1 || strcmp(last_msg, "TRAPV")) return 2;
+    puts("generated trapv ok");
+''')
+
+    def test_trapcc_uses_condition(self):
+        self.run_generated("57fa1234", r'''
+    fatals = 0;
+    cpu.z = 0;
+    f_020000();
+    if (fatals != 0) return 1;
+    cpu.z = 1;
+    f_020000();
+    if (fatals != 1 || strcmp(last_msg, "TRAPcc eq")) return 2;
+    puts("generated trapcc ok");
+''')
 
 
 class FpuRuntimeTest(unittest.TestCase):
@@ -2207,6 +2841,14 @@ class M68kAnalysisTest(unittest.TestCase):
 
         def resolve_jt(self, addr):
             return self.jt_map.get(addr)
+
+    def test_trap_is_terminal_for_analysis(self):
+        base = 0x20000
+        prog = self.FlatProgram(base, bytes.fromhex("4e40ffff"))
+        functions = Analysis(prog, switch_helpers={}).run()
+
+        self.assertEqual({a: e for f in functions.values() for a, e in f.errors.items()}, {})
+        self.assertNotIn(base + 2, functions[base].insns)
 
     def test_direct_call_to_nonreturning_callee_has_no_segment_end_fallthrough(self):
         base = 0x20000

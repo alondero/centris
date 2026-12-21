@@ -305,7 +305,7 @@ class Analysis:
             elif not kind and ins.addr in f.jump_tables:
                 succ = list(f.jump_tables[ins.addr])
                 branches.update(succ)
-        elif op in ("rts", "rtd", "rte", "rtr", "illegal", "stop", "reset"):
+        elif op in ("rts", "rtd", "rte", "rtr", "illegal", "stop", "reset", "trap"):
             pass
         elif op == "aline":
             if ins.extra not in NORETURN_TRAPS:
@@ -563,7 +563,7 @@ class Analysis:
                         f.branch_targets.update(targets)
                     elif ins.dst.mode == "ind" and self.is_popped_return(a, ins.dst.reg):
                         f.popped_returns.add(a)
-            elif op in ("rts", "rtd", "rte", "rtr", "illegal", "stop", "reset"):
+            elif op in ("rts", "rtd", "rte", "rtr", "illegal", "stop", "reset", "trap"):
                 pass
             elif op == "aline":
                 if ins.extra not in NORETURN_TRAPS:

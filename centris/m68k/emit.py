@@ -7,7 +7,7 @@ MASK = {1: "0xFFu", 2: "0xFFFFu", 4: "0xFFFFFFFFu"}
 CC = {"t": "1", "f": "0", "hi": "CC_HI", "ls": "CC_LS", "cc": "CC_CC", "cs": "CC_CS", "ne": "CC_NE",
       "eq": "CC_EQ", "vc": "CC_VC", "vs": "CC_VS", "pl": "CC_PL", "mi": "CC_MI", "ge": "CC_GE",
       "lt": "CC_LT", "gt": "CC_GT", "le": "CC_LE"}
-TERMINATORS = {"bra", "rts", "rtd", "rte", "rtr", "jmp", "illegal", "stop", "reset"}
+TERMINATORS = {"bra", "rts", "rtd", "rte", "rtr", "jmp", "illegal", "stop", "reset", "trap"}
 
 
 def fname(addr):
@@ -210,6 +210,62 @@ class FuncEmitter:
         at = self.addr(ea, 12, out)
         out.append(f"rt_fpu_movem_data({at}, {maskexpr}, {store}, {order}, 0);")
 
+    def bitfield(self, ins, out):
+        dstreg, doff, off, dwid, width = ins.extra
+        d = ins.dst
+        mem = d.mode != "dn"
+        if doff:
+            offexpr = f"D({off})" if mem else f"(D({off}) & 31u)"
+        else:
+            offexpr = str(off)
+        widthexpr = f"(D({width}) & 31u)" if dwid else str(width)
+        ov, wv, field = self.tmp(), self.tmp(), self.tmp()
+        at = self.addr(d, 1, out) if mem else None
+        if mem:
+            out.append(f"int32_t {ov} = (int32_t)({offexpr});")
+        else:
+            out.append(f"uint32_t {ov} = ({offexpr}) & 31u;")
+        out.append(f"uint32_t {wv} = bf_width32({widthexpr});")
+        inserted = None
+        if ins.op == "bfins":
+            inserted = self.tmp()
+            out.append(f"uint32_t {inserted} = bf_lowbits32(D({dstreg}), {wv});")
+            flagvalue = inserted
+        else:
+            if mem:
+                out.append(f"uint32_t {field} = bf_mem_read({at}, {ov}, {wv});")
+            else:
+                out.append(f"uint32_t {field} = bf_extu32(D({d.reg}), {ov}, {wv});")
+            flagvalue = field
+        out.append(f"cpu.n = ({flagvalue} >> ({wv} - 1)) & 1; cpu.z = {flagvalue} == 0; cpu.v = 0; cpu.c = 0;")
+        if ins.op == "bftst":
+            return
+        if ins.op == "bfextu":
+            out.append(f"D({dstreg}) = {field};")
+            return
+        if ins.op == "bfexts":
+            out.append(f"D({dstreg}) = bf_sx32({field}, {wv});")
+            return
+        if ins.op == "bfffo":
+            index = f"bf_ffo32({field}, {wv})"
+            if mem:
+                out.append(f"D({dstreg}) = (uint32_t)({ov} + (int32_t){index});")
+            else:
+                out.append(f"D({dstreg}) = {ov} + {index};")
+            return
+        if ins.op == "bfclr":
+            newvalue = "0"
+        elif ins.op == "bfset":
+            newvalue = f"bf_lowbits32(0xFFFFFFFFu, {wv})"
+        elif ins.op == "bfchg":
+            newvalue = f"({field} ^ bf_lowbits32(0xFFFFFFFFu, {wv}))"
+        else:
+            newvalue = inserted
+        if mem:
+            out.append(f"bf_mem_write({at}, {ov}, {wv}, {newvalue});")
+        else:
+            out.append(f"D({d.reg}) = bf_insert32(D({d.reg}), {ov}, {wv}, {newvalue});")
+
     # ---- instructions ---------------------------------------------------------------
     def call_static(self, target, ret, out, returns=True):
         out.append(f"PUSH32({hx(ret)});")
@@ -234,16 +290,107 @@ class FuncEmitter:
         elif op == "movea":
             v = self.read(s, sz, out)
             out.append(f"A({d.reg}) = {'SX16(' + v + ')' if sz == 2 else v};")
-        elif op == "bfclr":
-            extreg, doff, off, dwid, width = ins.extra
-            if d.mode != "dn":
-                raise ValueError("bfclr memory operand")
-            oe = f"(D({extreg}) & 31u)" if doff else str(off)
-            we = f"(D({extreg}) & 31u)" if dwid else str(width)
-            field = self.tmp()
-            out.append(f"uint32_t {field} = bf_extu32(D({d.reg}), {oe}, {we});")
-            out.append(f"cpu.n = ({field} >> (bf_width32({we}) - 1)) & 1; cpu.z = {field} == 0; cpu.v = 0; cpu.c = 0;")
-            out.append(f"D({d.reg}) &= ~bf_mask32({oe}, {we});")
+        elif op in ("bftst", "bfextu", "bfchg", "bfexts", "bfclr", "bfffo", "bfset", "bfins"):
+            self.bitfield(ins, out)
+        elif op == "cas":
+            dc, du = ins.extra
+            at = self.addr(d, sz, out)
+            memv = self.tmp()
+            out.append(f"uint32_t {memv} = RD{N}({at});")
+            out.append(f"cmp{N}(D({dc}), {memv});")
+            out.append("if (cpu.z) {")
+            out.append(f"WR{N}({at}, D({du}));")
+            out.append("} else {")
+            if sz == 1:
+                out.append(f"SETD8({dc}, {memv});")
+            elif sz == 2:
+                out.append(f"SETD16({dc}, {memv});")
+            else:
+                out.append(f"D({dc}) = {memv};")
+            out.append("}")
+        elif op == "cas2":
+            dc1, du1, rn1, dc2, du2, rn2 = ins.extra
+            r1 = f"D({rn1 & 7})" if rn1 < 8 else f"A({rn1 & 7})"
+            r2 = f"D({rn2 & 7})" if rn2 < 8 else f"A({rn2 & 7})"
+            v1, v2, ok = self.tmp(), self.tmp(), self.tmp()
+            out.append(f"uint32_t {v1} = RD{N}({r1});")
+            out.append(f"uint32_t {v2} = RD{N}({r2});")
+            out.append(f"cmp{N}(D({dc1}), {v1});")
+            out.append(f"uint32_t {ok} = cpu.z;")
+            out.append(f"if ({ok}) {{ cmp{N}(D({dc2}), {v2}); {ok} = cpu.z; }}")
+            out.append(f"if ({ok}) {{")
+            out.append(f"WR{N}({r1}, D({du1}));")
+            out.append(f"WR{N}({r2}, D({du2}));")
+            out.append("} else {")
+            if sz == 2:
+                out.append(f"SETD16({dc2}, {v2});")
+                out.append(f"SETD16({dc1}, {v1});")
+            else:
+                out.append(f"D({dc2}) = {v2};")
+                out.append(f"D({dc1}) = {v1};")
+            out.append("}")
+        elif op in ("cmp2", "chk2"):
+            is_addr, rn = ins.extra
+            at = self.addr(s, sz, out)
+            lo, hi, rv = self.tmp(), self.tmp(), self.tmp()
+            if sz == 1:
+                lower = f"(int32_t)(int8_t)RD8({at})"
+                upper = f"(int32_t)(int8_t)RD8({at} + 1)"
+            elif sz == 2:
+                lower = f"(int32_t)(int16_t)RD16({at})"
+                upper = f"(int32_t)(int16_t)RD16({at} + 2)"
+            else:
+                lower = f"(int32_t)RD32({at})"
+                upper = f"(int32_t)RD32({at} + 4)"
+            out.append(f"int32_t {lo} = {lower};")
+            out.append(f"int32_t {hi} = {upper};")
+            if is_addr:
+                regvalue = f"(int32_t)A({rn})"
+            elif sz == 1:
+                regvalue = f"(int32_t)(int8_t)D({rn})"
+            elif sz == 2:
+                regvalue = f"(int32_t)(int16_t)D({rn})"
+            else:
+                regvalue = f"(int32_t)D({rn})"
+            out.append(f"int32_t {rv} = {regvalue};")
+            out.append(f"cpu.z = {rv} == {lo} || {rv} == {hi};")
+            out.append(f"cpu.c = {lo} <= {hi} ? ({rv} < {lo} || {rv} > {hi}) : ({rv} > {hi} && {rv} < {lo});")
+            if op == "chk2":
+                out.append(f"if (cpu.c) {{ rt_fatal_at({hx(ins.addr)}, \"CHK2\"); return; }}")
+        elif op == "movep":
+            dr, ar, disp, tomem = ins.extra
+            base = self.tmp()
+            out.append(f"uint32_t {base} = A({ar}) + {disp};")
+            if tomem:
+                if sz == 2:
+                    lanes = ((8, 0), (0, 2))
+                else:
+                    lanes = ((24, 0), (16, 2), (8, 4), (0, 6))
+                for shift, byteoff in lanes:
+                    out.append(f"WR8({base} + {byteoff}, D({dr}) >> {shift});")
+            elif sz == 2:
+                out.append(f"SETD16({dr}, (RD8({base}) << 8) | RD8({base} + 2));")
+            else:
+                out.append(f"D({dr}) = (RD8({base}) << 24) | (RD8({base} + 2) << 16) | (RD8({base} + 4) << 8) | RD8({base} + 6);")
+        elif op in ("pack", "unpk"):
+            srcr, dstr, mem, adj = ins.extra
+            if mem:
+                if op == "pack":
+                    out.append(f"A({srcr}) -= 2;")
+                    v = self.tmp()
+                    out.append(f"uint32_t {v} = bcd_pack(RD16(A({srcr})), {hx(adj)});")
+                    out.append(f"A({dstr}) -= {'2' if dstr == 7 else '1'};")
+                    out.append(f"WR8(A({dstr}), {v});")
+                else:
+                    out.append(f"A({srcr}) -= {'2' if srcr == 7 else '1'};")
+                    v = self.tmp()
+                    out.append(f"uint32_t {v} = bcd_unpk(RD8(A({srcr})), {hx(adj)});")
+                    out.append(f"A({dstr}) -= 2;")
+                    out.append(f"WR16(A({dstr}), {v});")
+            elif op == "pack":
+                out.append(f"SETD8({dstr}, bcd_pack(D({srcr}), {hx(adj)}));")
+            else:
+                out.append(f"SETD16({dstr}, bcd_unpk(D({srcr}), {hx(adj)}));")
         elif op == "moveq":
             out.append(f"D({d.reg}) = {hx(s.imm)}; log32(D({d.reg}));")
         elif op == "lea":
@@ -306,6 +453,22 @@ class FuncEmitter:
                 r = self.tmp()
                 out.append(f"uint32_t {r} = {op}{N}(D({ry}), D({rx}));")
                 self.write(_dn(rx), sz, r, out)
+        elif op in ("abcd", "sbcd"):
+            ry, rx, mem = ins.extra
+            helper = "bcd_add8" if op == "abcd" else "bcd_sub8"
+            if mem:
+                sv = self.read(_pd(ry), 1, out)
+                a = self.addr(_pd(rx), 1, out)
+                dv = self.tmp()
+                out.append(f"uint32_t {dv} = RD8({a}); WR8({a}, {helper}({sv}, {dv}));")
+            else:
+                out.append(f"SETD8({rx}, {helper}(D({ry}), D({rx})));")
+        elif op == "nbcd":
+            def nbcd(dv):
+                r = self.tmp()
+                out.append(f"uint32_t {r} = bcd_neg8({dv});")
+                return r
+            self.rmw(d, 1, out, nbcd)
         elif op in ("neg", "negx", "not"):
             def f(dv):
                 r = self.tmp()
@@ -485,6 +648,12 @@ class FuncEmitter:
                        f"if (c != 0xFFFFu) goto {label(ins.target)}; }}")
         elif op == "fscc":
             self.write(d, 1, f"(rt_fpu_cond({FPU_CONDS.index(ins.cond)}) ? 0xFFu : 0u)", out)
+        elif op == "trap":
+            out.append(f"rt_fatal_at({hx(ins.addr)}, \"TRAP #{ins.extra}\"); return;")
+        elif op == "trapv":
+            out.append(f"if (cpu.v) {{ rt_fatal_at({hx(ins.addr)}, \"TRAPV\"); return; }}")
+        elif op == "trapcc":
+            out.append(f"if ({CC[ins.cond]}) {{ rt_fatal_at({hx(ins.addr)}, \"TRAPcc {ins.cond}\"); return; }}")
         elif op == "ftrapcc":
             out.append(f"if (rt_fpu_cond({FPU_CONDS.index(ins.cond)})) rt_fatal_at({hx(ins.addr)}, \"FTRAPcc\");")
         elif op == "fsave":

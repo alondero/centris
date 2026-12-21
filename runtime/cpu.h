@@ -81,18 +81,128 @@ static inline uint32_t bf_width32(uint32_t width) {
     width &= 31;
     return width ? width : 32;
 }
-static inline uint32_t bf_mask32(uint32_t off, uint32_t width) {
-    uint32_t mask = 0;
-    width = bf_width32(width);
-    for (uint32_t i = 0; i < width; i++) mask |= 1u << (31 - ((off + i) & 31));
-    return mask;
-}
 static inline uint32_t bf_extu32(uint32_t v, uint32_t off, uint32_t width) {
     uint32_t r = 0;
     width = bf_width32(width);
     for (uint32_t i = 0; i < width; i++)
         r = (r << 1) | ((v >> (31 - ((off + i) & 31))) & 1);
     return r;
+}
+static inline uint32_t bf_lowbits32(uint32_t v, uint32_t width) {
+    width = bf_width32(width);
+    return width == 32 ? v : (v & ((1u << width) - 1u));
+}
+static inline uint32_t bf_insert32(uint32_t v, uint32_t off, uint32_t width, uint32_t insert) {
+    width = bf_width32(width);
+    insert = bf_lowbits32(insert, width);
+    for (uint32_t i = 0; i < width; i++) {
+        uint32_t pos = (off + i) & 31;
+        uint32_t mask = 1u << (31 - pos);
+        if ((insert >> (width - 1 - i)) & 1) v |= mask;
+        else v &= ~mask;
+    }
+    return v;
+}
+static inline uint32_t bf_sx32(uint32_t field, uint32_t width) {
+    width = bf_width32(width);
+    if (width == 32) return field;
+    uint32_t sign = 1u << (width - 1);
+    return (field ^ sign) - sign;
+}
+static inline uint32_t bf_ffo32(uint32_t field, uint32_t width) {
+    width = bf_width32(width);
+    for (uint32_t i = 0; i < width; i++)
+        if (field & (1u << (width - 1 - i))) return i;
+    return width;
+}
+static inline uint32_t bf_mem_read(uint32_t base, int32_t off, uint32_t width) {
+    int32_t byteoff = off / 8;
+    int32_t bit = off % 8;
+    uint32_t r = 0;
+    if (bit < 0) {
+        bit += 8;
+        byteoff--;
+    }
+    width = bf_width32(width);
+    for (uint32_t i = 0; i < width; i++) {
+        uint32_t pos = (uint32_t)bit + i;
+        uint32_t addr = base + (uint32_t)byteoff + (pos >> 3);
+        r = (r << 1) | ((RD8(addr) >> (7 - (pos & 7))) & 1);
+    }
+    return r;
+}
+static inline void bf_mem_write(uint32_t base, int32_t off, uint32_t width, uint32_t v) {
+    int32_t byteoff = off / 8;
+    int32_t bit = off % 8;
+    if (bit < 0) {
+        bit += 8;
+        byteoff--;
+    }
+    width = bf_width32(width);
+    v = bf_lowbits32(v, width);
+    for (uint32_t i = 0; i < width; i++) {
+        uint32_t pos = (uint32_t)bit + i;
+        uint32_t addr = base + (uint32_t)byteoff + (pos >> 3);
+        uint32_t mask = 1u << (7 - (pos & 7));
+        if ((v >> (width - 1 - i)) & 1) WR8(addr, RD8(addr) | mask);
+        else WR8(addr, RD8(addr) & ~mask);
+    }
+}
+
+static inline uint32_t bcd_pack(uint32_t v, uint32_t adj) {
+    v = (v + adj) & 0xffff;
+    return ((v >> 4) & 0xF0) | (v & 0xF);
+}
+
+static inline uint32_t bcd_unpk(uint32_t v, uint32_t adj) {
+    v = (((v & 0xFF) << 4) & 0xF00) | (v & 0xF);
+    return (v + adj) & 0xffff;
+}
+
+static inline uint32_t bcd_add8(uint32_t src, uint32_t dst) {
+    uint32_t res = (src & 0xF) + (dst & 0xF) + cpu.x;
+    uint32_t vstart = ~res;
+    if (res > 9) res += 6;
+    res += (src & 0xF0) + (dst & 0xF0);
+    cpu.x = cpu.c = res > 0x99;
+    if (cpu.c) res -= 0xa0;
+    res &= 0xFF;
+    cpu.n = !!(res & 0x80);
+    if (res) cpu.z = 0;
+    cpu.v = !!(vstart & res & 0x80);
+    return res;
+}
+
+static inline uint32_t bcd_sub8(uint32_t src, uint32_t dst) {
+    uint32_t res = (dst & 0xF) - (src & 0xF) - cpu.x;
+    uint32_t vstart = ~res;
+    if (res > 9) res -= 6;
+    res += (dst & 0xF0) - (src & 0xF0);
+    cpu.x = cpu.c = res > 0x99;
+    if (cpu.c) res += 0xa0;
+    res &= 0xFF;
+    cpu.n = !!(res & 0x80);
+    if (res) cpu.z = 0;
+    cpu.v = !!(vstart & res & 0x80);
+    return res;
+}
+
+static inline uint32_t bcd_neg8(uint32_t dst) {
+    uint32_t original = dst & 0xFF;
+    uint32_t res = (0x9a - original - cpu.x) & 0xFF;
+    if (res != 0x9a) {
+        uint32_t vstart = ~res;
+        if ((res & 0xF) == 0xa) res = (res & 0xF0) + 0x10;
+        res &= 0xFF;
+        if (res) cpu.z = 0;
+        cpu.c = cpu.x = 1;
+        cpu.v = !!(vstart & res & 0x80);
+        cpu.n = !!(res & 0x80);
+        return res;
+    }
+    cpu.v = cpu.c = cpu.x = 0;
+    cpu.n = !!(res & 0x80);
+    return original;
 }
 
 /* condition codes */
