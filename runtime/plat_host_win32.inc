@@ -798,24 +798,50 @@ static void blit(HostWin *hw) {
 }
 
 #else
+static HBRUSH background_brush(const HostWin *hw) {
+    return CreateSolidBrush(hw->fullscreen ? RGB(0, 0, 0) : RGB(240, 240, 240));
+}
+
+static void fill_client_background(const HostWin *hw, HDC dc, const RECT *r) {
+    HBRUSH bg = background_brush(hw);
+    FillRect(dc, r, bg);
+    DeleteObject(bg);
+}
+
+static void fill_gutter(HDC dc, const RECT *cr, int l, int t, int r, int b, HBRUSH bg) {
+    RECT area = {l, t, r, b}, out;
+    if (area.right <= area.left || area.bottom <= area.top) return;
+    if (IntersectRect(&out, &area, cr)) FillRect(dc, &out, bg);
+}
+
+/* Paint only the margins around the presented pixels. Filling the whole client first leaves the
+ * unbuffered clear visible between FillRect and StretchDIBits, flashing the background colour. */
 static void blit(HostWin *hw, HDC dc) {
     RECT cr;
     GetClientRect(hw->hwnd, &cr);
-    HBRUSH bg = CreateSolidBrush(hw->fullscreen ? RGB(0, 0, 0) : RGB(240, 240, 240));
-    FillRect(dc, &cr, bg);
-    DeleteObject(bg);
-    if (!hw->pixels || hw->pw <= 0 || hw->ph <= 0) return;
+    int dx = 0, dy = 0, dw = 0, dh = 0;
+    if (!hw->pixels || hw->pw <= 0 || hw->ph <= 0 || !dest_rect(hw, cr, &dx, &dy, &dw, &dh)) {
+        fill_client_background(hw, dc, &cr);
+        return;
+    }
     int n = hw->pw * hw->ph;
     if (n > hw->conv_cap) {
         free(hw->conv);
         hw->conv = (uint32_t *)malloc(sizeof(uint32_t) * (size_t)n);
-        if (!hw->conv) { hw->conv_cap = 0; return; }
+        if (!hw->conv) {
+            hw->conv_cap = 0;
+            fill_client_background(hw, dc, &cr);
+            return;
+        }
         hw->conv_cap = n;
     }
     int depth = hw->depth ? hw->depth : 32;
     int row_bytes = 0;
     const uint8_t *pixels = host_pixel_base(hw, depth, &row_bytes);
-    if (!pixels) return;
+    if (!pixels) {
+        fill_client_background(hw, dc, &cr);
+        return;
+    }
     qd_decode_rows(depth, hw->ctab, pixels, row_bytes, hw->pw, hw->ph, hw->conv);
     if (wm_overlay_active()) {
         for (int y = 0; y < hw->ph; y++) {
@@ -826,8 +852,20 @@ static void blit(HostWin *hw, HDC dc) {
             }
         }
     }
-    int dx = 0, dy = 0, dw = hw->pw * scale, dh = hw->ph * scale;
-    if (!dest_rect(hw, cr, &dx, &dy, &dw, &dh)) return;
+    int x0 = dx > cr.left ? dx : cr.left;
+    int y0 = dy > cr.top ? dy : cr.top;
+    int x1 = dx + dw < cr.right ? dx + dw : cr.right;
+    int y1 = dy + dh < cr.bottom ? dy + dh : cr.bottom;
+    if (x0 >= x1 || y0 >= y1) {
+        fill_client_background(hw, dc, &cr);
+    } else if (x0 > cr.left || x1 < cr.right || y0 > cr.top || y1 < cr.bottom) {
+        HBRUSH bg = background_brush(hw);
+        fill_gutter(dc, &cr, cr.left, cr.top, x0, cr.bottom, bg);
+        fill_gutter(dc, &cr, x1, cr.top, cr.right, cr.bottom, bg);
+        fill_gutter(dc, &cr, x0, cr.top, x1, y0, bg);
+        fill_gutter(dc, &cr, x0, y1, x1, cr.bottom, bg);
+        DeleteObject(bg);
+    }
     BITMAPINFO bi;
     memset(&bi, 0, sizeof bi);
     bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
