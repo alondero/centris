@@ -262,8 +262,10 @@ static int special_char(int vk) {
     }
 }
 
+static uint16_t script_mods;   /* modifier keys held by the script */
+
 uint16_t plat_modifiers(void) {
-    uint16_t m = 0;
+    uint16_t m = script_mods;
     if (!button) m |= modBtnState;
     if (!plat_headless) {
         if (GetKeyState(VK_CONTROL) & 0x8000) m |= modCmdKey;
@@ -1857,12 +1859,28 @@ static int script_key(const char *name, int *keycode, int *charcode) {
 }
 
 /* A key press or release as the keyboard would deliver it: the key map changes too. */
+/* A modifier key changes the state later events carry; like on a Mac it is not an event itself. */
+static int script_modifier(const char *name, int down) {
+    static const struct { const char *name; int key; uint16_t bit; } mods[] = {
+        {"command", 0x37, modCmdKey}, {"shift", 0x38, modShiftKey}, {"capslock", 0x39, modAlphaLock},
+        {"option", 0x3A, modOptionKey}, {"control", 0x3B, modControlKey},
+    };
+    for (size_t i = 0; i < sizeof mods / sizeof mods[0]; i++)
+        if (!strcmp(name, mods[i].name)) {
+            set_key(mods[i].key, down);
+            script_mods = (uint16_t)(down ? script_mods | mods[i].bit : script_mods & ~mods[i].bit);
+            return 1;
+        }
+    return 0;
+}
+
 static void script_key_event(const char *name, int down) {
+    if (script_modifier(name, down)) return;
     int key = 0, ch = 0;
     if (!script_key(name, &key, &ch)) rt_fatal("bad script key: %s", name);
     set_key(key, down);
     uint32_t msg = ((uint32_t)(key & 0xFF) << 8) | (uint32_t)(ch & 0xFF);
-    push_event(down ? evKeyDown : evKeyUp, msg, modBtnState);
+    push_event(down ? evKeyDown : evKeyUp, msg, modBtnState | script_mods);
 }
 
 void script_tick(void) {
@@ -1874,8 +1892,8 @@ void script_tick(void) {
             script_wait_until = now_ms() + x * 1000.0 / 60.0;
         } else if (!strncmp(l, "type ", 5)) {
             for (const char *p = l + 5; *p; p++) {
-                push_event(evKeyDown, (uint8_t)*p, modBtnState);
-                push_event(evKeyUp, 0, modBtnState);
+                push_event(evKeyDown, (uint8_t)*p, modBtnState | script_mods);
+                push_event(evKeyUp, 0, modBtnState | script_mods);
             }
         } else if (!strncmp(l, "key ", 4)) {
             const char *name = l + 4;
@@ -1885,7 +1903,7 @@ void script_tick(void) {
             for (int i = 0; i < 4; i++)
                 if (!strcmp(name, keys[i].name)) {
                     rt_measure_input();
-                    push_event(evKeyDown, (keys[i].code << 8) | keys[i].ch, modBtnState);
+                    push_event(evKeyDown, (keys[i].code << 8) | keys[i].ch, modBtnState | script_mods);
                 }
             if (!strcmp(name, "left") || !strcmp(name, "right") || !strcmp(name, "down") || !strcmp(name, "up")) continue;
             script_key_event(name, 1);
@@ -1903,7 +1921,7 @@ void script_tick(void) {
         } else if (sscanf(l, "scale %d", &x) == 1) {
             plat_set_ui_scale(x);
         } else if (sscanf(l, "cmd %255s", arg) == 1) {
-            push_event(evKeyDown, (uint8_t)arg[0], modBtnState | modCmdKey);
+            push_event(evKeyDown, (uint8_t)arg[0], modBtnState | script_mods | modCmdKey);
         } else if (sscanf(l, "menu %d %d", &x, &y) == 2) {
             plat_post_mouse_down((Point){0, 0}, 0, inMenuBar, ((uint32_t)x << 16) | (uint16_t)y);
         } else if (!strncmp(l, "close ", 6)) {
@@ -1954,20 +1972,20 @@ void script_tick(void) {
             mouse.h = (int16_t)x;
             mouse.v = (int16_t)y;
             button = 1;
-            push_event(evMouseDown, 0, 0);
+            push_event(evMouseDown, 0, script_mods);
             button = 0;
-            push_event(evMouseUp, 0, modBtnState);
+            push_event(evMouseUp, 0, modBtnState | script_mods);
         } else if (sscanf(l, "mousedown %d %d", &x, &y) == 2) {
             mouse.h = (int16_t)x;
             mouse.v = (int16_t)y;
             button = 1;
-            push_event(evMouseDown, 0, 0);
+            push_event(evMouseDown, 0, script_mods);
         } else if (sscanf(l, "mousemove %d %d", &x, &y) == 2) {
             mouse.h = (int16_t)x;
             mouse.v = (int16_t)y;
         } else if (!strcmp(l, "mouseup")) {
             button = 0;
-            push_event(evMouseUp, 0, modBtnState);
+            push_event(evMouseUp, 0, modBtnState | script_mods);
         } else if (sscanf(l, "lagreport %255s", arg) == 1) {
             if (!rt_measure_report(arg)) rt_fatal("cannot write lag report %s", arg);
         } else if (sscanf(l, "screenshot %255s", arg) == 1) {
@@ -1975,6 +1993,15 @@ void script_tick(void) {
             plat_screenshot(arg);
         } else if (sscanf(l, "dumpwindows %255s", arg) == 1) {
             dump_windows(arg);
+        } else if (!strcmp(l, "watchpixel off")) {
+            rt_watch_pixel(0, 0, 0);
+        } else if (sscanf(l, "watchpixel %d %d", &x, &y) == 2) {
+            rt_watch_pixel(1, x, y);
+        } else if (sscanf(l, "dumpmenus %255s", arg) == 1) {
+            FILE *f = fopen(arg, "w");
+            if (!f) rt_fatal("cannot write menu dump %s", arg);
+            menu_debug_dump(f);
+            fclose(f);
         } else if (!strcmp(l, "quit")) {
             rt_log("script: quit");
             plat_shutdown();

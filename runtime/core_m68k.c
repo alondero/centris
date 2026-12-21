@@ -141,6 +141,11 @@ void guest_init_registers(void) {
 void guest_start(void) {
     PUSH32(LAYOUT_CALLBACK_RET);
     rt_call(rt_entry_point);
+    /* An address no recompiled function owns unwinds every caller and arrives here. */
+    if (cpu.pc != LAYOUT_CALLBACK_RET)
+        rt_fatal("the program continued at %06X, which was not recompiled: usually a computed jump the "
+                 "analysis could not follow (see centris survey) or a missing [m68k] extra_entries address",
+                 cpu.pc);
 }
 
 #endif

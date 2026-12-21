@@ -116,6 +116,7 @@ uint32_t wm_screen_pixel(int h, int v);
 
 /* test hook: one line per Mac window, including the virtual background window */
 void wm_debug_dump(FILE *f);
+void menu_debug_dump(FILE *f);
 
 /* An untitled plainDBox (proc 2) with no close box is a borderless overlay panel, not a dialog. */
 static inline int wm_borderless_panel(int proc, int go_away, const char *title) {

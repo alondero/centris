@@ -60,6 +60,13 @@ const char *trap_name(unsigned op);
 extern int rt_trace_traps;
 extern int rt_lag_trace;
 void rt_lag(const char *fmt, ...);
+/* Watch one Mac screen pixel and log the call that changes it (script command `watchpixel`).
+ * rt_watch_check runs before (after = 0) and after (after = 1) every system call. */
+extern int rt_watch_active;
+void rt_watch_pixel(int on, int h, int v);
+void rt_watch_check(const char *call, int after);
+int rt_watch_changes(void);
+const char *rt_watch_report(void);
 void rt_measure_input(void);
 void rt_measure_draw(void);
 int rt_measure_report(const char *path);
@@ -395,6 +402,7 @@ void wm_host_moved(uint32_t w, int h, int v);
 void wm_host_activated(uint32_t w);
 uint32_t wm_find_by_title(const char *title);
 uint32_t wm_screen_pixel(int h, int v);
+uint32_t wm_screen_pixel_raw(int h, int v, uint32_t *raw);
 void wm_note_draw(uint32_t port);
 
 /* Menu Manager data for the native menu bar */

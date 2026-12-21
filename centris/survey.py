@@ -12,6 +12,7 @@ import re
 from . import build as build_mod
 from . import extract, traps
 from .layout import Layout
+from .m68k.decode import s32
 from .traps import trap_name
 
 RUNTIME = build_mod.RUNTIME
@@ -104,6 +105,51 @@ def implemented_imports(game):
     return found
 
 
+HANDLER = re.compile(r"^void (t_\w+)\(uint32_t op\)\s*\{(.*?)(?:^\}|\}[ \t]*$)", re.M | re.S)
+# statements that only take the arguments off the stack or answer with a constant
+IDLE_STATEMENT = re.compile(r"(?:\(void\)\s*)?(?:op|pop_\w+\(\)|POP\d+\(\)|ret_\w+\(\s*-?\w*\d\w*\s*\)|return)?")
+
+
+def do_nothing_traps(text):
+    """Traps in C source whose handler has no effect beyond consuming its arguments.
+
+    Such a trap counts as implemented, yet a program that relies on it misbehaves silently."""
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+    idle = {name for name, body in HANDLER.findall(text)
+            if all(IDLE_STATEMENT.fullmatch(s.strip()) for s in body.split(";"))}
+    return {normalise(int(op, 16)) for op, name in re.findall(r"\bTB\(\s*0x([0-9A-Fa-f]{4})\s*,\s*(t_\w+)\s*\)", text)
+            if name in idle}
+
+
+def do_nothing_handlers(game):
+    found = set()
+    for path in _sources(game):
+        with open(path, encoding="utf-8") as f:
+            found |= do_nothing_traps(f.read())
+    return found
+
+
+def unresolved_jumps(funcs):
+    """PC-indexed jumps the 68k analysis found no table for, as sorted (function, jump, table) tuples.
+
+    Their targets are not recompiled, so the program stops when it takes one."""
+    out = []
+    for entry, f in funcs.items():
+        for addr, ins in f.insns.items():
+            if ins.op != "jmp" or ins.dst.mode != "pci" or addr in f.jump_tables:
+                continue
+            if not any(t in f.branch_targets for t in _constant_targets(f, addr, ins)):
+                out.append((entry, addr, ins.dst.addr))
+    return sorted(out)
+
+
+def _constant_targets(f, addr, ins):
+    """The target of moveq #n,Dx ; jmp table(pc,Dx), which the analysis follows without a table."""
+    prev = f.insns.get(addr - 2)
+    if prev is not None and prev.op == "moveq" and prev.dst.mode == "dn" and ins.dst.xreg == f"d{prev.dst.reg}":
+        yield ins.dst.addr + s32(prev.src.imm) * ins.dst.xscale
+
+
 def analyse_details(game, source=None):
     """Returns (cpu, used, missing, functions). The functions value is None for PowerPC."""
     rsrc_path, data_path = extract.ensure_inputs(game, source)
@@ -160,6 +206,21 @@ def report(game, source=None, show_all=False):
             print(f"  {addr:06X} (function {entry:06X}): {message}")
         if len(errors) > 10:
             print(f"  ... {len(errors) - 10} more")
+    jumps = unresolved_jumps(funcs) if funcs is not None else []
+    if jumps:
+        plural = "s" if len(jumps) > 1 else ""
+        print(f"\n{len(jumps)} computed jump{plural} the 68k analysis cannot follow; the game stops if it takes one:")
+        for entry, addr, table in jumps[:10]:
+            print(f"  {addr:06X} (function {entry:06X}): table at {table:06X}")
+        if len(jumps) > 10:
+            print(f"  ... {len(jumps) - 10} more")
+    if cpu != "ppc":
+        idle = do_nothing_handlers(game)
+        quiet = [t for t in sorted(used) if normalise(t) in idle]
+        if quiet:
+            print("\nImplemented as calls that do nothing; check these first when something is missing on screen:")
+            for trap in quiet:
+                print(f"  {trap:04X} {trap_name(trap)}")
     if missing:
         print("\nImplement the missing calls in runtime/ (or in the game's hooks) before the game can run that code.")
     return 1 if missing or errors else 0
