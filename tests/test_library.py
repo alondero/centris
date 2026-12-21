@@ -2463,6 +2463,70 @@ int main(void) {
         compile_and_run_c(source)
 
 
+class AutoPopTrapTest(unittest.TestCase):
+    """A Toolbox trap word with bit 10 set returns to the caller of the glue routine that holds it."""
+
+    BASE = 0x20000
+
+    def analyse(self, code):
+        return Analysis(M68kAnalysisTest.FlatProgram(self.BASE, bytes.fromhex(code)), switch_helpers={})
+
+    def test_the_word_after_an_auto_pop_trap_is_not_reached(self):
+        functions = self.analyse("adea 4e71 4e75").run()   # _Pack3 (auto-pop); nop; rts
+        self.assertEqual(sorted(functions[self.BASE].insns), [self.BASE])
+
+    def test_an_os_trap_with_bit_10_set_continues(self):
+        functions = self.analyse("a458 4e75").run()        # _InsXTime; rts
+        self.assertIn(self.BASE + 2, functions[self.BASE].insns)
+
+    def test_calling_auto_pop_glue_returns(self):
+        # bsr.s glue; moveq #7,d3; rts; glue: _Pack3 (auto-pop)
+        functions = self.analyse("6104 7607 4e75 adea").run()
+        self.assertIn(self.BASE + 2, functions[self.BASE].insns)
+
+    def test_generated_glue_passes_its_arguments_and_returns_to_its_caller(self):
+        an = self.analyse(
+            "2f3c12345678"   # main: move.l #$12345678,-(a7)
+            "6104"           # bsr.s glue
+            "7607"           # moveq #7,d3
+            "4e75"           # rts
+            "7401"           # glue: moveq #1,d2
+            "205f"           # movea.l (a7)+,a0
+            "3f02"           # move.w d2,-(a7)
+            "2f08"           # move.l a0,-(a7)
+            "adea"           # _Pack3 (auto-pop)
+            "7663")          # moveq #99,d3: belongs to the next routine
+        functions = an.run()
+        source = r'''
+#include <stdio.h>
+#include <stdint.h>
+#include "cpu.h"
+
+CPU cpu;
+static uint8_t backing[1u << 24];
+uint8_t *mem = backing;
+static unsigned selector, argument, traps;
+void rt_fatal_at(uint32_t pc, const char *msg) { (void)pc; (void)msg; }
+void rt_tail_jump(uint32_t addr) { (void)addr; }
+void TRAP(uint32_t op) {
+    if (op == 0xA9EA) traps++;
+    selector = POP16();
+    argument = POP32();
+    cpu.pc = 0x999999;   /* a handler may run program code through a callback */
+}
+''' + "\n".join(emit_function(an, functions[a], functions) for a in sorted(functions, reverse=True)) + r'''
+int main(void) {
+    cpu.a[7] = 0x8000;
+    PUSH32(0x4444);
+    f_020000();
+    printf("traps %u selector %u argument %X d3 %u a7 %X pc %X\n", traps, selector, argument, cpu.d[3], cpu.a[7], cpu.pc);
+    return !(traps == 1 && selector == 1 && argument == 0x12345678 && cpu.d[3] == 7 && cpu.a[7] == 0x8000
+             && cpu.pc == 0x4444);
+}
+'''
+        compile_and_run_c(source)
+
+
 class SurveyTest(unittest.TestCase):
     def test_trap_numbers_are_normalised_like_the_dispatcher(self):
         self.assertEqual(survey.normalise(0xA9F4), 0xA9F4)     # Toolbox: low 10 bits
