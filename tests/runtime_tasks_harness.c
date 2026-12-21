@@ -54,6 +54,7 @@ void wm_note_mouse_down(const HostEvent *e) { (void)e; }
 uint32_t qd_port(void) { return 0; }
 Point port_origin(uint32_t port) { (void)port; Point p = {0, 0}; return p; }
 void rt_lag(const char *fmt, ...) { (void)fmt; }
+int rt_poll_suspended(void) { return 0; }
 
 #define TM_TASK 0x200000u
 #define TM_PROC 0x421234u

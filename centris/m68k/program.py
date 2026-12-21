@@ -17,10 +17,12 @@ from .decode import DecodeError, Decoder, s16
 
 
 class Segment:
-    def __init__(self, num, base, data, header_size=4, far=False, mdef_id=None):
+    def __init__(self, num, base, data, header_size=4, far=False, mdef_id=None, def_type=None, def_id=None):
         self.num, self.base, self.data = num, base, data
         self.header_size, self.far = header_size, far
         self.mdef_id = mdef_id
+        self.def_type = def_type or (b"MDEF" if mdef_id is not None else None)
+        self.def_id = def_id if def_id is not None else mdef_id
 
     @property
     def code_base(self):
@@ -81,17 +83,23 @@ class Program:
             if far:
                 far_segments.append(seg)
             base = (base + len(data) + 0xFF) & ~0xFF
-        # Custom menu definition functions are standalone 68k code resources. Recompile every
-        # MDEF in the application's resource fork so PopUpMenuSelect can call it like the Menu
-        # Manager does, placing the segments in the code area after the CODE segments.
+        # Custom definition functions are standalone 68k code resources. Recompile every
+        # MDEF, WDEF and CDEF in the application's resource fork, placing the segments in the
+        # code area after the CODE segments so the managers can call them like the Toolbox does.
+        self.defs = {}
         self.mdefs = {}
-        for mid, res in sorted(rsrc.by_type(self.resources, b"MDEF").items()):
-            if not res.data:
-                continue
-            data = bytearray(res.data)
-            self.mdefs[mid] = Segment(None, base, data, mdef_id=mid)
-            base = (base + len(data) + 0xFF) & ~0xFF
-        self._all_segments = list(self.segments.values()) + list(self.mdefs.values())
+        for typ in (b"MDEF", b"WDEF", b"CDEF"):
+            for did, res in sorted(rsrc.by_type(self.resources, typ).items()):
+                if not res.data:
+                    continue
+                data = bytearray(res.data)
+                seg = Segment(None, base, data, mdef_id=did if typ == b"MDEF" else None,
+                              def_type=typ, def_id=did)
+                self.defs[(typ, did)] = seg
+                if typ == b"MDEF":
+                    self.mdefs[did] = seg
+                base = (base + len(data) + 0xFF) & ~0xFF
+        self._all_segments = list(self.segments.values()) + list(self.defs.values())
         self.flat = self._probe_flat(data_resources)
         self.a5_image = None
         if self.flat:

@@ -1283,6 +1283,38 @@ class MdefTest(unittest.TestCase):
                 blobs = f.read()
             self.assertIn("rt_blob_mdef0128", blobs)
 
+    def test_wdef_and_cdef_resources_are_recompiled_and_registered(self):
+        code0 = struct.pack(">IIII", 0, 0, 8, 0) + struct.pack(">HHHH", 0, 0, 1, 0)
+        code1 = b"\x00\x00\x00\x00\x4e\x75"             # four-byte segment header, rts
+        wdef = b"\x4e\x75"                       # rts
+        cdef = b"\x4e\x75"                       # rts
+        fork = resource_fork([(b"CODE", 0, code0), (b"CODE", 1, code1),
+                              (b"WDEF", 128, wdef), (b"CDEF", 129, cdef)])
+        with tempfile.TemporaryDirectory() as tmp:
+            game = config.load(game_dir(tmp))
+            fork_path = os.path.join(tmp, "app.rsrc")
+            with open(fork_path, "wb") as f:
+                f.write(fork)
+            out = os.path.join(tmp, "gen")
+            prog, an, funcs = m68k_gen.generate(game, fork, fork_path, out, Layout())
+            self.assertEqual(prog.defs[(b"WDEF", 128)].def_id, 128)
+            self.assertEqual(prog.defs[(b"CDEF", 129)].def_id, 129)
+            for typ, rid in ((b"WDEF", 128), (b"CDEF", 129)):
+                seg = prog.defs[(typ, rid)]
+                self.assertIs(prog.segment_at(seg.base), seg)
+                self.assertIn(seg.base, funcs)
+            with open(os.path.join(out, "image.c"), encoding="utf-8") as f:
+                image = f.read()
+            wseg = prog.defs[(b"WDEF", 128)]
+            cseg = prog.defs[(b"CDEF", 129)]
+            self.assertIn(f"{{ 0x57444546u, 128, 0x{wseg.base:08X}u }},", image)
+            self.assertIn(f"{{ 0x43444546u, 129, 0x{cseg.base:08X}u }},", image)
+            self.assertIn("const int rt_def_count = 2;", image)
+            self.assertTrue(os.path.exists(os.path.join(out, "wdef_0128.c")))
+            self.assertTrue(os.path.exists(os.path.join(out, "cdef_0129.c")))
+            self.assertTrue(os.path.exists(os.path.join(out, "wdef0128.bin")))
+            self.assertTrue(os.path.exists(os.path.join(out, "cdef0129.bin")))
+
 
 class FpuEmitTest(unittest.TestCase):
     class AnalysisStub:
@@ -2687,6 +2719,9 @@ void rt_fatal(const char *fmt, ...) {
 const uint32_t rt_jump_table_offset = 0, rt_jump_table_size = 0;
 const uint32_t rt_below_a5 = 0x20000, rt_above_a5 = 0x20000;
 const uint32_t rt_entry_point = 0x20000;
+const DefEntry rt_defs[] = {{0, 0, 0}};
+const int rt_def_count = 0;
+int rt_poll_suspended(void) { return 0; }
 /* the program: a computed jump to an address the recompiler never saw, or a plain return */
 static void program(void) { %(body)s }
 const FuncEntry rt_functions[] = {{0x20000, program}};

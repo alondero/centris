@@ -7,10 +7,16 @@ from .program import Program
 PRELUDE = '#include "cpu.h"\n#include "gen.h"\n\n'
 
 
+def _def_stem(typ, did):
+    if did < 0:
+        return f"{typ.decode('ascii').lower()}_neg{abs(did):04d}"
+    return f"{typ.decode('ascii').lower()}_{did:04d}"
+
+
 def load(fork, layout, cfg):
     prog = Program(fork, layout, cfg.patches)
     an = Analysis(prog, cfg.switch_helpers, cfg.extra_entries)
-    funcs = an.run([s.base for s in prog.mdefs.values()])
+    funcs = an.run([s.base for s in prog.defs.values()])
     return prog, an, funcs
 
 
@@ -34,13 +40,13 @@ def generate(game, fork, rsrc_path, out_dir, layout):
         for f in sorted(fl, key=lambda f: f.entry):
             body.append(emit_function(an, f, funcs))
             body.append("")
-        name = (f"mdef_{seg.mdef_id & 0xFFFF:04d}.c" if seg.mdef_id is not None
+        name = (_def_stem(seg.def_type, seg.def_id) + ".c" if seg.def_type is not None
                 else f"seg_{seg.num:02d}.c")
         w.write(name, "\n".join(body))
 
     blobs = [(f"seg{num}", s.base, bytes(s.data)) for num, s in sorted(prog.segments.items())]
-    blobs += [(f"mdef{mid & 0xFFFF:04d}", s.base, bytes(s.data))
-              for mid, s in sorted(prog.mdefs.items())]
+    blobs += [(_def_stem(typ, did).replace("_", "", 1), s.base, bytes(s.data))
+              for (typ, did), s in sorted(prog.defs.items())]
     if prog.a5_image is not None:
         blobs.append(("a5world", layout.A5 - prog.below_a5, prog.a5_image))
     else:
@@ -66,6 +72,13 @@ def generate(game, fork, rsrc_path, out_dir, layout):
         img.append("    { 0, 0 },")
     img.append("};")
     img.append(f"const int rt_mdef_count = {len(prog.mdefs)};")
+    img.append("const DefEntry rt_defs[] = {")
+    for (typ, did), s in sorted(prog.defs.items()):
+        img.append(f"    {{ 0x{int.from_bytes(typ, 'big'):08X}u, {did}, 0x{s.base:08X}u }},")
+    if not prog.defs:
+        img.append("    { 0, 0, 0 },")
+    img.append("};")
+    img.append(f"const int rt_def_count = {len(prog.defs)};")
     w.write("image.c", "\n".join(img) + "\n")
 
     write_common(w, game, layout, blobs, rsrc_path)

@@ -384,7 +384,8 @@ void rt_tail_jump(uint32_t addr);
 /* Loop back-edges poll for "interrupt" work: the tick counter, sound completion
  * callbacks and window messages, which a real Mac delivers asynchronously. */
 extern int rt_poll_counter;
+extern int rt_poll_suspend_depth;
 extern uint32_t rt_poll_pc;
 void rt_poll(void);
-#define POLL(pc) do { if (--rt_poll_counter < 0) { rt_poll_pc = (pc); rt_poll(); } } while (0)
+#define POLL(pc) do { if (!rt_poll_suspend_depth && --rt_poll_counter < 0) { rt_poll_pc = (pc); rt_poll(); } } while (0)
 void TRAP(uint32_t op);

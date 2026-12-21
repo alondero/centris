@@ -18,6 +18,11 @@ bool screen_fixed;
 static TrapFn tb_traps[1024];
 static TrapFn os_traps[256];
 static TrapFn hfs_traps[256];   /* OS traps with the HFS bit (0x0200), e.g. A200 _HOpen */
+int rt_poll_suspend_depth;
+
+void rt_poll_suspend(void) { rt_poll_suspend_depth++; }
+void rt_poll_resume(void) { if (rt_poll_suspend_depth) rt_poll_suspend_depth--; }
+int rt_poll_suspended(void) { return rt_poll_suspend_depth != 0; }
 
 static double monotonic_ms(void) {
 #ifdef _WIN32
@@ -184,7 +189,7 @@ int trap_is_registered(uint32_t op) {
 static void dispatch_trap(uint32_t op);
 
 void TRAP(uint32_t op) {
-    ticks_update();
+    if (!rt_poll_suspended()) ticks_update();
     if (rt_watch_active) rt_watch_check(trap_name(op), 0);
     dispatch_trap(op);
     if (rt_watch_active) rt_watch_check(trap_name(op), 1);
