@@ -27,6 +27,10 @@ extern const int rt_blob_count;
 typedef struct { int16_t id; uint32_t base; } MdefEntry;
 extern const MdefEntry rt_mdefs[];
 extern const int rt_mdef_count;
+/* Recompiled definition resources: resource type and id -> entry point. */
+typedef struct { uint32_t type; int id; uint32_t base; } DefEntry;
+extern const DefEntry rt_defs[];
+extern const int rt_def_count;
 extern const uint32_t rt_entry_point;
 extern const uint8_t rt_rsrc_fork[], rt_rsrc_fork_end[];
 #if RT_CPU_PPC
@@ -87,6 +91,9 @@ uint32_t guest_call_c(uint32_t proc, char ret, const char *args, ...);
 typedef struct GuestState GuestState;
 GuestState *guest_state_save(void);
 void guest_state_restore(GuestState *s);
+void rt_poll_suspend(void);
+void rt_poll_resume(void);
+int rt_poll_suspended(void);
 /* Start the program at rt_entry_point; returns when it does. */
 void guest_start(void);
 void guest_init_registers(void);
@@ -94,6 +101,7 @@ void guest_init_registers(void);
 #if !RT_CPU_PPC
 void call68k(uint32_t addr);
 GuestFn rt_lookup(uint32_t addr);
+uint32_t rt_def_entry(uint32_t type, int id);
 /* A game hook may redirect an indirect call or jump before the function lookup. */
 extern uint32_t (*rt_resolve_hook)(uint32_t addr);
 #else

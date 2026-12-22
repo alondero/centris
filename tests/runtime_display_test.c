@@ -26,6 +26,8 @@ const ImageBlob rt_blobs[] = {{0, 0, NULL}};
 const int rt_blob_count = 0;
 const MdefEntry rt_mdefs[] = {{0, 0}};
 const int rt_mdef_count = 0;
+const DefEntry rt_defs[] = {{0, 0, 0}};
+const int rt_def_count = 0;
 const uint32_t rt_entry_point = 0;
 
 #define EMPTY_RSRC_FORK_BYTES \

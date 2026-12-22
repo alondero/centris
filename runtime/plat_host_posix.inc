@@ -1681,8 +1681,10 @@ void plat_maybe_present(void) {
 
 void plat_pump(int wait_ms) {
     if (plat_headless) {
-        /* Polling loops still consume a little virtual time so delays and scripts progress. */
-        virtual_ms += wait_ms > 0 ? wait_ms : 1.0;
+        /* Polling loops still consume a little virtual time so delays and scripts progress.
+         * A zero-time poll inside an atomic definition call is only a query, though, and
+         * must not perturb the outer operation's timing. */
+        if (wait_ms > 0 || !rt_poll_suspended()) virtual_ms += wait_ms > 0 ? wait_ms : 1.0;
         script_tick();
         return;
     }

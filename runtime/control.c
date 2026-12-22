@@ -20,10 +20,12 @@ enum { inButton = 10, inCheckBox = 11, inUpButton = 20, inDownButton = 21, inPag
 
 static uint32_t cp(uint32_t c) { return deref(c); }
 static int ctl_proc(uint32_t c) { return (int)(RD32(cp(c) + C_DEFPROC) & 0xFFFF); }
+static uint32_t custom_cdef_value(uint32_t c);
 #define KIND_POPUP 1008
 #define KIND_CUSTOM 1009
 static int ctl_kind(uint32_t c) {
     int p = ctl_proc(c);
+    if (custom_cdef_value(c)) return KIND_CUSTOM;
     if (p >= 1008 && p < 1024) return KIND_POPUP;
     p &= ~8;
     if (p == 0 || p == 1 || p == 2 || p == 16) return p;
@@ -32,6 +34,63 @@ static int ctl_kind(uint32_t c) {
 static uint32_t popup_menu(uint32_t c) { return RD32(deref(RD32(cp(c) + C_DATA))); }
 static Rect ctl_rect(uint32_t c) { return rd_rect(cp(c) + C_RECT); }
 static int16_t ctl_val(uint32_t c, int off) { return (int16_t)RD16(cp(c) + off); }
+
+/* CDEF messages. */
+enum { drawCntl = 0, testCntl = 1, calcCRgns = 2, initCntl = 3, dispCntl = 4, posCntl = 5, thumbCntl = 6, dragCntl = 7, autoTrack = 8 };
+#define DEFPROC_ENTRY_MASK 0x00FFFFFFu
+
+/* The high byte of contrlDefProc holds the variation on a 24-bit Macintosh; the low three
+ * bytes hold the definition code address. */
+static uint32_t custom_cdef_value(uint32_t c) {
+#if RT_CPU_PPC
+    (void)c;
+    return 0;
+#else
+    uint32_t v = RD32(cp(c) + C_DEFPROC);
+    uint32_t entry = v & DEFPROC_ENTRY_MASK;
+    for (int i = 0; i < rt_def_count; i++)
+        if (rt_defs[i].type == FOURCC('C', 'D', 'E', 'F') && rt_defs[i].base == entry) return v;
+    return 0;
+#endif
+}
+
+static uint32_t cdef_entry_for_proc(int proc, int *variation) {
+#if RT_CPU_PPC
+    (void)proc;
+    (void)variation;
+    return 0;
+#else
+    unsigned bits = (uint16_t)proc;
+    int var = (int)(bits & 0xF), id = (int)((bits >> 4) & 0xFFF);
+    if (id < 2) return 0;    /* resource ids 0 and 1 are the built-in button and scroll-bar CDEFs */
+    uint32_t entry = rt_def_entry(FOURCC('C', 'D', 'E', 'F'), id);
+    if (!entry) return 0;
+    *variation = var;
+    return entry;
+#endif
+}
+
+static uint32_t cdef_call(uint32_t c, int message, uint32_t param) {
+    uint32_t v = custom_cdef_value(c);
+    if (!v) return 0;
+    uint32_t owner = RD32(cp(c) + C_OWNER);
+    uint32_t saved_port = qd_port();
+    if (owner) qd_set_port(owner);
+    rt_poll_suspend();
+    uint32_t r = guest_call(v & DEFPROC_ENTRY_MASK, 'L', "WLWL", v >> 24, c, (uint32_t)message, param);
+    rt_poll_resume();
+    qd_set_port(saved_port);
+    return r;
+}
+
+/* The 24-bit Control Manager passes calcCRgns; the high bit selects the indicator region. */
+static uint32_t cdef_calc_region(uint32_t c, int indicator) {
+    if (!custom_cdef_value(c)) return 0;
+    uint32_t rgn = rgn_new();
+    if (!rgn) return 0;
+    cdef_call(c, calcCRgns, rgn | (indicator ? 0x80000000u : 0));
+    return rgn;
+}
 
 #define PB_STATE_SIZE 50
 #define PB_CONTROL 12
@@ -44,7 +103,7 @@ static int16_t ctl_val(uint32_t c, int off) { return (int16_t)RD16(cp(c) + off);
 
 static int picture_button(uint32_t c) {
     int p = ctl_proc(c);
-    return p >= 2048 && p < 2064;
+    return !custom_cdef_value(c) && p >= 2048 && p < 2064;
 }
 
 static uint32_t pb_state(uint32_t c) { return picture_button(c) ? RD32(cp(c) + C_DATA) : 0; }
@@ -204,7 +263,9 @@ static void draw_control_classic(uint32_t c, int hilite_part) {
         if (saved_port != w) qd_set_port(w);
         uint32_t drawproc = RD32(s + PB_DRAWPROC);
         if (drawproc) {
+            rt_poll_suspend();
             guest_call_c(drawproc, 'V', "L", c);
+            rt_poll_resume();
         } else {
             int16_t pict = (int16_t)RD16(s + PB_PICTURE);
             if (pict) {
@@ -228,7 +289,9 @@ static void draw_control_classic(uint32_t c, int hilite_part) {
         if (hil == inButton || hilite_part == inButton) {
             uint32_t invertproc = RD32(s + PB_INVERTPROC);
             if (invertproc) {
+                rt_poll_suspend();
                 guest_call_c(invertproc, 'V', "L", c);
+                rt_poll_resume();
             } else {
                 ctx_invert_rect(&d, tr);
             }
@@ -366,7 +429,9 @@ static void draw_control_modern(uint32_t c, int hilite_part) {
         if (saved_port != w) qd_set_port(w);
         uint32_t drawproc = RD32(s + PB_DRAWPROC);
         if (drawproc) {
+            rt_poll_suspend();
             guest_call_c(drawproc, 'V', "L", c);
+            rt_poll_resume();
         } else {
             int16_t pict = (int16_t)RD16(s + PB_PICTURE);
             if (pict) {
@@ -390,7 +455,9 @@ static void draw_control_modern(uint32_t c, int hilite_part) {
         if (hil == inButton || hilite_part == inButton) {
             uint32_t invertproc = RD32(s + PB_INVERTPROC);
             if (invertproc) {
+                rt_poll_suspend();
                 guest_call_c(invertproc, 'V', "L", c);
+                rt_poll_resume();
             } else {
                 ctx_invert_rect(&d, tr);
             }
@@ -487,6 +554,12 @@ static void draw_control_modern(uint32_t c, int hilite_part) {
 }
 
 static void draw_control(uint32_t c, int hilite_part) {
+    uint32_t p = cp(c);
+    if (!p || !RD8(p + C_VIS)) return;
+    if (custom_cdef_value(c)) {
+        cdef_call(c, drawCntl, (uint32_t)hilite_part);
+        return;
+    }
     if (rt_game.modern_controls) draw_control_modern(c, hilite_part);
     else draw_control_classic(c, hilite_part);
 }
@@ -496,6 +569,7 @@ void ctl_draw_all(uint32_t w) {
 }
 
 static void dispose_control(uint32_t c) {
+    cdef_call(c, dispCntl, 0);
     if (ctl_kind(c) == KIND_POPUP && RD32(cp(c) + C_DATA)) mm_dispose_handle(RD32(cp(c) + C_DATA));
     else pb_dispose(c);
     uint32_t w = RD32(cp(c) + C_OWNER);
@@ -522,10 +596,12 @@ uint32_t ctl_new(uint32_t w, Rect r, const char *title, int vis, int value, int 
     WR16(p + C_VALUE, (uint16_t)value);
     WR16(p + C_MIN, (uint16_t)min);
     WR16(p + C_MAX, (uint16_t)max);
-    WR32(p + C_DEFPROC, (uint32_t)proc & 0xFFFF);
+    int variation = 0;
+    uint32_t def_entry = cdef_entry_for_proc(proc, &variation);
+    WR32(p + C_DEFPROC, def_entry ? def_entry | ((uint32_t)variation << 24) : (uint32_t)proc & 0xFFFF);
     WR32(p + C_REFCON, refcon);
     c_to_pstr(title, p + C_TITLE);
-    if (proc >= 1008 && proc < 1024) {
+    if (!def_entry && proc >= 1008 && proc < 1024) {
         uint32_t m = menu_load((int16_t)min);
         uint32_t data = mm_new_handle(6);
         p = cp(c);
@@ -537,13 +613,11 @@ uint32_t ctl_new(uint32_t w, Rect r, const char *title, int vis, int value, int 
         WR16(p + C_VALUE, (uint16_t)(value > 0 ? value : 1));
     }
     pb_init(c);
-    /* append to end of list */
-    uint32_t last = RD32(w + W_CTLLIST);
-    if (!last) WR32(w + W_CTLLIST, c);
-    else {
-        while (RD32(cp(last) + C_NEXT)) last = RD32(cp(last) + C_NEXT);
-        WR32(cp(last) + C_NEXT, c);
-    }
+    if (def_entry) cdef_call(c, initCntl, 0);
+    /* New controls are the frontmost hit target: the Macintosh control list is newest-first. */
+    p = cp(c);
+    WR32(p + C_NEXT, RD32(w + W_CTLLIST));
+    WR32(w + W_CTLLIST, c);
     if (vis) draw_control(c, 0);
     return c;
 }
@@ -551,6 +625,7 @@ uint32_t ctl_new(uint32_t w, Rect r, const char *title, int vis, int value, int 
 static int test_control(uint32_t c, Point pt) {
     uint32_t p = cp(c);
     if (!RD8(p + C_VIS) || RD8(p + C_HILITE) == 255) return 0;
+    if (custom_cdef_value(c)) return (int)(int16_t)cdef_call(c, testCntl, pt_to_l(pt));
     Rect r = ctl_rect(c);
     if (!pt_in_rect(pt, r)) return 0;
     int kind = ctl_kind(c);
@@ -574,7 +649,9 @@ static void set_value(uint32_t c, int v) {
     if (v < mn) v = mn;
     if (v > mx) v = mx;
     WR16(cp(c) + C_VALUE, (uint16_t)v);
-    draw_control(c, 0);
+    if (custom_cdef_value(c)) {
+        if (RD8(cp(c) + C_VIS)) cdef_call(c, drawCntl, 129);
+    } else draw_control(c, 0);
 }
 
 static void call_action(uint32_t c, uint32_t action, int part) {
@@ -584,11 +661,56 @@ static void call_action(uint32_t c, uint32_t action, int part) {
 
 static Point local_mouse(uint32_t w) { return wm_to_local(w, plat_mouse()); }
 
+static int track_custom_control(uint32_t c, Point start, uint32_t action, int part) {
+    uint32_t w = RD32(cp(c) + C_OWNER);
+    if (part > 128) {
+        if (cdef_call(c, dragCntl, 1)) return 0;    /* the CDEF dragged the indicator itself */
+        int axis = 0;
+        uint32_t limits = mm_new_ptr(18);
+        if (limits) {
+            memset(mem + limits, 0, 18);
+            wr_rect(limits, mkrect(start.v, start.h, start.v, start.h));
+            cdef_call(c, thumbCntl, limits);
+            axis = (int16_t)RD16(limits + 16);
+            mm_dispose_ptr(limits);
+        }
+        Point end = start;
+        while (plat_button()) {
+            wm_track_pump();
+            end = local_mouse(w);
+        }
+        int dh = end.h - start.h, dv = end.v - start.v;
+        if (axis == 1) dv = 0;       /* horizontal movement only */
+        else if (axis == 2) dh = 0;  /* vertical movement only */
+        if (test_control(c, end) != part) return 0;
+        Point delta = { (int16_t)dv, (int16_t)dh };
+        cdef_call(c, posCntl, pt_to_l(delta));
+        return part;
+    }
+    int inside = 1, was = -1;
+    for (;;) {
+        Point m = local_mouse(w);
+        inside = test_control(c, m) == part;
+        if (action == 0xFFFFFFFFu) {
+            if (inside) cdef_call(c, autoTrack, (uint32_t)part);
+        } else if (inside != was) {
+            draw_control(c, inside ? part : 0);
+            was = inside;
+        }
+        if (inside && action && action != 0xFFFFFFFFu) call_action(c, action, part);
+        if (!plat_button()) break;
+        wm_track_pump();
+    }
+    if (action != 0xFFFFFFFFu) draw_control(c, 0);
+    return inside ? part : 0;
+}
+
 static int track_control(uint32_t c, Point start, uint32_t action) {
     uint32_t w = RD32(cp(c) + C_OWNER);
     int part = test_control(c, start);
     if (!part) return 0;
     if (action == 0xFFFFFFFFu) action = RD32(cp(c) + C_ACTION);
+    if (custom_cdef_value(c)) return track_custom_control(c, start, action, part);
     if (ctl_kind(c) == KIND_POPUP) {
         Rect r = ctl_rect(c);
         Point tl = wm_to_global(w, (Point){r.top, r.left}), br = wm_to_global(w, (Point){r.bottom, r.right});
@@ -693,13 +815,22 @@ void t_HideControl(uint32_t op) {
     uint32_t w = RD32(cp(c) + C_OWNER);
     DrawCtx d;
     ctx_from_port(&d, w);
+    uint32_t crgn = cdef_calc_region(c, 0);
     if (rt_game.modern_controls) {
-        ctx_solid_rect(&d, ctl_rect(c), control_bg(w));
+        if (crgn) ctx_solid_rect(&d, rgn_bbox(crgn), control_bg(w));
+        else ctx_solid_rect(&d, ctl_rect(c), control_bg(w));
     } else {
         Pat bk = port_bk_pat(w);
-        ctx_fill_rect(&d, ctl_rect(c), &bk, 8);
+        if (crgn) {
+            HRgn shape;
+            hr_init(&shape);
+            hr_from_mac(&shape, crgn);
+            ctx_fill(&d, &shape, &bk, 8);
+            hr_free(&shape);
+        } else ctx_fill_rect(&d, ctl_rect(c), &bk, 8);
         pat_free(&bk);
     }
+    if (crgn) rgn_dispose(crgn);
     ctx_free(&d);
 }
 void t_HiliteControl(uint32_t op) {
@@ -758,6 +889,12 @@ void t_SetCtlMax(uint32_t op) {
 void t_GetCRefCon(uint32_t op) { (void)op; ret_l(RD32(cp(pop_l()) + C_REFCON)); }
 void t_SetCRefCon(uint32_t op) { (void)op; uint32_t v = pop_l(); WR32(cp(pop_l()) + C_REFCON, v); }
 void t_GetCtlAction(uint32_t op) { (void)op; ret_l(RD32(cp(pop_l()) + C_ACTION)); }
+void t_GetCVariant(uint32_t op) {
+    (void)op;
+    uint32_t c = pop_l();
+    uint32_t v = custom_cdef_value(c);
+    ret_w((uint16_t)(v ? v >> 24 : ctl_proc(c) & 0xF));
+}
 void t_SetCtlAction(uint32_t op) { (void)op; uint32_t v = pop_l(); WR32(cp(pop_l()) + C_ACTION, v); }
 void t_TestControl(uint32_t op) {
     (void)op;
@@ -783,7 +920,35 @@ void t_TrackControl(uint32_t op) {
     uint32_t c = pop_l();
     ret_w((uint16_t)track_control(c, pt, action));
 }
-void t_DragControl(uint32_t op) { (void)op; pop_w(); pop_l(); pop_l(); pop_l(); pop_l(); }
+void t_DragControl(uint32_t op) {
+    (void)op;
+    int axis = pop_w();
+    Rect slop = rd_rect(pop_l());
+    Rect limit = rd_rect(pop_l());
+    Point start = pt_from_l(pop_l());
+    uint32_t c = pop_l();
+    (void)slop;
+    if (!custom_cdef_value(c)) return;
+    if (cdef_call(c, dragCntl, 0)) return;    /* the CDEF dragged the whole control itself */
+    uint32_t crgn = cdef_calc_region(c, 0);  /* calculated for the dotted drag outline */
+    if (crgn) rgn_dispose(crgn);
+    uint32_t w = RD32(cp(c) + C_OWNER);
+    while (plat_button()) wm_track_pump();
+    Point end = wm_to_local(w, plat_mouse());
+    int dh = end.h - start.h, dv = end.v - start.v;
+    if (axis == 1) dv = 0;       /* horizontal movement only */
+    else if (axis == 2) dh = 0;  /* vertical movement only */
+    Rect r = ctl_rect(c);
+    int left = r.left + dh, top = r.top + dv;
+    if (!rect_empty(limit)) {
+        if (left < limit.left) left = limit.left;
+        if (top < limit.top) top = limit.top;
+        if (left + (r.right - r.left) > limit.right) left = limit.right - (r.right - r.left);
+        if (top + (r.bottom - r.top) > limit.bottom) top = limit.bottom - (r.bottom - r.top);
+    }
+    wr_rect(cp(c) + C_RECT, rect_offset(r, left - r.left, top - r.top));
+    draw_control(c, 0);
+}
 
 void ctl_register(void) {
     TB(0xA954, t_NewControl);
@@ -809,6 +974,7 @@ void ctl_register(void) {
     TB(0xA95A, t_GetCRefCon);
     TB(0xA95B, t_SetCRefCon);
     TB(0xA96A, t_GetCtlAction);
+    TB(0xA809, t_GetCVariant);
     TB(0xA96B, t_SetCtlAction);
     TB(0xA966, t_TestControl);
     TB(0xA96C, t_FindControl);

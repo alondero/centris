@@ -30,8 +30,10 @@ typedef struct {
 int (*wm_fullscreen_hook)(uint32_t w);
 
 static void set_port_bounds(uint32_t w, Rect content);
+static void drag_custom_window(uint32_t w, Point start, const Rect *bounds);
 static void sync_window_port(WinInfo *wi);
 static void sync_system_port(void);
+static uint32_t get_wmgr_port(void);
 
 #define MAXWIN 64
 static WinInfo wins[MAXWIN];
@@ -74,7 +76,16 @@ uint32_t wm_front(void) {
 int wm_is_window(uint32_t w) { return w && info(w) != NULL; }
 void wm_move_window_to(uint32_t w, int h, int v);
 
-int wm_proc_id(uint32_t w) { return (int)(RD32(w + W_DEFPROC) & 0xFFFF); }
+int wm_proc_id(uint32_t w) {
+    uint32_t v = RD32(w + W_DEFPROC);
+#if !RT_CPU_PPC
+    uint32_t entry = v & 0x00FFFFFFu;
+    for (int i = 0; i < rt_def_count; i++)
+        if (rt_defs[i].type == FOURCC('W', 'D', 'E', 'F') && rt_defs[i].base == entry)
+            return ((rt_defs[i].id & 0xFFF) << 4) | (int)(v >> 24);
+#endif
+    return (int)(v & 0xFFFF);
+}
 
 Rect wm_content_global(uint32_t w) { return rgn_bbox(RD32(w + W_CONT)); }
 
@@ -90,7 +101,94 @@ static Rect struct_rect(int proc, Rect c) {
 
 static int has_grow(int proc) { return proc == 0 || proc == 8; }
 
+/* WDEF messages. */
+enum { wDraw = 0, wHit = 1, wCalcRgns = 2, wNew = 3, wDispose = 4, wGrow = 5, wDrawGIcon = 6 };
+enum { wInContent = 1, wInDrag = 2, wInGrow = 3, wInGoAway = 4, wInZoomIn = 5, wInZoomOut = 6 };
+#define WDEF_ENTRY_MASK 0x00FFFFFFu
+
+/* As on a 24-bit Macintosh, the high byte of windowDefProc carries the variation and the low
+ * three bytes the recompiled WDEF entry point. */
+static uint32_t custom_wdef_value(uint32_t w) {
+#if RT_CPU_PPC
+    (void)w;
+    return 0;
+#else
+    uint32_t v = RD32(w + W_DEFPROC);
+    uint32_t entry = v & WDEF_ENTRY_MASK;
+    for (int i = 0; i < rt_def_count; i++)
+        if (rt_defs[i].type == FOURCC('W', 'D', 'E', 'F') && rt_defs[i].base == entry) return v;
+    return 0;
+#endif
+}
+
+static uint32_t wdef_entry_for_proc(int proc, int *variation) {
+#if RT_CPU_PPC
+    (void)proc;
+    (void)variation;
+    return 0;
+#else
+    unsigned bits = (uint16_t)proc;
+    int var = (int)(bits & 0xF), id = (int)((bits >> 4) & 0xFFF);
+    if (id < 2) return 0;    /* resource ids 0 and 1 are the built-in WDEFs */
+    uint32_t entry = rt_def_entry(FOURCC('W', 'D', 'E', 'F'), id);
+    if (!entry) return 0;
+    *variation = var;
+    return entry;
+#endif
+}
+
+static uint32_t wdef_call(uint32_t w, int message, uint32_t param) {
+    uint32_t v = custom_wdef_value(w);
+    if (!v) return 0;
+    uint32_t saved_port = qd_port();
+    if (message == wDraw || message == wGrow) qd_set_port(get_wmgr_port());
+    else if (message == wCalcRgns || message == wDrawGIcon) qd_set_port(w);
+    rt_poll_suspend();
+    uint32_t r = guest_call(v & WDEF_ENTRY_MASK, 'L', "WLWL", v >> 24, w, (uint32_t)message, param);
+    rt_poll_resume();
+    qd_set_port(saved_port);
+    return r;
+}
+
+static int custom_wdef_hit(uint32_t w, Point pt) {
+    return (int)(wdef_call(w, wHit, pt_to_l(pt)) & 0xFFFF);
+}
+
+/* The global rectangle occupied by the window's port rectangle, as represented by the port's
+ * bitmap or pixmap bounds. */
+static Rect window_port_global(uint32_t w) {
+    Rect pr = rd_rect(w + PORT_RECT);
+    Rect pb;
+    if (port_is_color(w)) {
+        uint32_t pmh = RD32(w + CPORT_PIXMAP);
+        pb = pmh ? rd_rect(deref(pmh) + 6) : mkrect(0, 0, 0, 0);
+    } else pb = rd_rect(w + 8);
+    return mkrect(pr.top - pb.top, pr.left - pb.left, pr.bottom - pb.top, pr.right - pb.left);
+}
+
+/* Toggle a close or zoom box while the mouse is tracked through it. */
+static int track_custom_box(uint32_t w, int find_part) {
+    int raw_part = find_part - 2;
+    int shown = 0, inside = 0;
+    for (;;) {
+        Point m = plat_mouse();
+        inside = custom_wdef_hit(w, m) == raw_part;
+        if (inside != shown) {
+            wdef_call(w, wDraw, (uint32_t)raw_part);
+            shown = inside;
+        }
+        if (!plat_button()) break;
+        wm_track_pump();
+    }
+    if (shown) wdef_call(w, wDraw, (uint32_t)raw_part);
+    return inside;
+}
+
 static void calc_regions(uint32_t w) {
+    if (custom_wdef_value(w)) {
+        wdef_call(w, wCalcRgns, 0);
+        return;
+    }
     Rect c = wm_content_global(w);
     rgn_set_rect(RD32(w + W_STRUC), struct_rect(wm_proc_id(w), c));
 }
@@ -473,11 +571,11 @@ static void host_sync(void) {
 
 /* ---- layout ------------------------------------------------------------------------------- */
 static void set_port_vis(uint32_t w, const HRgn *vc) {
-    Rect ct = wm_content_global(w);
+    Point o = port_origin(w);
     HRgn local;
     hr_init(&local);
     hr_copy(&local, vc);
-    hr_offset(&local, -ct.left, -ct.top);
+    hr_offset(&local, o.h, o.v);
     hr_to_mac(&local, RD32(w + PORT_VIS));
     hr_free(&local);
 }
@@ -491,7 +589,7 @@ static void layout(void) {
         HRgn nvc, exposed;
         hr_init(&nvc);
         hr_init(&exposed);
-        if (RD8(w + W_VISIBLE)) hr_from_rect(&nvc, wm_content_global(w));
+        if (RD8(w + W_VISIBLE)) hr_from_mac(&nvc, RD32(w + W_CONT));
         hr_op(&exposed, &nvc, &wi->vis_cont, HR_DIFF);
         if (!hr_is_empty(&exposed)) {
             fill_white(wi, &exposed);
@@ -501,6 +599,13 @@ static void layout(void) {
         set_port_vis(w, &nvc);
         hr_free(&nvc);
         hr_free(&exposed);
+    }
+    uint32_t z[MAXWIN];
+    int nz = 0;
+    for (uint32_t w = RD32(LM_WindowList); w && nz < MAXWIN; w = RD32(w + W_NEXT)) z[nz++] = w;
+    for (int i = nz - 1; i >= 0; i--) {
+        WinInfo *wi = info(z[i]);
+        if (wi && RD8(z[i] + W_VISIBLE) && custom_wdef_value(z[i])) wdef_call(z[i], wDraw, 0);
     }
     sync_fullscreen();
     host_sync();
@@ -578,6 +683,15 @@ static void set_port_bounds(uint32_t w, Rect content) {
     else wr_rect(w + 8, pb);
 }
 
+static void offset_port_bounds(uint32_t w, int dh, int dv) {
+    if (port_is_color(w)) {
+        uint32_t pm = deref(RD32(w + CPORT_PIXMAP));
+        wr_rect(pm + 6, rect_offset(rd_rect(pm + 6), -dh, -dv));
+    } else {
+        wr_rect(w + 8, rect_offset(rd_rect(w + 8), -dh, -dv));
+    }
+}
+
 static void sync_window_port(WinInfo *wi) {
     if (!wi || !wi->buf) return;
     uint32_t w = wi->w;
@@ -591,7 +705,7 @@ static void sync_window_port(WinInfo *wi) {
         WR32(w + 2, wi->buf);
         WR16(w + 6, (uint16_t)(wi->row_bytes & 0x3FFF));
     }
-    set_port_bounds(w, wm_content_global(w));
+    if (!custom_wdef_value(w)) set_port_bounds(w, wm_content_global(w));
 }
 
 static void sync_system_port(void) {
@@ -631,13 +745,17 @@ uint32_t wm_new_window(uint32_t storage, Rect bounds, const char *title, int vis
     WR32(storage + W_STRUC, rgn_new());
     WR32(storage + W_CONT, rgn_new());
     WR32(storage + W_UPDATE, rgn_new());
-    WR32(storage + W_DEFPROC, (uint32_t)procID & 0xFFFF);
+    int variation = 0;
+    uint32_t def_entry = wdef_entry_for_proc(procID, &variation);
+    WR32(storage + W_DEFPROC,
+         def_entry ? def_entry | ((uint32_t)variation << 24) : (uint32_t)procID & 0xFFFF);
     uint32_t th = mm_new_handle(256);
     c_to_pstr(title ? title : "", deref(th));
     WR32(storage + W_TITLE, th);
     WR16(storage + W_TITLEW, (uint16_t)text_width(0, 12, 0, (const uint8_t *)(title ? title : ""), (int)strlen(title ? title : "")));
     WR32(storage + W_REFCON, refCon);
     rgn_set_rect(RD32(storage + W_CONT), bounds);
+    if (def_entry) wdef_call(storage, wNew, 0);
     calc_regions(storage);
     WinInfo *wi = &wins[nwins++];
     memset(wi, 0, sizeof *wi);
@@ -668,6 +786,7 @@ uint32_t wm_new_window(uint32_t storage, Rect bounds, const char *title, int vis
 void wm_dispose(uint32_t w, int free_storage) {
     WinInfo *wi = info(w);
     if (!wi) return;
+    wdef_call(w, wDispose, 0);
     ctl_dispose_all(w);
     palette_forget_window(w);
     int was_visible = RD8(w + W_VISIBLE);
@@ -732,7 +851,8 @@ static void move_window(uint32_t w, int h, int v, int front) {
         rgn_offset(RD32(w + W_CONT), dh, dv);
         rgn_offset(RD32(w + W_STRUC), dh, dv);
         rgn_offset(RD32(w + W_UPDATE), dh, dv);
-        set_port_bounds(w, wm_content_global(w));
+        if (custom_wdef_value(w)) offset_port_bounds(w, dh, dv);
+        else set_port_bounds(w, wm_content_global(w));
         hr_offset(&info(w)->vis_cont, dh, dv);
         host_frame(info(w));
     }
@@ -816,6 +936,11 @@ uint32_t wm_take_menu_choice(Point where) {
 }
 
 static int part_in(uint32_t w, Point pt) {
+    if (custom_wdef_value(w)) {
+        int hit = custom_wdef_hit(w, pt);
+        if (hit >= wInContent && hit <= wInZoomOut) return hit + 2;
+        return inDesk;
+    }
     Rect ct = wm_content_global(w);
     if (!pt_in_rect(pt, ct)) return inDesk;
     if (has_grow(wm_proc_id(w)) && pt.h >= ct.right - 15 && pt.v >= ct.bottom - 15 && RD8(w + W_HILITED)) return inGrow;
@@ -832,7 +957,15 @@ static int find_part(Point pt, uint32_t *win) {
     }
     for (uint32_t w = RD32(LM_WindowList); w; w = RD32(w + W_NEXT)) {
         WinInfo *wi = info(w);
-        if (!wi || wi->background || !RD8(w + W_VISIBLE) || !pt_in_rect(pt, wm_content_global(w))) continue;
+        if (!wi || wi->background || !RD8(w + W_VISIBLE)) continue;
+        if (custom_wdef_value(w)) {
+            if (!rgn_pt_in(RD32(w + W_STRUC), pt)) continue;
+            int part = part_in(w, pt);
+            if (part == inDesk) continue;
+            *win = w;
+            return part;
+        }
+        if (!pt_in_rect(pt, wm_content_global(w))) continue;
         *win = w;
         return part_in(w, pt);
     }
@@ -978,6 +1111,12 @@ void t_GetWTitle(uint32_t op) {
 }
 void t_SetWRefCon(uint32_t op) { (void)op; uint32_t v = pop_l(), w = pop_l(); WR32(w + W_REFCON, v); }
 void t_GetWRefCon(uint32_t op) { (void)op; uint32_t w = pop_l(); ret_l(RD32(w + W_REFCON)); }
+void t_GetWVariant(uint32_t op) {
+    (void)op;
+    uint32_t w = pop_l();
+    uint32_t v = custom_wdef_value(w);
+    ret_w((uint16_t)(v ? v >> 24 : wm_proc_id(w) & 0xF));
+}
 void t_SetWindowPic(uint32_t op) { (void)op; uint32_t p = pop_l(), w = pop_l(); WR32(w + W_PIC, p); }
 void t_GetWindowPic(uint32_t op) { (void)op; uint32_t w = pop_l(); ret_l(RD32(w + W_PIC)); }
 void t_MoveWindow(uint32_t op) {
@@ -1049,6 +1188,10 @@ void t_EndUpdate(uint32_t op) {
 void t_DrawGrowIcon(uint32_t op) {
     (void)op;
     uint32_t w = pop_l();
+    if (custom_wdef_value(w)) {
+        wdef_call(w, wDrawGIcon, 0);
+        return;
+    }
     if (!has_grow(wm_proc_id(w))) return;
     DrawCtx c;
     ctx_from_port(&c, w);
@@ -1074,26 +1217,33 @@ void t_FindWindow(uint32_t op) {
     ret_w((uint16_t)part);
 }
 
-/* Native title bars move windows (wm_host_moved), so there is nothing to track here. */
+/* Native title bars move standard windows (wm_host_moved); a custom WDEF owns its drag region. */
 void t_DragWindow(uint32_t op) {
     (void)op;
-    pop_l();
-    pop_l();
+    Rect dragrect = rd_rect(pop_l());
+    Point start = pt_from_l(pop_l());
     uint32_t w = pop_l();
-    if (!(plat_modifiers() & modCmdKey) && info(w)) wm_select(w);
+    if (custom_wdef_value(w)) drag_custom_window(w, start, &dragrect);
+    else if (!(plat_modifiers() & modCmdKey) && info(w)) wm_select(w);
 }
 
 void t_TrackGoAway(uint32_t op) {
     (void)op;
-    pop_l();
-    ret_bool(take_native_part(pop_l(), inGoAway));
+    Point start = pt_from_l(pop_l());
+    uint32_t w = pop_l();
+    (void)start;
+    if (custom_wdef_value(w)) ret_bool(track_custom_box(w, inGoAway));
+    else ret_bool(take_native_part(w, inGoAway));
 }
 
 void t_TrackBox(uint32_t op) {
     (void)op;
     int16_t part = pop_w();
-    pop_l();
-    ret_bool(take_native_part(pop_l(), part));
+    Point start = pt_from_l(pop_l());
+    uint32_t w = pop_l();
+    (void)start;
+    if (custom_wdef_value(w)) ret_bool(track_custom_box(w, part));
+    else ret_bool(take_native_part(w, part));
 }
 
 void t_ZoomWindow(uint32_t op) {
@@ -1117,6 +1267,18 @@ void t_ZoomWindow(uint32_t op) {
     size_window(w, target.right - target.left, target.bottom - target.top);
 }
 
+static void grow_dimensions(uint32_t w, Point start, Point m, Rect limits, int *nw, int *nh) {
+    Rect pr = rd_rect(w + PORT_RECT);
+    int width = pr.right - pr.left + m.h - start.h;
+    int height = pr.bottom - pr.top + m.v - start.v;
+    if (width < limits.left) width = limits.left;
+    if (height < limits.top) height = limits.top;
+    if (width > limits.right) width = limits.right;
+    if (height > limits.bottom) height = limits.bottom;
+    *nw = width;
+    *nh = height;
+}
+
 /* A native resize answers at once; a click on the Mac grow box starts a native resize. */
 void t_GrowWindow(uint32_t op) {
     (void)op;
@@ -1126,17 +1288,26 @@ void t_GrowWindow(uint32_t op) {
     if (rt_trace_traps)
         rt_log("  grow limits min %dx%d max %dx%d", limits.left, limits.top, limits.right, limits.bottom);
     WinInfo *wi = info(w);
-    Rect c = wm_content_global(w);
     int nw, nh;
     if (click.valid && click.win == w && click.part == inGrow) {
         click.part = 0;
         nw = (int)(click.result & 0xFFFF);
         nh = (int)(click.result >> 16);
     } else if (plat_headless) {
-        while (plat_button()) wm_track_pump();
-        Point m = plat_mouse();
-        nw = c.right - c.left + m.h - start.h;
-        nh = c.bottom - c.top + m.v - start.v;
+        int custom = custom_wdef_value(w) != 0;
+        uint32_t growrect = custom ? mm_new_ptr(8) : 0;
+        while (plat_button()) {
+            wm_track_pump();
+            Point m = plat_mouse();
+            grow_dimensions(w, start, m, limits, &nw, &nh);
+            if (custom && growrect) {
+                Rect pg = window_port_global(w);
+                wr_rect(growrect, mkrect(pg.top, pg.left, pg.top + nh, pg.left + nw));
+                wdef_call(w, wGrow, growrect);
+            }
+        }
+        if (growrect) mm_dispose_ptr(growrect);
+        grow_dimensions(w, start, plat_mouse(), limits, &nw, &nh);
     } else if (!wi || !plat_win_track_grow(wi->host, &nw, &nh)) {
         ret_l(0);
         return;
@@ -1145,7 +1316,8 @@ void t_GrowWindow(uint32_t op) {
     if (nh < limits.top) nh = limits.top;
     if (nw > limits.right) nw = limits.right;
     if (nh > limits.bottom) nh = limits.bottom;
-    if (nw == c.right - c.left && nh == c.bottom - c.top) {
+    Rect pr = rd_rect(w + PORT_RECT);
+    if (nw == pr.right - pr.left && nh == pr.bottom - pr.top) {
         if (wi) host_frame(wi);
         ret_l(0);
     } else {
@@ -1214,6 +1386,7 @@ void wm_register(void) {
     TB(0xA919, t_GetWTitle);
     TB(0xA918, t_SetWRefCon);
     TB(0xA917, t_GetWRefCon);
+    TB(0xA80A, t_GetWVariant);
     TB(0xA92E, t_SetWindowPic);
     TB(0xA92F, t_GetWindowPic);
     TB(0xA91B, t_MoveWindow);
@@ -1236,10 +1409,28 @@ void wm_register(void) {
     TB(0xA905, t_DragGrayRgn);
 }
 
-/* Desk accessory windows: native title bars and close buttons do the work. */
-void wm_drag(uint32_t w, Point start) {
-    (void)start;
-    if (info(w) && RD32(LM_WindowList) != w) wm_select(w);
+static void drag_custom_window(uint32_t w, Point start, const Rect *bounds) {
+    int front = !(plat_modifiers() & modCmdKey);
+    while (plat_button()) wm_track_pump();
+    Point end = plat_mouse();
+    if (bounds && !pt_in_rect(end, *bounds)) return;
+    int dh = end.h - start.h, dv = end.v - start.v;
+    Rect c = wm_content_global(w);
+    move_window(w, c.left + dh, c.top + dv, front);
 }
 
-int wm_track_goaway(uint32_t w) { return take_native_part(w, inGoAway); }
+/* Standard desk-accessory windows still use native frames; custom definition windows own theirs. */
+void wm_drag(uint32_t w, Point start) {
+    WinInfo *wi = info(w);
+    if (!wi) return;
+    if (!custom_wdef_value(w)) {
+        if (RD32(LM_WindowList) != w) wm_select(w);
+        return;
+    }
+    drag_custom_window(w, start, NULL);
+}
+
+int wm_track_goaway(uint32_t w) {
+    if (custom_wdef_value(w)) return track_custom_box(w, inGoAway);
+    return take_native_part(w, inGoAway);
+}

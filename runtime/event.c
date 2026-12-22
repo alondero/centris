@@ -39,8 +39,9 @@ void ticks_update(void) {
 
 /* The game is polling for input or time: fast-forward headless runs, yield in windowed ones. */
 static void idle(int ms) {
-    if (plat_headless) plat_sleep_ms(ms);
-    else plat_pump(ms > 1 ? 1 : 0);
+    if (plat_headless) {
+        if (!rt_poll_suspended()) plat_sleep_ms(ms);
+    } else plat_pump(ms > 1 ? 1 : 0);
 }
 
 static void drain_host(void) {

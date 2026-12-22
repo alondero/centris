@@ -26,6 +26,12 @@ GuestFn rt_lookup(uint32_t addr) {
     return NULL;
 }
 
+uint32_t rt_def_entry(uint32_t type, int id) {
+    for (int i = 0; i < rt_def_count; i++)
+        if (rt_defs[i].type == type && rt_defs[i].id == id) return rt_defs[i].base;
+    return 0;
+}
+
 void rt_call(uint32_t addr) {
     GuestFn fn = rt_lookup(addr);
     if (!fn) rt_fatal("call to unknown code address %06X", addr);
@@ -44,8 +50,8 @@ uint32_t rt_poll_pc;
 static int in_poll;
 
 void rt_poll(void) {
+    if (in_poll || rt_poll_suspended()) return;
     rt_poll_counter = 4096;
-    if (in_poll) return;
     in_poll = 1;
     CPU saved = cpu;
     if (rt_trace_traps > 1) rt_log("poll at %06X", rt_poll_pc);
