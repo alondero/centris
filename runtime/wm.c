@@ -15,6 +15,7 @@ typedef struct {
     int zoomed;
     uint32_t buf;      /* the content's pixels (at the display depth), in the pixel area */
     int bw, bh;
+    Point org;         /* where the content starts in buf: its screen position on a display page */
     int depth, row_bytes;
     uint32_t ctab;
     int owns_pixels;   /* 0 while sharing a display page as a full-screen window */
@@ -214,14 +215,16 @@ static int alloc_pixels(WinInfo *wi, int width, int height) {
     int oldbw = wi->bw, oldbh = wi->bh, olddepth = wi->depth, oldrb = wi->row_bytes;
     uint32_t oldbuf = wi->buf, oldctab = wi->ctab;
     int oldowns = wi->owns_pixels;
+    Point oldorg = wi->org;
     Surface os = win_raw_surface(oldbuf, oldrb, olddepth, oldctab, oldbw, oldbh);
     Surface ns = win_raw_surface(nb, rb, depth, ctab, width, height);
     uint32_t white_raw = qd_rgb_to_raw(depth, ctab, 0xFFFFFF);
     for (int y = 0; y < height; y++)
         for (int x = 0; x < width; x++) {
             uint32_t raw = white_raw;
-            if (oldbuf && oldbw > 0 && oldbh > 0 && x < oldbw && y < oldbh) {
-                uint32_t rgb = qd_raw_to_rgb(olddepth, oldctab, qd_surface_get_raw(&os, x, y));
+            int ox = x + oldorg.h, oy = y + oldorg.v;
+            if (oldbuf && ox >= 0 && oy >= 0 && ox < oldbw && oy < oldbh) {
+                uint32_t rgb = qd_raw_to_rgb(olddepth, oldctab, qd_surface_get_raw(&os, ox, oy));
                 raw = qd_rgb_to_raw(depth, ctab, rgb);
             }
             qd_surface_put_raw(&ns, x, y, raw);
@@ -230,6 +233,7 @@ static int alloc_pixels(WinInfo *wi, int width, int height) {
     wi->buf = nb;
     wi->bw = width;
     wi->bh = height;
+    wi->org = (Point){0, 0};
     wi->depth = depth;
     wi->row_bytes = rb;
     wi->ctab = ctab;
@@ -260,7 +264,7 @@ int wm_window_surface(uint32_t bm, Surface *s) {
         uint32_t wbm = port_is_color(w) ? deref(RD32(w + CPORT_PIXMAP)) : w + 2;
         if (wbm != bm || !wins[i].buf) continue;
         Rect b = rd_rect(bm + 6), c = wm_content_global(w);
-        int top = c.top + b.top, left = c.left + b.left;
+        int top = c.top + b.top - wins[i].org.v, left = c.left + b.left - wins[i].org.h;
         s->base = wins[i].buf;
         s->rowBytes = wins[i].row_bytes;
         s->depth = wins[i].depth;
@@ -275,7 +279,8 @@ uint32_t wm_content_pixel(uint32_t w, int h, int v) {
     WinInfo *wi = info(w);
     if (!wi) return 0xFFFFFFFFu;
     int ok = 0;
-    uint32_t rgb = win_pixel(wi->buf, wi->row_bytes, wi->depth, wi->ctab, wi->bw, wi->bh, h, v, &ok);
+    uint32_t rgb = win_pixel(wi->buf, wi->row_bytes, wi->depth, wi->ctab, wi->bw, wi->bh, h + wi->org.h,
+                             v + wi->org.v, &ok);
     return ok ? (rgb & 0xFFFFFF) : 0xFFFFFFFFu;
 }
 
@@ -321,15 +326,32 @@ uint32_t wm_screen_pixel_raw(int h, int v, uint32_t *raw) {
     for (uint32_t w = RD32(LM_WindowList); w; w = RD32(w + W_NEXT)) {
         WinInfo *wi = info(w);
         if (!wi || wi->background || !RD8(w + W_VISIBLE)) continue;
+        /* a full-screen window is shown as the whole page, over every window behind it */
+        if (wi->fullscreen) return front_page_pixel(h, v, raw);
         Rect c = wm_content_global(w);
         if (!pt_in_rect((Point){(int16_t)v, (int16_t)h}, c)) continue;
-        if (wi->fullscreen) return front_page_pixel(h, v, raw);
         int ok = 0;
         uint32_t rgb = win_pixel_raw(wi->buf, wi->row_bytes, wi->depth, wi->ctab, wi->bw, wi->bh, h - c.left,
                                      v - c.top, &ok, raw);
         return ok ? (rgb & 0xFFFFFF) : 0xFFFFFFFFu;
     }
     return front_page_pixel(h, v, raw);
+}
+
+/* Paint the menu bar strip on the screen: white with a black line along the bottom, the titles
+ * being in the native menu bar. MBarHeight is 0 while a program hides its menu bar. It draws on
+ * the screen itself, so no port changes and windows with their own pixels are left alone. */
+void wm_draw_menu_bar(void) {
+    int height = (int16_t)RD16(LM_MBarHeight);
+    if (height <= 0) return;
+    DrawCtx c;
+    ctx_screen(&c, NULL);
+    Rect s = display_bounds();
+    ctx_solid_rect(&c, mkrect(s.top, s.left, s.top + height - 1, s.right), 0xFFFFFF);
+    ctx_solid_rect(&c, mkrect(s.top + height - 1, s.left, s.top + height, s.right), 0x000000);
+    ctx_free(&c);
+    for (int i = 0; i < nwins; i++)
+        if (wins[i].fullscreen && wins[i].host) plat_win_dirty(wins[i].host);
 }
 
 static void fill_white(WinInfo *wi, const HRgn *global) {
@@ -341,11 +363,11 @@ static void fill_white(WinInfo *wi, const HRgn *global) {
     Surface s = win_raw_surface(wi->buf, wi->row_bytes, depth, ctab, wi->bw, wi->bh);
     for (int y = global->top; y < global->bottom; y++) {
         const int16_t *xs;
-        int n = hr_row(global, y, &xs), py = y - c.top;
+        int n = hr_row(global, y, &xs), py = y - c.top + wi->org.v;
         if (py < 0 || py >= wi->bh) continue;
         for (int i = 0; i + 1 < n; i += 2)
             for (int x = xs[i]; x < xs[i + 1]; x++) {
-                int px = x - c.left;
+                int px = x - c.left + wi->org.h;
                 if (px >= 0 && px < wi->bw) qd_surface_put_raw(&s, px, py, raw);
             }
     }
@@ -384,11 +406,33 @@ int wm_is_fullscreen(uint32_t w) {
 static void host_frame(WinInfo *wi) {
     if (!wi->host || from_host) return;
     if (wi->fullscreen) {
-        plat_win_set_frame(wi->host, wm_content_global(wi->w), display_front_page(), display_width(),
+        /* the whole display page is shown, including any rows above the content */
+        plat_win_set_frame(wi->host, display_bounds(), display_front_page(), display_width(),
                            display_height(), display_depth(), qd_display_ctab());
     } else {
         plat_win_set_frame(wi->host, wm_content_global(wi->w), wi->buf, wi->bw, wi->bh, wi->depth, wi->ctab);
     }
+}
+
+/* Point a window at the display draw page, where its content sits at its place on the screen. */
+static void share_page(WinInfo *wi) {
+    if (wi->owns_pixels && wi->buf) px_free(wi->buf);
+    Rect c = wm_content_global(wi->w);
+    wi->owns_pixels = 0;
+    wi->fullscreen = 1;
+    wi->buf = display_draw_page();
+    wi->bw = display_width();
+    wi->bh = display_height();
+    wi->org = (Point){c.top, c.left};
+    wi->depth = display_depth();
+    wi->row_bytes = display_row_bytes();
+    wi->ctab = qd_display_ctab();
+    sync_window_port(wi);
+}
+
+static void own_pixels(WinInfo *wi) {
+    Rect c = wm_content_global(wi->w);
+    if (alloc_pixels(wi, c.right - c.left, c.bottom - c.top)) sync_window_port(wi);
 }
 
 /* Make a window share the display draw page, or give it its own buffer again. */
@@ -398,32 +442,16 @@ static void sync_fullscreen(void) {
         WinInfo *wi = &wins[i];
         int want = wi->w == fs;
         if (want && !wi->fullscreen) {
-            if (wi->owns_pixels && wi->buf) px_free(wi->buf);
-            wi->owns_pixels = 0;
-            wi->fullscreen = 1;
-            wi->buf = display_draw_page();
-            wi->bw = display_width();
-            wi->bh = display_height();
-            wi->depth = display_depth();
-            wi->row_bytes = display_row_bytes();
-            wi->ctab = qd_display_ctab();
-            sync_window_port(wi);
+            share_page(wi);
             host_frame(wi);
         } else if (!want && wi->fullscreen) {
-            int ww = wi->bw > 0 ? wi->bw : 1, hh = wi->bh > 0 ? wi->bh : 1;
-            if (alloc_pixels(wi, ww, hh)) sync_window_port(wi);
+            own_pixels(wi);
             host_frame(wi);
         } else if (want && wi->fullscreen) {
-            uint32_t db = display_draw_page();
-            if (wi->buf != db || wi->depth != display_depth() || wi->row_bytes != display_row_bytes()) {
-                wi->buf = db;
-                wi->depth = display_depth();
-                wi->row_bytes = display_row_bytes();
-                wi->ctab = qd_display_ctab();
-                wi->bw = display_width();
-                wi->bh = display_height();
-                sync_window_port(wi);
-            }
+            Rect c = wm_content_global(wi->w);
+            if (wi->buf != display_draw_page() || wi->depth != display_depth() ||
+                wi->row_bytes != display_row_bytes() || wi->org.v != c.top || wi->org.h != c.left)
+                share_page(wi);
         }
         if (wi->host && wi->host_fullscreen != wi->fullscreen) {
             wi->host_fullscreen = wi->fullscreen;
@@ -439,20 +467,10 @@ void wm_display_mode_changed(void) {
     for (int i = 0; i < nwins; i++) {
         WinInfo *wi = &wins[i];
         if (wi->w == fs) {
-            if (wi->owns_pixels && wi->buf) px_free(wi->buf);
-            wi->owns_pixels = 0;
-            wi->fullscreen = 1;
-            wi->buf = display_draw_page();
-            wi->bw = display_width();
-            wi->bh = display_height();
-            wi->depth = display_depth();
-            wi->row_bytes = display_row_bytes();
-            wi->ctab = qd_display_ctab();
-            sync_window_port(wi);
+            share_page(wi);
             host_frame(wi);
         } else {
-            int ww = wi->bw > 0 ? wi->bw : 1, hh = wi->bh > 0 ? wi->bh : 1;
-            if (alloc_pixels(wi, ww, hh)) sync_window_port(wi);
+            own_pixels(wi);
             host_frame(wi);
         }
     }
@@ -466,13 +484,7 @@ void wm_display_page_changed(void) {
     for (int i = 0; i < nwins; i++) {
         WinInfo *wi = &wins[i];
         if (!wi->fullscreen) continue;
-        wi->buf = display_draw_page();
-        wi->depth = display_depth();
-        wi->row_bytes = display_row_bytes();
-        wi->ctab = qd_display_ctab();
-        wi->bw = display_width();
-        wi->bh = display_height();
-        sync_window_port(wi);
+        share_page(wi);
         host_frame(wi);
     }
     plat_present_fullscreen(display_front_page(), display_width(), display_height(), display_depth(),
