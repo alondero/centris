@@ -74,6 +74,10 @@ void f_0285A2(void) {              /* the function that was at address 0x285A2 *
 - **68k programs call the system through A-line traps** (opcodes `0xA000`–`0xAFFF`). `TRAP(op)`
   looks up a handler `t_Name(op)`, which takes its arguments from the emulated 68k stack exactly
   as the Pascal calling convention put them there.
+- **68k code the program loads into the heap itself** (`[[m68k.module]]`) is recompiled with a base
+  above all guest memory. When a call reaches an address outside the linked functions, `rt_lookup`
+  compares the instructions there with each module; on a match the generated code computes its
+  PC-relative addresses from `rt_module_base`, the place this copy was loaded at.
 - **PowerPC programs import named functions** from shared libraries. Each import is bound by
   name, either to a native function that reads its arguments from registers `r3…`, or through a
   *bridge* to the same `t_Name` handler the 68k side uses: the bridge lays the register arguments
@@ -175,6 +179,19 @@ The runtime has one default for each policy and lets a game override it. In orde
 3. **A change to the runtime**, when the behaviour is simply what a real Mac did.
 
 A new `if (game == …)` in the runtime is never the answer; add a hook instead.
+
+## State kept in guest memory
+
+Programs that bypass the Toolbox read and write system structures directly, so these hold real data:
+
+- **The screen.** Windows have their own off-screen buffers. Between `SwapMMUMode` to 32-bit
+  addressing and back, the screen page shows the composed windows, and what the program writes there
+  is carried back into the window under each pixel (`wm_screen_open`, `wm_screen_close`).
+- **The vertical retrace queue** is linked in low memory. If a program relinks it, the runtime
+  follows the new order as long as the chain holds exactly the installed tasks.
+- **The program's own resource file.** The recompiled fork is embedded and cannot change. Resources
+  the program adds, changes or removes go to an overlay in the data folder, which is merged over the
+  embedded fork at the next start.
 
 ## Determinism
 

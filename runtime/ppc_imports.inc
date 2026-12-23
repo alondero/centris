@@ -547,7 +547,14 @@ IMPORT_NATIVE(RecordPictInfo)
 IMPORT_NATIVE(RecordPixMapInfo)
 IMPORT_NATIVE(RetrievePictInfo)
 
+IMPORT_BRIDGE(MakeITable, "LLW", 'V')
+IMPORT_BRIDGE(SetResAttrs, "LW", 'V')
+
 /* Palette Manager, native register-ABI wrappers. */
+IMPORT_BRIDGE(CTab2Palette, "LLWW", 'V')
+IMPORT_BRIDGE(GetEntryUsage, "LWLL", 'V')
+IMPORT_BRIDGE(Palette2CTab, "LL", 'V')
+IMPORT_BRIDGE(SetEntryUsage, "LWWW", 'V')
 IMPORT_NATIVE(AnimateEntry)
 IMPORT_NATIVE(AnimatePalette)
 IMPORT_NATIVE(DisposePalette)

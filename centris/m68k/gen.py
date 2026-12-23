@@ -1,5 +1,5 @@
 """68k back end: resource fork -> generated C sources."""
-from ..gen import Writer, write_common
+from ..gen import Writer, c_string, write_common
 from .analyze import Analysis
 from .emit import emit_function, fname
 from .program import Program
@@ -14,10 +14,47 @@ def _def_stem(typ, did):
 
 
 def load(fork, layout, cfg):
-    prog = Program(fork, layout, cfg.patches)
+    prog = Program(fork, layout, cfg.patches, cfg.modules)
     an = Analysis(prog, cfg.switch_helpers, cfg.extra_entries)
-    funcs = an.run([s.base for s in prog.defs.values()])
+    # A definition resource of zeros is a placeholder: the program writes a jump into it when it runs.
+    funcs = an.run([s.base for s in prog.defs.values() if any(s.data)] + [e for m in prog.modules for e in m.entries])
     return prog, an, funcs
+
+
+def code_ranges(functions):
+    """Merged [start, end) address ranges of the instructions of these functions."""
+    out = []
+    for a, end in sorted({(a, a + ins.length) for f in functions for a, ins in f.insns.items()}):
+        if out and a <= out[-1][1]:
+            out[-1][1] = max(out[-1][1], end)
+        else:
+            out.append([a, end])
+    return out
+
+
+def _module_tables(prog, funcs):
+    """C tables that let the runtime recognise a loaded module by its instructions."""
+    img, rows = [], []
+    for m in prog.modules:
+        own = sorted(a for a in funcs if m.base <= a < m.end)
+        img.append(f"static const FuncEntry module{m.index}_functions[] = {{")
+        img += [f"    {{ 0x{a - m.base:X}u, {fname(a)} }}," for a in own]
+        img.append("};")
+        img.append(f"static const uint8_t module{m.index}_code[] = {{")
+        ranges = code_ranges(funcs[a] for a in own)
+        code = b"".join(bytes(m.data[a - m.base:end - m.base]) for a, end in ranges)
+        img += ["    " + ", ".join(str(b) for b in code[i:i + 24]) + "," for i in range(0, len(code), 24)]
+        img.append("};")
+        img.append(f"static const CodeRange module{m.index}_ranges[] = {{")
+        img += [f"    {{ 0x{a - m.base:X}u, {end - a}u }}," for a, end in ranges]
+        img.append("};")
+        rows.append(f"    {{ {c_string(m.name)}, {len(m.data)}u, module{m.index}_functions, {len(own)}, "
+                    f"module{m.index}_ranges, {len(ranges)}, module{m.index}_code }},")
+    img.append("const CodeModule rt_modules[] = {")
+    img += rows or ["    { NULL, 0, NULL, 0, NULL, 0, NULL },"]
+    img.append("};")
+    img.append(f"const int rt_module_count = {len(prog.modules)};")
+    return img
 
 
 def generate(game, fork, rsrc_path, out_dir, layout):
@@ -40,7 +77,7 @@ def generate(game, fork, rsrc_path, out_dir, layout):
         for f in sorted(fl, key=lambda f: f.entry):
             body.append(emit_function(an, f, funcs))
             body.append("")
-        name = (_def_stem(seg.def_type, seg.def_id) + ".c" if seg.def_type is not None
+        name = (f"module_{seg.index:02d}.c" if seg.module else _def_stem(seg.def_type, seg.def_id) + ".c" if seg.def_type is not None
                 else f"seg_{seg.num:02d}.c")
         w.write(name, "\n".join(body))
 
@@ -60,11 +97,13 @@ def generate(game, fork, rsrc_path, out_dir, layout):
     img.append(f"const uint32_t rt_below_a5 = 0x{prog.below_a5:X}u;")
     img.append(f"const uint32_t rt_above_a5 = 0x{prog.above_a5:X}u;")
     img.append(f"const uint32_t rt_entry_point = 0x{prog.entry_point:X}u;")
+    img += _module_tables(prog, funcs)
+    linked = [a for a in sorted(funcs) if not prog.segment_at(a).module]
     img.append("const FuncEntry rt_functions[] = {")
-    for a in sorted(funcs):
+    for a in linked:
         img.append(f"    {{ 0x{a:X}u, {fname(a)} }},")
     img.append("};")
-    img.append(f"const int rt_function_count = {len(funcs)};")
+    img.append(f"const int rt_function_count = {len(linked)};")
     img.append("const MdefEntry rt_mdefs[] = {")
     for mid, s in sorted(prog.mdefs.items()):
         img.append(f"    {{ {mid}, 0x{s.base:08X}u }},")

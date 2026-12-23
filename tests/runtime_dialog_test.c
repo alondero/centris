@@ -38,6 +38,8 @@ const uint32_t rt_toc_base = 0;
 const char *const rt_import_names[] = {"DialogSelect", "IsDialogEvent"};
 const int rt_import_count = (int)(sizeof rt_import_names / sizeof rt_import_names[0]);
 #else
+const CodeModule rt_modules[] = {{0}};
+const int rt_module_count = 0;
 const uint32_t rt_jump_table_offset = 0, rt_jump_table_size = 0;
 const uint32_t rt_below_a5 = 0x20000, rt_above_a5 = 0x20000;
 #endif
@@ -501,15 +503,15 @@ static void test_standard_traps(void) {
     PUSH32(0);
     cpu.d[0] = 0x00000010;
     TRAP(0xA800);
-    CHECK_EQ(POP32(), 0x00030001u);
+    CHECK_EQ(POP32(), SOUND_VERSION);
     PUSH32(0);
     cpu.d[0] = 0x00000014;
     TRAP(0xA800);
-    CHECK_EQ(POP32(), 0x00030001u);
+    CHECK_EQ(POP32(), SOUND_VERSION);
     PUSH32(0);
     cpu.d[0] = 0x000C0008;
     TRAP(0xA800);
-    CHECK_EQ(POP32(), 0x00030001u);
+    CHECK_EQ(POP32(), SOUND_VERSION);
     cpu.a[7] = saved_a7;
 }
 

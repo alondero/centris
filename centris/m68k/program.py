@@ -9,6 +9,7 @@ so every address is known when the code is recompiled:
   STRS string pool); those are applied here.
 - Patches from game.toml replace bytes of the loaded image before analysis.
 """
+import os
 import struct
 
 from ..formats import rsrc
@@ -23,6 +24,7 @@ class Segment:
         self.mdef_id = mdef_id
         self.def_type = def_type or (b"MDEF" if mdef_id is not None else None)
         self.def_id = def_id if def_id is not None else mdef_id
+        self.module = False
 
     @property
     def code_base(self):
@@ -31,6 +33,25 @@ class Segment:
     @property
     def end(self):
         return self.base + len(self.data)
+
+
+class Module(Segment):
+    """Position-independent code the program loads into the heap itself.
+
+    The recompiler gives it a base past all guest memory, only to tell its addresses apart; the
+    generated code computes real addresses from wherever the program put its copy."""
+
+    BASE, STRIDE = 0x40000000, 0x01000000
+
+    def __init__(self, index, name, data, entries=(0,)):
+        if len(data) > self.STRIDE:
+            raise ValueError(f"code module {name} is too large")
+        super().__init__(None, self.BASE + index * self.STRIDE, bytearray(data), header_size=0)
+        self.module, self.index, self.name = True, index, name
+        self.entries = [self.base + e for e in entries]
+        for e in entries:
+            if not 0 <= e < len(data) or e & 1:
+                raise ValueError(f"code module {name}: entry 0x{e:X} is outside the module or odd")
 
 
 class Patch:
@@ -43,7 +64,7 @@ class Patch:
 
 
 class Program:
-    def __init__(self, fork: bytes, layout, patches=()):
+    def __init__(self, fork: bytes, layout, patches=(), modules=()):
         self.layout = layout
         self.resources = rsrc.parse(fork)
         code = rsrc.by_type(self.resources, b"CODE")
@@ -99,7 +120,8 @@ class Program:
                 if typ == b"MDEF":
                     self.mdefs[did] = seg
                 base = (base + len(data) + 0xFF) & ~0xFF
-        self._all_segments = list(self.segments.values()) + list(self.defs.values())
+        self.modules = self._load_modules(modules)
+        self._all_segments = list(self.segments.values()) + list(self.defs.values()) + self.modules
         self.flat = self._probe_flat(data_resources)
         self.a5_image = None
         if self.flat:
@@ -142,6 +164,27 @@ class Program:
                 self._apply_far_relocations(seg, jt_a5_offsets)
 
         self._apply_patches(patches)
+
+    def _load_modules(self, specs):
+        """Code modules named in game.toml: files, or resources of the application."""
+        out = []
+        for spec in specs:
+            if spec.file is not None:
+                try:
+                    with open(spec.file, "rb") as f:
+                        found = [(os.path.basename(spec.file), f.read())]
+                except OSError as e:
+                    raise ValueError(f"code module {spec.file}: {e.strerror}") from e
+            else:
+                typ = spec.resource.encode("mac_roman")
+                found = [(f"{spec.resource} {rid}", res.data)
+                         for rid, res in sorted(rsrc.by_type(self.resources, typ).items())
+                         if spec.ids is None or rid in spec.ids]
+                if not found:
+                    raise ValueError(f"code module: the application has no matching '{spec.resource}' resource")
+            for name, data in found:
+                out.append(Module(len(out), name, data, spec.entries))
+        return out
 
     def _probe_flat(self, data_resources):
         """Return (FlatData, {segment: relocation streams}) for the compressed format, or None."""

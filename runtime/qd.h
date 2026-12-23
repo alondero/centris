@@ -267,3 +267,7 @@ int font_family_from_name(const char *name);
 /* port text drawing at pen location; advances pen */
 void port_draw_text(uint32_t port, const uint8_t *s, int n);
 int port_text_width(uint32_t port, const uint8_t *s, int n);
+int text_visible_length(uint32_t text, int n);
+void text_draw_justified(uint32_t text, int n, int slop);
+enum { TEXT_BREAK_WORD, TEXT_BREAK_CHAR, TEXT_BREAK_OVERFLOW };
+int text_line_break(uint32_t text, int from, int to, int line_start, int *width, int *end);

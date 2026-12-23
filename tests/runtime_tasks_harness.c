@@ -12,7 +12,10 @@ CPU cpu;
 uint8_t *mem;
 #if RT_CPU_PPC
 PPC ppc;
+#else
+uint32_t rt_addr_mask = ADDR_MASK_24;
 #endif
+const RtGame rt_game = {.name = "tasks test"};
 
 static uint64_t now_us;
 static int pump_calls, maybe_present_calls;
@@ -55,6 +58,8 @@ uint32_t qd_port(void) { return 0; }
 Point port_origin(uint32_t port) { (void)port; Point p = {0, 0}; return p; }
 void rt_lag(const char *fmt, ...) { (void)fmt; }
 int rt_poll_suspended(void) { return 0; }
+void wm_screen_sync(void) {}
+uint32_t mm_new_ptr(uint32_t size) { (void)size; return 0x300000u; }
 
 #define TM_TASK 0x200000u
 #define TM_PROC 0x421234u
@@ -436,6 +441,34 @@ static int test_vbl_repeating_task(void) {
     return failures;
 }
 
+/* The queue is a linked list in guest memory, and a program may relink it to run its task first. */
+static int test_vbl_queue_in_low_memory(void) {
+    const uint32_t first = VBL_TASK, second = VBL_REPEAT_TASK;
+    uint32_t tasks[] = {first, second};
+    for (int i = 0; i < 2; i++) {
+        WR32(tasks[i], 0);
+        WR16(tasks[i] + 4, 1);
+        WR32(tasks[i] + 6, 0);
+        WR16(tasks[i] + 10, 100);
+        WR16(tasks[i] + 12, 0);
+        CHECK(vbl_install_binding(tasks[i]) == 0, "VInstall did not accept a task");
+    }
+    CHECK(RD32(LM_VBLQueue + 2) == first && RD32(first) == second && RD32(second) == 0, "VBL queue is not linked in order");
+    CHECK(RD32(LM_VBLQueue + 6) == second, "VBL queue tail is wrong");
+    WR32(LM_VBLQueue + 2, second);
+    WR32(second, first);
+    WR32(first, 0);
+    WR32(LM_VBLQueue + 6, first);
+    advance_tick();
+    tasks_pump();
+    CHECK(RD32(LM_VBLQueue + 2) == second && RD32(second) == first, "the program's order of VBL tasks was lost");
+    CHECK(vbl_remove_binding(second) == 0, "VRemove did not find the relinked task");
+    CHECK(RD32(LM_VBLQueue + 2) == first && RD32(first) == 0, "VBL queue is not relinked after VRemove");
+    CHECK(vbl_remove_binding(first) == 0, "VRemove did not find the last task");
+    CHECK(RD32(LM_VBLQueue + 2) == 0 && RD32(LM_VBLQueue + 6) == 0, "VBL queue is not empty");
+    return failures;
+}
+
 static int test_vbl_phase_aligns_to_tick_mod_count(void) {
     int base_callbacks = ncallbacks;
     now_us = 100000; /* tick 6 */
@@ -700,6 +733,7 @@ int main(void) {
     test_extended_time_manager_is_drift_free();
     test_vbl_one_shot();
     test_vbl_repeating_task();
+    test_vbl_queue_in_low_memory();
     test_vbl_phase_aligns_to_tick_mod_count();
     test_vbl_catch_up_interleaves_repeating_tasks();
     test_io_completion_deferred();

@@ -313,10 +313,11 @@ Not the focus of this review, but they will stop titles once graphics/networking
   only handles a small selector set (runtime/file.c:358-368); high-level SetFPos/GetFPos,
   Rename, OpenRF, HOpen/HCreate/HDelete (missing on 68k), volume mounting/unmounting, and
   resource-fork writes are absent or partial.
-- **Sound Manager breadth.** Sampled 'snd ' playback works, but file-based/double-buffered
-  Sound Manager 3.x playback, AIFF/MACE and many channel commands are absent
+- **Sound Manager breadth.** Sampled 'snd ' playback and `SndPlayDoubleBuffer` (mixed down to
+  8-bit mono) work, but playback from a file, AIFF/MACE and many channel commands are absent
   (runtime/sound.c).
-- **AppleEvents and printing** are effectively stubs (runtime/ppc_custom.c:406-429).
+- **AppleEvents and printing** are effectively stubs (runtime/ppc_custom.c). 68k programs can set up
+  print records, but every print dialog comes back cancelled (`t_PrGlue` in runtime/misc.c).
 - **Recompiler edge cases.** MPW far-model 32-bit code segments and the 68k floating-point
   instruction set are now decoded, but floating-point exception state is approximate and the
   Symantec/THINK far-model variant is still rejected explicitly.

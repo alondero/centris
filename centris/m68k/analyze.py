@@ -39,13 +39,20 @@ class Analysis:
         self.weak_candidates = set()
         self.nonreturning = set()
 
+    def module_at(self, addr):
+        """The code module holding `addr`, or None for the program's own code."""
+        seg = self.prog.segment_at(addr)
+        return seg if getattr(seg, "module", False) else None
+
     # ---- static target resolution -------------------------------------------------
-    def static_target(self, ea):
-        """Resolve a JSR/JMP effective address to (kind, addr): kind in code/jt/None."""
+    def static_target(self, ea, at):
+        """Resolve the effective address of the JSR/JMP at `at` to (kind, addr): kind in code/jt/None.
+
+        A code module runs with whatever A5 its caller had, so its A5-relative calls stay dynamic."""
         a5 = self.prog.a5
         if ea.mode in ("aw", "al", "pcd"):
             t = ea.addr & 0xFFFFFFFF
-        elif ea.mode == "d16" and ea.reg == 5:
+        elif ea.mode == "d16" and ea.reg == 5 and not getattr(self.prog.segment_at(at), "module", False):
             t = (a5 + ea.disp) & 0xFFFFFFFF
         else:
             return None, None
@@ -264,6 +271,59 @@ class Analysis:
             a += 2
         return targets if end == a else None
 
+    def branch_table(self, jmp_addr, ea):
+        """Recognise a jump into a run of branches, one per case:
+             lsl.w #2,Dn ; lea table(pc),An ; jmp 0(An,Dn.w)     or     jmp table(pc,Dn.w)
+             table: bra.w case0 ; bra.w case1 ; ...
+        The run ends at the first other instruction; every entry in it becomes a target."""
+        if not ea.xreg or not ea.xreg.startswith("d") or ea.xscale not in (1, 4) or ea.full:
+            return None
+        if ea.mode == "pci":
+            table = ea.addr
+        else:
+            try:
+                lea = self.dec.decode(jmp_addr - 4)
+            except DecodeError:
+                return None
+            if not (lea.op == "lea" and lea.length == 4 and lea.src.mode == "pcd"
+                    and lea.dst.mode == "an" and lea.dst.reg == ea.reg):
+                return None
+            table = lea.src.addr + ea.disp
+        targets, a = [], table
+        while self.prog.read16(a) == 0x6000 and self.prog.segment_at(a + 3) is not None:
+            targets.append(a)
+            a += 4
+        return targets if len(targets) > 1 else None
+
+    def loaded_jump_table(self, insns, jmp_addr, areg):
+        """Recognise a case address worked out ahead of the jump:
+             move.w table(pc,Dn),Dn ; lea table(pc,Dn),An ; ... ; jmp (An)
+        with other straight-line code, but no other write to An, in between."""
+        def is_lea(ins):
+            return (ins and ins.op == "lea" and ins.src.mode == "pci" and ins.src.xscale == 1
+                    and ins.dst.mode == "an" and ins.dst.reg == areg)
+
+        lea = next((insns[a] for a in range(jmp_addr - 4, jmp_addr - 128, -2) if is_lea(insns.get(a))), None)
+        if lea is None:
+            return None
+        a = lea.addr + lea.length
+        while a < jmp_addr:
+            try:
+                ins = self.dec.decode(a)
+            except DecodeError:
+                return None
+            if (ins.op in ("bra", "jmp", "jsr", "bsr", "rts", "movem", "aline")
+                    or (ins.dst and ins.dst.mode == "an" and ins.dst.reg == areg)):
+                return None
+            a += ins.length
+        load = insns.get(lea.addr - 4)
+        if not (a == jmp_addr and load and load.op == "move" and load.sz == 2
+                and load.src.mode == "pci" and load.src.xscale == 1
+                and load.src.addr == lea.src.addr and load.src.xreg == lea.src.xreg
+                and load.dst.mode == "dn" and lea.src.xreg == f"d{load.dst.reg}"):
+            return None
+        return self.unbounded_pc_index_table(lea.src.addr)
+
     def constant_pc_index_target(self, jmp_addr, ea):
         if ea.mode != "pci" or not ea.xreg or not ea.xreg.startswith("d"):
             return None
@@ -312,14 +372,14 @@ class Analysis:
                 succ = targets
                 branches.update(targets)
             else:
-                kind, t = self.static_target(ins.dst)
+                kind, t = self.static_target(ins.dst, ins.addr)
                 if kind and t in nonreturning:
                     terminal_call = True
                 else:
                     succ = [nxt]
                     ret = nxt
         elif op == "jmp":
-            kind, t = self.static_target(ins.dst)
+            kind, t = self.static_target(ins.dst, ins.addr)
             if kind == "code" and ins.dst.mode == "pcd":
                 succ = [t]
                 branches.add(t)
@@ -352,7 +412,7 @@ class Analysis:
             if op in ("illegal", "stop", "reset"):
                 return True
             if op == "jmp":
-                kind, t = self.static_target(ins.dst)
+                kind, t = self.static_target(ins.dst, ins.addr)
                 local = kind == "code" and ins.dst.mode == "pcd"
                 if kind and not local:
                     if t not in nonreturning:
@@ -548,7 +608,7 @@ class Analysis:
                 succ = [nxt]
                 f.return_points.add(nxt)
             elif op == "jsr":
-                kind, t = self.static_target(ins.dst)
+                kind, t = self.static_target(ins.dst, ins.addr)
                 if kind and t in self.switch_helpers:
                     sk = self.switch_helpers[t]
                     cases, default, extra = self.parse_switch(sk, nxt)
@@ -566,15 +626,20 @@ class Analysis:
                     succ = [nxt]
                     f.return_points.add(nxt)
             elif op == "jmp":
-                kind, t = self.static_target(ins.dst)
+                kind, t = self.static_target(ins.dst, ins.addr)
                 if kind == "code" and ins.dst.mode == "pcd":
                     succ = [t]
                     f.branch_targets.add(t)
                 elif kind:
                     calls.add(t)
-                elif ins.dst.mode in ("ind", "pci"):
-                    targets = (self.inline_jump_table(a, ins.dst.reg) if ins.dst.mode == "ind"
-                               else self.pc_index_jump_table(a, ins.dst))
+                elif ins.dst.mode in ("ind", "pci", "idx"):
+                    if ins.dst.mode == "ind":
+                        targets = (self.inline_jump_table(a, ins.dst.reg)
+                                   or self.loaded_jump_table(f.insns, a, ins.dst.reg))
+                    else:
+                        targets = self.branch_table(a, ins.dst)
+                        if not targets and ins.dst.mode == "pci":
+                            targets = self.pc_index_jump_table(a, ins.dst)
                     if not targets and ins.dst.mode == "pci":
                         constant = self.constant_pc_index_target(a, ins.dst)
                         targets = [constant] if constant is not None else None
@@ -637,7 +702,7 @@ def weak_calls(an):
             if ins.op == "bsr":
                 out.add(ins.target)
             elif ins.op in ("jsr", "jmp"):
-                kind, t = an.static_target(ins.dst)
+                kind, t = an.static_target(ins.dst, ins.addr)
                 if kind and not (ins.op == "jmp" and ins.dst.mode == "pcd"):
                     out.add(t)
     return out

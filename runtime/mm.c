@@ -50,6 +50,16 @@ static int find_block(uint32_t addr) {
     return -1;
 }
 
+int mm_block_at(uint32_t addr, uint32_t *start, uint32_t *size) {
+    for (int i = 0; i < nblocks; i++) {
+        if (!blocks[i].used || addr < blocks[i].addr || addr >= blocks[i].addr + blocks[i].size) continue;
+        *start = blocks[i].addr;
+        *size = blocks[i].size;
+        return 1;
+    }
+    return 0;
+}
+
 void mm_init(void) {
     Block b = { POOL_START, LAYOUT_HEAP_END - POOL_START, 0, 0, 0, 0 };
     insert_block(0, b);

@@ -2,6 +2,7 @@
 #include "runtime.h"
 #if !RT_CPU_PPC
 
+uint32_t rt_addr_mask = ADDR_MASK_24;
 uint32_t (*rt_resolve_hook)(uint32_t addr);
 
 void rt_dump_cpu(void) {
@@ -10,6 +11,50 @@ void rt_dump_cpu(void) {
     fprintf(stderr, "  stack:");
     for (int i = 0; i < 12; i++) fprintf(stderr, " %08X", RD32(A(7) + 4 * i));
     fprintf(stderr, "\n");
+}
+
+uint32_t rt_module_base;
+
+static int module_loaded_at(const CodeModule *m, uint32_t base) {
+    if (base + m->size > LAYOUT_MEM_SIZE) return 0;
+    const uint8_t *code = m->code;
+    for (int i = 0; i < m->range_count; code += m->ranges[i++].size)
+        if (memcmp(mem + base + m->ranges[i].offset, code, m->ranges[i].size) != 0) return 0;
+    return 1;
+}
+
+/* The function at `addr` in a copy of a recompiled module, wherever the program loaded it. Only a
+ * function whose first instruction is there is worth comparing, so a miss costs little. */
+static GuestFn module_lookup(uint32_t addr) {
+    for (int i = 0; i < rt_module_count; i++) {
+        const CodeModule *m = &rt_modules[i];
+        for (int k = 0; k < m->function_count; k++) {
+            uint32_t offset = m->functions[k].addr;
+            if (offset > addr || !module_loaded_at(m, addr - offset)) continue;
+            rt_module_base = addr - offset;
+            return m->functions[k].fn;
+        }
+    }
+    return NULL;
+}
+
+/* A program that unpacks its own code leaves nothing for the recompiler to find beforehand. Save
+ * the block it called so the project can name it as an [[m68k.module]]. */
+static void unknown_code(uint32_t addr) {
+    uint32_t start, size;
+    if (mm_block_at(addr, &start, &size)) {
+        char path[1024];
+        snprintf(path, sizeof path, "%s/code-%05X-%X.bin", plat_data_dir(), size, addr - start);
+        FILE *f = fopen(path, "wb");
+        if (f) {
+            fwrite(mem + start, 1, size, f);
+            fclose(f);
+            rt_fatal("call to unknown code address %06X, offset 0x%X of a %u-byte memory block. The block was "
+                     "saved as %s; name it as an [[m68k.module]] in game.toml to recompile it",
+                     addr, addr - start, size, path);
+        }
+    }
+    rt_fatal("call to unknown code address %06X", addr);
 }
 
 GuestFn rt_lookup(uint32_t addr) {
@@ -23,7 +68,7 @@ GuestFn rt_lookup(uint32_t addr) {
         if (rt_functions[mid].addr == addr) return rt_functions[mid].fn;
         if (rt_functions[mid].addr < addr) lo = mid + 1; else hi = mid - 1;
     }
-    return NULL;
+    return module_lookup(addr);
 }
 
 uint32_t rt_def_entry(uint32_t type, int id) {
@@ -32,10 +77,83 @@ uint32_t rt_def_entry(uint32_t type, int id) {
     return 0;
 }
 
+/* Where to call a definition function whose resource was recompiled at `entry`. Some programs keep
+ * only a placeholder in the resource and write a jump to one of their own routines over its start
+ * once it is loaded; then that copy is the definition function. */
+uint32_t rt_def_code(uint32_t entry) {
+    for (int i = 0; i < rt_def_count; i++) {
+        if (rt_defs[i].base != entry) continue;
+        uint32_t loaded = rsrc_loaded_data(rt_defs[i].type, (int16_t)rt_defs[i].id);
+        if (loaded && RD16(loaded) == 0x4EF9 && RD32(loaded) != RD32(entry)) return loaded;
+    }
+    return entry;
+}
+
+/* Glue: a few instructions that a program or its libraries write into data while they run, only to
+ * reach real code, so the recompiler never sees them. Two common kinds:
+ *
+ * - THINK C sends an object message with `jsr -n(a5)`: the address holds a branch to
+ *   `jsr resolver(a5); jmp (a0)`, and the resolver, ordinary recompiled code, reads the selector
+ *   from the caller's jsr instruction and leaves the method's address in A0;
+ * - a callback or trap patch in the heap, `bsr.s past; dc.l routine; past: movea.l (a7)+,a1;
+ *   movea.l (a1),a1; jmp (a1)`, or an address pushed and reached with rts.
+ *
+ * Follow glue from `pc`. With `run` clear only check that all of it is of these forms. */
+static int glue(uint32_t pc, int run) {
+    int pushed = 0;     /* longs this glue put on the stack and has not taken back */
+    for (int steps = 0; steps < 12; steps++) {
+        pc &= ADDR_MASK;
+        if (pc & 1) return 0;
+        uint32_t op = RD16(pc), reg = op & 7, dst = (op >> 9) & 7;
+        if (((op & 0xFF00) == 0x6000 || (op & 0xFF00) == 0x6100) && (op & 0xFF) != 0 && (op & 0xFF) != 0xFF) {
+            if (op & 0x0100) {                                          /* bsr.s */
+                if (run) PUSH32(pc + 2);
+                pushed++;
+            }
+            pc += 2 + (uint32_t)(int8_t)op;                             /* bra.s */
+        } else if (op == 0x4E71) {                                      /* nop */
+            pc += 2;
+        } else if (op == 0x4EAD) {                                      /* jsr d16(a5) */
+            if (run) {
+                PUSH32(pc + 4);
+                rt_call(A(5) + (uint32_t)(int16_t)RD16(pc + 2));
+                if (cpu.pc != pc + 4) return 1;                         /* unwinding past this call */
+            }
+            pc += 4;
+        } else if ((op & 0xF1FF) == 0x205F && dst != 7) {               /* movea.l (a7)+,An */
+            if (run) A(dst) = POP32();
+            pushed--;
+            pc += 2;
+        } else if ((op & 0xF1F8) == 0x2050 && dst != 7 && reg != 7) {   /* movea.l (Am),An */
+            if (run) A(dst) = RD32(A(reg));
+            pc += 2;
+        } else if ((op & 0xF1FF) == 0x207C && dst != 7) {               /* movea.l #address,An */
+            if (run) A(dst) = RD32(pc + 2);
+            pc += 6;
+        } else if (op == 0x2F3C) {                                      /* move.l #value,-(a7) */
+            if (run) PUSH32(RD32(pc + 2));
+            pushed++;
+            pc += 6;
+        } else if (op == 0x4E75 && pushed > 0) {                        /* rts, to the address pushed */
+            if (run) rt_call(POP32());
+            return 1;
+        } else if ((op & 0xFFF8) == 0x4ED0 || op == 0x4EED || op == 0x4EF9) { /* jmp (An), d16(a5), address */
+            if (run)
+                rt_call((op & 0xFFF8) == 0x4ED0 ? A(reg) : op == 0x4EF9 ? RD32(pc + 2)
+                                                         : A(5) + (uint32_t)(int16_t)RD16(pc + 2));
+            return 1;
+        } else {
+            return 0;
+        }
+    }
+    return 0;
+}
+
 void rt_call(uint32_t addr) {
     GuestFn fn = rt_lookup(addr);
-    if (!fn) rt_fatal("call to unknown code address %06X", addr);
-    fn();
+    if (fn) fn();
+    else if (glue(addr, 0)) glue(addr, 1);
+    else unknown_code(addr & ADDR_MASK);
 }
 
 /* Indirect JMP leaving the current function: a tail call when the target is a
@@ -43,6 +161,7 @@ void rt_call(uint32_t addr) {
 void rt_tail_jump(uint32_t addr) {
     GuestFn fn = rt_lookup(addr);
     if (fn) fn();
+    else if (glue(addr, 0)) glue(addr, 1);
 }
 
 int rt_poll_counter = 4096;

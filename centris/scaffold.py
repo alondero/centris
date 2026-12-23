@@ -35,6 +35,7 @@ archive = "{archive}"
 scale = 2                      # screen pixels per Mac pixel; 0 remembers the user's choice
 controls = "classic"           # "classic" System 7 look, or "modern" flat desktop-style controls
 backend = "auto"               # auto: win32 on Windows, sdl2 on Linux
+# null_event_ms = 33          # for games that count passes of their event loop to keep time
 # screen_depth = 8             # for games that insist on a 256-colour screen
 # screen = "640x480"           # fixed Mac screen size; default fills the desktop work area
 # hooks = ["hooks.c"]          # C code for what the generic runtime cannot know about this game

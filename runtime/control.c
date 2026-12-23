@@ -77,7 +77,7 @@ static uint32_t cdef_call(uint32_t c, int message, uint32_t param) {
     uint32_t saved_port = qd_port();
     if (owner) qd_set_port(owner);
     rt_poll_suspend();
-    uint32_t r = guest_call(v & DEFPROC_ENTRY_MASK, 'L', "WLWL", v >> 24, c, (uint32_t)message, param);
+    uint32_t r = guest_call(rt_def_code(v & DEFPROC_ENTRY_MASK), 'L', "WLWL", v >> 24, c, (uint32_t)message, param);
     rt_poll_resume();
     qd_set_port(saved_port);
     return r;

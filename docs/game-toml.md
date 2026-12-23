@@ -40,6 +40,7 @@ to = "maps"           # folder inside the data folder
 | `controls` | `"classic"` | `"classic"`: black-and-white System 7 buttons, check boxes and scroll bars. `"modern"`: flat desktop-style controls and grey dialog backgrounds |
 | `backend` | `"auto"` | `"auto"` picks `win32` on Windows and `sdl2` on Linux. `"win32"` (Windows only) or `"sdl2"` (needs SDL2 for MinGW-w64 on Windows; Linux always uses SDL2 and also needs FreeType) |
 | `screen_depth` | `32` | `8` reports a 256-colour indexed screen to games that insist on one. Pixels are 32-bit either way |
+| `null_event_ms` | `0` | Least time from one null event to the next. A game that counts passes of its event loop to pace animation, timeouts or a demo races on a modern computer; 33 gives it the 30 or so passes a second of a Mac of its day. Real events are never held back |
 | `screen` | none | Fixed simulated Mac screen size as `"WIDTHxHEIGHT"`, for example `"640x480"`. By default the screen fills the desktop work area at the chosen scale |
 | `enhancements_menu` | `false` | Add an Enhancements menu (UI scale 2x/3x/4x/5x) to the native menu bar |
 | `hooks` | `[]` | C files compiled into the game, relative to the game folder |
@@ -51,6 +52,26 @@ to = "maps"           # folder inside the data folder
 | --- | --- |
 | `extra_entries` | Addresses of functions the analysis cannot discover (reached only through computed pointers), e.g. `[0x23C54]` |
 | `switch_helpers` | Compiler `switch` helper routines that are followed by an inline jump table: `{ "0x2A8" = "swtw" }` maps an offset in `CODE 1` to the table kind (`swtw`, `swtl`, `swtr`). Aztec C programs are detected and need nothing here |
+
+## `[[m68k.module]]`
+
+Recompiles position-independent 68k code that the program loads into the heap itself and then calls:
+sound drivers, plug-ins, code it keeps compressed. The runtime recognises a loaded copy by its
+instructions, wherever it is, so the program may change the data between them.
+
+```toml
+[[m68k.module]]
+resource = "SMOD"           # every resource of this type is a module
+ids = [1, 2]                # optional: only these
+entries = [0, 0x1C]         # optional: offsets the program calls (default [0])
+
+[[m68k.module]]
+file = "driver.bin"         # code exactly as it is in memory, relative to the game folder
+```
+
+A program that unpacks its code leaves no resource to name. Run it once: the runtime stops with `call
+to unknown code address`, saves the memory block in the data folder and prints the entry offset. Copy
+that file into the project. It is part of the original program, so do not publish it.
 
 ## `[[m68k.patch]]` and `[[ppc.patch]]`
 

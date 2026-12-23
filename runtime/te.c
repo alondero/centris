@@ -128,6 +128,7 @@ static void draw_line(uint32_t h, DrawCtx *c, int k) {
 }
 
 static void draw_lines(uint32_t h, int from, int to, const Rect *update) {
+    if (dialog_draw_te(h)) return;
     DrawCtx c;
     prep_ctx(h, &c, update);
     for (int k = from; k <= to; k++) draw_line(h, &c, k);
@@ -217,10 +218,7 @@ void t_TEInit(uint32_t op) {
     WR16(LM_TEScrpLength, 0);
 }
 
-void t_TENew(uint32_t op) {
-    (void)op;
-    Rect view = rd_rect(pop_l()), dest = rd_rect(pop_l());
-    uint32_t port = qd_port();
+static uint32_t new_record(uint32_t port, Rect dest, Rect view, uint32_t text) {
     uint32_t h = mm_new_handle(TE_LINESTARTS + 2 * TE_RESERVE_LINES);
     memset(mem + tp(h), 0, TE_LINESTARTS + 2 * TE_RESERVE_LINES);
     uint32_t p = tp(h);
@@ -237,9 +235,39 @@ void t_TENew(uint32_t op) {
     WR16(p + TE_TXMODE, RD16(port + PORT_TXMODE));
     WR16(p + TE_TXSIZE, (uint16_t)size);
     WR32(p + TE_INPORT, port);
-    WR32(p + TE_HTEXT, mm_new_handle(0));
-    ret_l(h);
+    WR32(p + TE_HTEXT, text);
+    return h;
 }
+
+void t_TENew(uint32_t op) {
+    (void)op;
+    Rect view = rd_rect(pop_l()), dest = rd_rect(pop_l());
+    ret_l(new_record(qd_port(), dest, view, mm_new_handle(0)));
+}
+
+/* The record a dialog's textH points to. It holds no text of its own: its text handle is the
+ * handle of the edit item it is on, so programs that call TextEdit on it change the item. */
+uint32_t te_new_shared(uint32_t port, Rect box, uint32_t text) {
+    uint32_t h = new_record(port, box, box, text);
+    s16(h, TE_ACTIVE, 1);
+    calc_text(h);
+    return h;
+}
+
+/* Move a shared record to another edit item, or pick up a change of the item's text. */
+void te_share(uint32_t h, Rect box, uint32_t text) {
+    wr_rect(tp(h) + TE_DEST, box);
+    wr_rect(tp(h) + TE_VIEW, box);
+    WR32(tp(h) + TE_HTEXT, text);
+    calc_text(h);
+}
+
+void te_set_selection(uint32_t h, int start, int end) {
+    s16(h, TE_SELSTART, start);
+    s16(h, TE_SELEND, end);
+}
+
+void te_selection(uint32_t h, int *start, int *end) { sel_bounds(h, start, end); }
 
 void t_TEDispose(uint32_t op) {
     (void)op;
@@ -264,6 +292,7 @@ void t_TESetSelect(uint32_t op) {
     s16(h, TE_SELSTART, s);
     s16(h, TE_SELEND, e);
     if (g16(h, TE_ACTIVE) && (ps != pe || s != e)) te_redraw_all(h, NULL);
+    else dialog_draw_te(h);
 }
 
 void t_TEUpdate(uint32_t op) {

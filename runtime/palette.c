@@ -195,6 +195,7 @@ static int palette_priority(uint16_t usage) {
     if (animated && explicit_) return 0;
     if (tolerant && explicit_) return 1;
     if (animated) return 2;
+    if (explicit_) return 1;
     if (tolerant) return 3;
     return 4; /* courteous */
 }
@@ -217,12 +218,23 @@ static void palette_install(uint32_t pal) {
     pmap.valid = 1;
     pmap.count = n;
     pmap.cn = cn;
-    /* pmExplicit currently influences priority only; ordinal CLUT placement is not implemented. */
+    /* An explicit entry n is device index n, which programs that write pixels directly rely on.
+     * Alone it only names the index; with tolerant or animated it also sets the colour there. */
     for (int prio = 0; prio < 5; prio++) {
         for (int i = 0; i < n; i++) {
             uint16_t rgb[3], usage = 0, tolerance = 0;
             if (!palette_entry_info(pal, i, rgb, &usage, &tolerance)) continue;
             if (palette_priority(usage) != prio) continue;
+            if (usage & PM_EXPLICIT) {
+                int slot = i % cn;
+                pmap.map[i] = (int16_t)slot;
+                pmap.used[slot] = 1;
+                if (!(usage & (PM_ANIMATED | PM_TOLERANT)) || slot == 0 || slot == cn - 1 ||
+                    pmap.owned[slot]) continue;
+                if (map_claim_slot(ct, slot, rgb, i)) changed = 1;
+                if (usage & PM_ANIMATED) pmap.animated[slot] = 1;
+                continue;
+            }
             if (usage & PM_ANIMATED) {
                 int slot = map_alloc_slot(cn);
                 if (slot >= 0) {
@@ -526,6 +538,65 @@ void t_SetEntryColor(uint32_t op) {
     uint32_t pal = pop_l();
     palette_set_entry_color(pal, index, rgb);
 }
+/* PROCEDURE GetEntryUsage(srcPalette: PaletteHandle; srcEntry: INTEGER; VAR dstUsage, dstTolerance: INTEGER); */
+void t_GetEntryUsage(uint32_t op) {
+    (void)op;
+    uint32_t tolerance = pop_l(), usage = pop_l();
+    int index = pop_w();
+    uint32_t e = palette_entry_ptr(pop_l(), index);
+    if (!e) return;
+    if (usage) WR16(usage, RD16(e + 6));
+    if (tolerance) WR16(tolerance, RD16(e + 8));
+}
+/* PROCEDURE SetEntryUsage(dstPalette: PaletteHandle; dstEntry, srcUsage, srcTolerance: INTEGER);
+ * -1 leaves a field as it is. */
+void t_SetEntryUsage(uint32_t op) {
+    (void)op;
+    int tolerance = pop_w(), usage = pop_w(), index = pop_w();
+    uint32_t e = palette_entry_ptr(pop_l(), index);
+    if (!e) return;
+    if (usage != -1) WR16(e + 6, (uint16_t)usage);
+    if (tolerance != -1) WR16(e + 8, (uint16_t)tolerance);
+}
+/* PROCEDURE CTab2Palette(srcCTab: CTabHandle; dstPalette: PaletteHandle; srcUsage, srcTolerance: INTEGER); */
+void t_CTab2Palette(uint32_t op) {
+    (void)op;
+    int tolerance = pop_w(), usage = pop_w();
+    uint32_t pal = pop_l(), ctab = pop_l();
+    if (!palette_ptr(pal) || !palette_ptr(ctab)) return;
+    int n = (int)ctab_entry_count(ctab);
+    if (palette_count(pal) != n) {
+        mm_set_handle_size(pal, (uint32_t)(16 + 16 * n));
+        WR16(palette_ptr(pal), (uint16_t)n);
+    }
+    for (int i = 0; i < n; i++) {
+        uint16_t rgb[3];
+        uint32_t e = palette_entry_ptr(pal, i);
+        ctab_get_rgb(ctab, i, rgb);
+        palette_write_entry_rgb(pal, i, rgb);
+        WR16(e + 6, (uint16_t)usage);
+        WR16(e + 8, (uint16_t)tolerance);
+        memset(mem + e + 10, 0, 6);
+    }
+}
+/* PROCEDURE Palette2CTab(srcPalette: PaletteHandle; dstCTab: CTabHandle); */
+void t_Palette2CTab(uint32_t op) {
+    (void)op;
+    uint32_t ctab = pop_l(), pal = pop_l();
+    if (!palette_ptr(pal) || !palette_ptr(ctab)) return;
+    int n = palette_count(pal);
+    if ((int)ctab_entry_count(ctab) != n) {
+        mm_set_handle_size(ctab, (uint32_t)(8 + 8 * n));
+        WR16(palette_ptr(ctab) + 6, (uint16_t)(n - 1));
+    }
+    for (int i = 0; i < n; i++) {
+        uint16_t rgb[3];
+        palette_entry(pal, i, rgb);
+        ctab_set_rgb(ctab, i, rgb);
+        WR16(palette_ptr(ctab) + 8 + (uint32_t)i * 8, (uint16_t)i);
+    }
+    ctab_bump_seed(ctab);
+}
 /* MPW headers emit the selector in D0 as a 16-bit value (0x0A13/0x0A14); some callers build
  * the full 32-bit dispatch selector instead. Accept both, plus the bare 0x0013/0x0014 form. */
 void t_PaletteDispatch(uint32_t op) {
@@ -536,6 +607,20 @@ void t_PaletteDispatch(uint32_t op) {
     if (sel == 0x000A0C19u || short_sel == 0x0C19u) {
         uint32_t fg = pop_l(), bg = pop_l(), gdh = pop_l();
         ret_bool(qd_get_gray(gdh, bg, fg));
+        return;
+    }
+    /* SaveFore, SaveBack, RestoreFore, RestoreBack(VAR c: ColorSpec): PmForeColor leaves an RGB
+     * colour in the port, so the record always holds one (value 0). */
+    if (short_sel >= 0x040Du && short_sel <= 0x0410u) {
+        uint32_t spec = pop_l(), port = qd_port();
+        if (!spec || !port || !port_is_color(port)) return;
+        uint32_t colour = port + (short_sel & 1 ? CPORT_RGBFG : CPORT_RGBBK);
+        if (short_sel <= 0x040Eu) {
+            WR16(spec, 0);
+            memcpy(mem + spec + 2, mem + colour, 6);
+        } else {
+            memcpy(mem + colour, mem + spec + 2, 6);
+        }
         return;
     }
     int new_flags = pop_w();
@@ -566,5 +651,9 @@ void palette_register(void) {
     TB(0xAA9A, t_AnimatePalette);
     TB(0xAA9B, t_GetEntryColor);
     TB(0xAA9C, t_SetEntryColor);
+    TB(0xAA9D, t_GetEntryUsage);
+    TB(0xAA9E, t_SetEntryUsage);
+    TB(0xAA9F, t_CTab2Palette);
+    TB(0xAAA0, t_Palette2CTab);
     TB(0xAAA2, t_PaletteDispatch);
 }

@@ -63,9 +63,140 @@ int gestalt_query(uint32_t selector, uint32_t *value) {
 static void t_Gestalt(uint32_t op) {
     (void)op;
     uint32_t value = 0;
-    int err = gestalt_query(D(0), &value);
+    uint32_t sel = D(0);
+    int err = gestalt_query(sel, &value);
+    if (rt_trace_traps)
+        rt_log("  Gestalt '%c%c%c%c' -> %d value %08X", sel >> 24, (sel >> 16) & 0xFF, (sel >> 8) & 0xFF, sel & 0xFF, err, value);
     A(0) = value;
     D(0) = (uint32_t)(int32_t)err;
+}
+
+/* ---- memory management unit, caches, power: nothing to manage, the calls only report ------ */
+static void t_SwapMMUMode(uint32_t op) {
+    (void)op;
+    uint8_t old = RD8(LM_MMU32Bit), mmu_mode = (uint8_t)D(0);
+    WR8(LM_MMU32Bit, mmu_mode);
+#if !RT_CPU_PPC
+    /* A program switches to 32-bit addressing to reach the screen itself. */
+    if (!old && mmu_mode) wm_screen_open();
+    rt_addr_mask = mmu_mode ? ADDR_MASK_32 : ADDR_MASK_24;
+    if (old && !mmu_mode) wm_screen_close();
+#endif
+    D(0) = (D(0) & 0xFFFFFF00u) | old;
+}
+static void t_HWPriv(uint32_t op) { (void)op; }
+static void t_IdleState(uint32_t op) { (void)op; D(0) = 0; }
+
+/* ---- Font Manager outline calls ------------------------------------------------------------- */
+#define fontNotOutlineErr (-32615)
+static void t_FontDispatch(uint32_t op) {
+    static uint8_t outline_preferred, preserve_glyph;
+    (void)op;
+    switch (D(0) & 0xFFFF) {
+    case 0: pop_l(); pop_l(); ret_bool(0); break;               /* IsOutline(numer, denom) */
+    case 1: outline_preferred = pop_bool() != 0; break;         /* SetOutlinePreferred */
+    case 8:                                                     /* OutlineMetrics */
+        for (int i = 0; i < 8; i++) pop_l();
+        pop_w();
+        ret_w((uint16_t)fontNotOutlineErr);
+        break;
+    case 9: ret_bool(outline_preferred); break;                 /* GetOutlinePreferred */
+    case 10: preserve_glyph = pop_bool() != 0; break;           /* SetPreserveGlyph */
+    case 11: ret_bool(preserve_glyph); break;                   /* GetPreserveGlyph */
+    case 12: ret_w(noErr); break;                               /* FlushFonts */
+    default: rt_fatal("unsupported FontDispatch selector %u", D(0) & 0xFFFF);
+    }
+}
+
+/* ---- temporary memory and the Process Manager ----------------------------------------------- */
+/* The program is the only process; its serial number is what a Finder-launched one would have. */
+#define PSN_LOW 0x2001u
+#define procNotFound (-600)
+
+static int psn_is_current(uint32_t psn) {
+    uint32_t hi = RD32(psn), lo = RD32(psn + 4);
+    return !hi && (lo == PSN_LOW || lo == 2 /* kCurrentProcess */);
+}
+static void process_information(uint32_t info) {
+    uint32_t name = RD32(info + 4);
+    if (name) memmove(mem + name, mem + LM_CurApName, RD8(LM_CurApName) + 1u);
+    WR32(info + 8, 0);
+    WR32(info + 12, PSN_LOW);
+    WR32(info + 16, FOURCC('A', 'P', 'P', 'L'));
+    WR32(info + 20, 0);                       /* signature: not kept with the resource fork */
+    WR32(info + 24, 0x000058E0);              /* modes: background, 32-bit and high-level event aware */
+    WR32(info + 28, LAYOUT_HEAP_START);
+    WR32(info + 32, LAYOUT_HEAP_END - LAYOUT_HEAP_START);
+    WR32(info + 36, mm_free_bytes());
+    WR32(info + 40, 0);                       /* launched by the Finder, long gone */
+    WR32(info + 44, 0);
+    WR32(info + 48, 0);
+    WR32(info + 52, RD32(LM_Ticks));
+}
+static void t_OSDispatch(uint32_t op) {
+    (void)op;
+    int selector = pop_w();
+    uint32_t a, b;
+    switch (selector) {
+    case 0x15:                                                  /* TempMaxMem(VAR grow) */
+        a = pop_l();
+        if (a) WR32(a, 0);
+        ret_l(mm_free_bytes());
+        break;
+    case 0x16: ret_l(LAYOUT_HEAP_END); break;                          /* TempTopMem */
+    case 0x18: ret_l(mm_free_bytes()); break;                   /* TempFreeMem */
+    case 0x1D:                                                  /* TempNewHandle(size, VAR result) */
+        a = pop_l(); b = pop_l();
+        b = mm_new_handle(b);
+        if (a) WR16(a, b ? 0 : (uint16_t)memFullErr);
+        ret_l(b);
+        break;
+    case 0x1E: case 0x1F:                                       /* TempHLock, TempHUnlock(h, VAR result) */
+        a = pop_l(); b = pop_l();
+        mm_set_state(b, (uint8_t)(selector == 0x1E ? mm_get_state(b) | 0x80 : mm_get_state(b) & ~0x80));
+        if (a) WR16(a, 0);
+        break;
+    case 0x20:                                                  /* TempDisposeHandle(h, VAR result) */
+        a = pop_l();
+        mm_dispose_handle(pop_l());
+        if (a) WR16(a, 0);
+        break;
+    case 0x39:                                                  /* GetFrontProcess(VAR psn; filler) */
+        pop_l();
+        /* fall through */
+    case 0x37:                                                  /* GetCurrentProcess(VAR psn) */
+        a = pop_l();
+        WR32(a, 0);
+        WR32(a + 4, PSN_LOW);
+        ret_w(noErr);
+        break;
+    case 0x38: {                                                /* GetNextProcess(VAR psn) */
+        a = pop_l();
+        int first = !RD32(a) && !RD32(a + 4);
+        WR32(a, 0);
+        WR32(a + 4, first ? PSN_LOW : 0);
+        ret_w((uint16_t)(first ? noErr : procNotFound));
+        break;
+    }
+    case 0x3A:                                                  /* GetProcessInformation(psn, VAR info) */
+        b = pop_l(); a = pop_l();
+        if (psn_is_current(a)) process_information(b);
+        ret_w((uint16_t)(psn_is_current(a) ? noErr : procNotFound));
+        break;
+    case 0x3B: case 0x3C:                                       /* SetFrontProcess, WakeUpProcess(psn) */
+        a = pop_l();
+        ret_w((uint16_t)(psn_is_current(a) ? noErr : procNotFound));
+        break;
+    case 0x3D: {                                                /* SameProcess(psn1, psn2, VAR result) */
+        uint32_t out = pop_l();
+        b = pop_l(); a = pop_l();
+        int known = psn_is_current(a) && psn_is_current(b);
+        WR8(out, known || (RD32(a) == RD32(b) && RD32(a + 4) == RD32(b + 4)));
+        ret_w(noErr);
+        break;
+    }
+    default: rt_fatal("unsupported OSDispatch selector %04X", selector);
+    }
 }
 
 static uint32_t uabs32(int32_t v) {
@@ -447,12 +578,35 @@ static void scriptutil_extended_to_string(void) {
     ret_w(0);
 }
 
+/* FUNCTION StyledLineBreak(textPtr: Ptr; textLen, textStart, textEnd, flags: LONGINT;
+ *     VAR textWidth: Fixed; VAR textOffset: LONGINT): StyledLineBreakCode; */
+static void scriptutil_styled_line_break(void) {
+    uint32_t offset = pop_l(), fixed = pop_l();
+    pop_l();
+    int end = (int)pop_l(), start = (int)pop_l();
+    pop_l();
+    uint32_t text = pop_l();
+    int width = (int32_t)RD32(fixed) >> 16, stop = 0, before = width;
+    int code = text_line_break(text, start, end, RD32(offset) != 0, &width, &stop);
+    WR32(fixed, RD32(fixed) - ((uint32_t)(before - width) << 16));
+    WR32(offset, (uint32_t)stop);
+    WR8(A(7), (uint8_t)code);
+}
+
 static void t_TextDispatch(uint32_t op) {
     (void)op;
     uint32_t sel = pop_l();
     if (sel == 0x820CFFECu) scriptutil_string_to_format_rec();
     else if (sel == 0x8210FFE8u) scriptutil_extended_to_string();
-    else rt_fatal("unimplemented ScriptUtil selector %08X", sel);
+    else if (sel == 0x821CFFFEu) scriptutil_styled_line_break();
+    else if (sel == 0x84080028u) {                              /* VisibleLength(textPtr, textLen) */
+        int n = (int)pop_l();
+        uint32_t text = pop_l();
+        ret_l((uint32_t)text_visible_length(text, n));
+    } else if (sel == 0x8008001Eu) {                            /* DrawJust(textPtr, textLength, slop) */
+        int slop = pop_w(), n = pop_w();
+        text_draw_justified(pop_l(), n, slop);
+    } else rt_fatal("unimplemented ScriptUtil selector %08X", sel);
 }
 
 static void t_AliasDispatch(uint32_t op) {
@@ -629,6 +783,11 @@ static void t_SetItemCmd(uint32_t op) {
 
 void extras_register(void) {
     TB(0xA040, t_ResrvMem);
+    TB(0xA05D, t_SwapMMUMode);
+    TB(0xA098, t_HWPriv);
+    TB(0xA085, t_IdleState);
+    TB(0xA854, t_FontDispatch);
+    TB(0xA88F, t_OSDispatch);
     TB(0xA03C, t_CmpString);
     TB(0xA090, t_SysEnvirons);
     TB(0xA1AD, t_Gestalt);

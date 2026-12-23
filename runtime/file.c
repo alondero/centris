@@ -2925,6 +2925,13 @@ void t_Pack3(uint32_t op) {
     sync_env();
     uint16_t sel = (uint16_t)pop_w();
     char out[RT_PATH_MAX], prompt[256] = "", def[256] = "";
+    if (sel == 3 || sel == 4) {
+        /* SFPPutFile and SFPGetFile add a dialog of the program's own and its filter. The host's
+         * file dialog takes the place of any dialog. */
+        pop_l();
+        pop_w();
+        sel -= 2;
+    }
     if (sel == 1) { /* SFPutFile(where, prompt, origName, dlgHook, reply) */
         uint32_t reply = pop_l();
         pop_l();
