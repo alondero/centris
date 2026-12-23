@@ -14,7 +14,6 @@ enum { userItem = 0, btnCtrl = 4, chkCtrl = 5, radCtrl = 6, resCtrl = 7, statTex
 
 typedef struct {
     uint32_t w;
-    int sel_start, sel_end;
 } DlgInfo;
 
 #define MAXDLG 16
@@ -71,6 +70,26 @@ static void param_subst(const char *in, char *out, int max) {
     out[o] = 0;
 }
 
+/* ---- the active edit item --------------------------------------------------------------- */
+/* textH is a TextEdit record on the active edit item; its selection is the dialog's selection. */
+static void edit_attach(uint32_t d, int item) {
+    uint32_t te = RD32(d + D_TEXTH), h = item_handle(d, item);
+    Rect r = item_rect(d, item);
+    if (te) te_share(te, r, h);
+    else WR32(d + D_TEXTH, te_new_shared(d, r, h));
+}
+
+static void edit_select(uint32_t d, int start, int end) {
+    uint32_t te = RD32(d + D_TEXTH);
+    if (te) te_set_selection(te, start, end);
+}
+
+static void edit_selection(uint32_t d, int *start, int *end) {
+    uint32_t te = RD32(d + D_TEXTH);
+    *start = *end = 0;
+    if (te) te_selection(te, start, end);
+}
+
 /* ---- text layout ---------------------------------------------------------------------- */
 void text_box(DrawCtx *c, Rect r, const uint8_t *s, int n, int font, int size, int face) {
     int asc, desc, wid, lead;
@@ -114,7 +133,6 @@ static uint32_t dialog_cicn(int16_t id) {
 static int text_x_of(const char *t, int idx) { return text_width(0, 12, 0, (const uint8_t *)t, idx); }
 
 static void draw_item(uint32_t d, int i) {
-    DlgInfo *di = dinfo(d);
     int type = item_type(d, i) & 0x7F;
     Rect r = item_rect(d, i);
     uint32_t h = item_handle(d, i);
@@ -150,8 +168,9 @@ static void draw_item(uint32_t d, int i) {
         int asc, desc, wid, lead;
         font_info(0, 12, 0, &asc, &desc, &wid, &lead);
         ctx_draw_text(&inner, r.left, r.top + asc, (const uint8_t *)txt, n, 0, 12, 0, 1);
-        if (di && (int16_t)RD16(d + D_EDITFIELD) == i - 1) {
-            int a = di->sel_start, b = di->sel_end;
+        if ((int16_t)RD16(d + D_EDITFIELD) == i - 1) {
+            int a, b;
+            edit_selection(d, &a, &b);
             if (a > n) a = n;
             if (b > n) b = n;
             int xa = r.left + text_x_of(txt, a), xb = r.left + text_x_of(txt, b);
@@ -211,15 +230,25 @@ static void redraw_item_handle(uint32_t h) {
     }
 }
 
+int dialog_draw_te(uint32_t te) {
+    for (int k = 0; k < ndlgs; k++) {
+        uint32_t d = dlgs[k].w;
+        int ef = (int16_t)RD16(d + D_EDITFIELD) + 1;
+        if (RD32(d + D_TEXTH) != te) continue;
+        if (ef > 0) draw_item(d, ef);
+        return 1;
+    }
+    return 0;
+}
+
 /* ---- creation --------------------------------------------------------------------------- */
 static void set_edit_field(uint32_t d, int item, int sel_all) {
-    DlgInfo *di = dinfo(d);
     int old = (int16_t)RD16(d + D_EDITFIELD) + 1;
     WR16(d + D_EDITFIELD, (uint16_t)(item - 1));
-    if (di) {
-        int n = item > 0 ? (int)mm_handle_size(item_handle(d, item)) : 0;
-        di->sel_start = sel_all ? 0 : n;
-        di->sel_end = n;
+    if (item > 0) {
+        int n = (int)mm_handle_size(item_handle(d, item));
+        edit_attach(d, item);
+        edit_select(d, sel_all ? 0 : n, n);
     }
     if (old > 0 && old != item) draw_item(d, old);
     if (item > 0) draw_item(d, item);
@@ -286,8 +315,8 @@ static uint32_t new_dialog(uint32_t storage, Rect bounds, const char *title, int
     }
     if (first_edit) {
         WR16(d + D_EDITFIELD, (uint16_t)(first_edit - 1));
-        di->sel_start = 0;
-        di->sel_end = (int)mm_handle_size(item_handle(d, first_edit));
+        edit_attach(d, first_edit);
+        edit_select(d, 0, (int)mm_handle_size(item_handle(d, first_edit)));
     }
     if (visible) wm_show(d, 1);
     return d;
@@ -302,6 +331,7 @@ static void dispose_dialog(uint32_t d, int free_storage) {
         uint32_t h = item_handle(d, i);
         if ((type == statText || type == editText) && h) mm_dispose_handle(h);
     }
+    if (RD32(d + D_TEXTH)) mm_dispose_handle(RD32(d + D_TEXTH));
     mm_dispose_handle(RD32(d + D_ITEMS));
     *di = dlgs[--ndlgs];
     wm_dispose(d, free_storage);
@@ -330,11 +360,10 @@ static void flash_button(uint32_t d, int i) {
 }
 
 static int edit_key(uint32_t d, int item, int ch) {
-    DlgInfo *di = dinfo(d);
     uint32_t h = item_handle(d, item);
     int n = (int)mm_handle_size(h);
-    int a = di->sel_start < di->sel_end ? di->sel_start : di->sel_end;
-    int b = di->sel_start < di->sel_end ? di->sel_end : di->sel_start;
+    int a, b;
+    edit_selection(d, &a, &b);
     if (a > n) a = n;
     if (b > n) b = n;
     if (ch == 0x1C) {
@@ -356,8 +385,8 @@ static int edit_key(uint32_t d, int item, int ch) {
     } else {
         return 0;
     }
-    di->sel_start = a;
-    di->sel_end = b;
+    edit_attach(d, item);
+    edit_select(d, a, b);
     draw_item(d, item);
     return 1;
 }
@@ -381,10 +410,8 @@ static void edit_click(uint32_t d, int i, Point local) {
             break;
         }
     WR16(d + D_EDITFIELD, (uint16_t)(i - 1));
-    DlgInfo *di = dinfo(d);
-    di->sel_start = di->sel_end = pos;
     set_edit_field(d, i, 0);
-    di->sel_start = di->sel_end = pos;
+    edit_select(d, pos, pos);
     draw_item(d, i);
 }
 
@@ -654,8 +681,8 @@ void t_SetIText(uint32_t op) {
         uint32_t d = dlgs[k].w;
         int ef = (int16_t)RD16(d + D_EDITFIELD) + 1;
         if (ef > 0 && item_handle(d, ef) == h) {
-            dlgs[k].sel_start = 0;
-            dlgs[k].sel_end = n;
+            edit_attach(d, ef);
+            edit_select(d, 0, n);
         }
     }
     redraw_item_handle(h);
@@ -674,12 +701,10 @@ void t_SelIText(uint32_t op) {
     (void)op;
     int16_t end = pop_w(), start = pop_w(), i = pop_w();
     uint32_t d = pop_l();
-    DlgInfo *di = dinfo(d);
-    if (!di) return;
+    if (!dialog_is(d) || i < 1 || i > item_count(d)) return;
     set_edit_field(d, i, 0);
     int n = (int)mm_handle_size(item_handle(d, i));
-    di->sel_start = start < 0 ? 0 : start > n ? n : start;
-    di->sel_end = end < 0 ? 0 : end > n ? n : end;
+    edit_select(d, start < 0 ? 0 : start > n ? n : start, end < 0 ? 0 : end > n ? n : end);
     draw_item(d, i);
 }
 
@@ -828,6 +853,7 @@ void dialog_register(void) {
     TB(0xA97B, t_InitDialogs);
     TB(0xA97C, t_GetNewDialog);
     TB(0xA97D, t_NewDialog);
+    TB(0xAA4B, t_NewDialog);       /* NewCDialog: every window here has a colour port */
     TB(0xA982, t_CloseDialog);
     TB(0xA983, t_DisposeDialog);
     TB(0xA98B, t_ParamText);

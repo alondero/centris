@@ -138,13 +138,44 @@ static VblEntry *vbl_find(uint32_t task) {
     return NULL;
 }
 
+/* The queue is also visible to programs: the header at LM_VBLQueue (flags, head, tail) and the
+ * link in each task name the installed tasks in order. */
 static void vbl_sync_links(void) {
-    for (VblEntry *e = vbl_head; e; e = e->next)
+    uint32_t tail = 0;
+    for (VblEntry *e = vbl_head; e; e = e->next) {
         WR32(e->task, e->next ? e->next->task : 0);
+        tail = e->task;
+    }
+    WR32(LM_VBLQueue + 2, vbl_head ? vbl_head->task : 0);
+    WR32(LM_VBLQueue + 6, tail);
+}
+
+/* Some drivers move their task to the front by relinking the queue themselves. Take over the new
+ * order, but only of a chain that holds exactly the installed tasks: following anything else could
+ * lead through memory that has been reused. */
+static void vbl_adopt_order(void) {
+    VblEntry *order = NULL, **tail = &order;
+    uint32_t task = RD32(LM_VBLQueue + 2);
+    while (task && vbl_head) {
+        VblEntry **at = &vbl_head;
+        while (*at && (*at)->task != task) at = &(*at)->next;
+        if (!*at) break;
+        VblEntry *e = *at;
+        *at = e->next;
+        e->next = NULL;
+        *tail = e;
+        tail = &e->next;
+        task = RD32(task);
+    }
+    int complete = !task && !vbl_head;
+    *tail = vbl_head;
+    vbl_head = order;
+    if (!complete) vbl_sync_links();
 }
 
 int16_t vbl_install(uint32_t task) {
     if (!task || (int16_t)RD16(task + 4) != VBL_TYPE) return V_TYP_ERR;
+    vbl_adopt_order();
     if (vbl_find(task)) return noErr;
     VblEntry *e = (VblEntry *)calloc(1, sizeof *e);
     if (!e) rt_fatal("out of memory installing a VBL task");
@@ -167,6 +198,7 @@ int16_t vbl_install(uint32_t task) {
 
 int16_t vbl_remove(uint32_t task) {
     if (!task || (int16_t)RD16(task + 4) != VBL_TYPE) return V_TYP_ERR;
+    vbl_adopt_order();
     VblEntry **at = &vbl_head;
     while (*at && (*at)->task != task) at = &(*at)->next;
     if (!*at) return Q_ERR;
@@ -236,6 +268,8 @@ static uint32_t vbl_advance_one_tick(VblEntry *e) {
 }
 
 static void vbl_dispatch_due(void) {
+    if (!vbl_head) return;
+    vbl_adopt_order();
     uint32_t now = plat_ticks();
     for (;;) {
         uint32_t oldest = 0;

@@ -29,6 +29,17 @@ class FuncEmitter:
         self.lines = []
         self.labels = func.labels() | set(func.errors)
         self.uses_tail = False
+        self.mod = an.module_at(func.entry)
+
+    def ax(self, addr):
+        """A guest address as C: relative to the load address inside a code module."""
+        if self.mod and self.mod.base <= addr <= self.mod.end:
+            return f"(mb + {hx(addr - self.mod.base)})"
+        return hx(addr)
+
+    def direct_call(self, target):
+        prefix = "rt_module_base = mb; " if self.mod else ""
+        return f"{prefix}{fname(target)}();"
 
     def tmp(self):
         self.t += 1
@@ -51,7 +62,7 @@ class FuncEmitter:
             bs, is_, iis, od = ea.full
             x = f" + {self.idx(ea)}" if ea.xreg else ""
             if m == "pci":
-                base = hx(ea.addr)
+                base = self.ax(ea.addr)
             elif m == "absidx":
                 base = hx(ea.disp)
             else:
@@ -82,9 +93,9 @@ class FuncEmitter:
             x = f" + {self.idx(ea)}" if ea.xreg else ""
             out.append(f"uint32_t {t} = {hx(ea.disp)}{x};")
         elif m in ("aw", "al", "pcd"):
-            return hx(ea.addr)
+            return self.ax(ea.addr)
         elif m == "pci":
-            out.append(f"uint32_t {t} = {hx(ea.addr)} + {self.idx(ea)};")
+            out.append(f"uint32_t {t} = {self.ax(ea.addr)} + {self.idx(ea)};")
         else:
             raise ValueError(f"no address for {m}")
         return t
@@ -151,7 +162,7 @@ class FuncEmitter:
 
     def fpu_general(self, ins, out):
         fmt, opclass, opmode = ins.extra
-        out.append(f"cpu.fpiar = {hx(ins.addr)};")
+        out.append(f"cpu.fpiar = {self.ax(ins.addr)};")
         if opclass == 3:
             value = f"cpu.fp[{ins.src.reg}]"
             self.fp_store(ins.dst, fmt, value, opmode, out)
@@ -268,13 +279,13 @@ class FuncEmitter:
 
     # ---- instructions ---------------------------------------------------------------
     def call_static(self, target, ret, out, returns=True):
-        out.append(f"PUSH32({hx(ret)});")
+        out.append(f"PUSH32({self.ax(ret)});")
         if target in self.all:
-            out.append(f"{fname(target)}();")
+            out.append(self.direct_call(target))
         else:
-            out.append(f"rt_call({hx(target)});")
+            out.append(f"rt_call({self.ax(target)});")
         if returns:
-            out.append(f"if (cpu.pc != {hx(ret)}) goto resync;")
+            out.append(f"if (cpu.pc != {self.ax(ret)}) goto resync;")
         else:
             out.append("return;")
 
@@ -356,7 +367,7 @@ class FuncEmitter:
             out.append(f"cpu.z = {rv} == {lo} || {rv} == {hi};")
             out.append(f"cpu.c = {lo} <= {hi} ? ({rv} < {lo} || {rv} > {hi}) : ({rv} > {hi} && {rv} < {lo});")
             if op == "chk2":
-                out.append(f"if (cpu.c) {{ rt_fatal_at({hx(ins.addr)}, \"CHK2\"); return; }}")
+                out.append(f"if (cpu.c) {{ rt_fatal_at({self.ax(ins.addr)}, \"CHK2\"); return; }}")
         elif op == "movep":
             dr, ar, disp, tomem = ins.extra
             base = self.tmp()
@@ -504,7 +515,7 @@ class FuncEmitter:
             out.append(f"D({d.reg}) = {op}16({v}, D({d.reg}));")
         elif op in ("divu", "divs"):
             v = self.read(s, 2, out)
-            out.append(f"D({d.reg}) = {op}16({v}, D({d.reg}), {hx(ins.addr)});")
+            out.append(f"D({d.reg}) = {op}16({v}, D({d.reg}), {self.ax(ins.addr)});")
         elif op[:-1] in ("as", "ls", "rox", "ro"):
             fn = op + str(N)
             if s.mode == "imm":
@@ -544,16 +555,16 @@ class FuncEmitter:
             pass
         elif op == "bcc":
             if ins.target <= ins.addr:
-                out.append(f"POLL({hx(ins.addr)});")
+                out.append(f"POLL({self.ax(ins.addr)});")
             out.append(f"if ({CC[ins.cond]}) goto {label(ins.target)};")
         elif op == "bra":
             if ins.target <= ins.addr:
-                out.append(f"POLL({hx(ins.addr)});")
+                out.append(f"POLL({self.ax(ins.addr)});")
             out.append(f"goto {label(ins.target)};")
         elif op == "dbcc":
             r = d.reg
             if ins.target <= ins.addr:
-                out.append(f"POLL({hx(ins.addr)});")
+                out.append(f"POLL({self.ax(ins.addr)});")
             out.append(f"if (!({CC[ins.cond]})) {{ uint32_t c = (D({r}) - 1u) & 0xFFFFu; SETD16({r}, c); "
                        f"if (c != 0xFFFFu) goto {label(ins.target)}; }}")
         elif op == "bsr":
@@ -562,21 +573,21 @@ class FuncEmitter:
             if ins.addr in self.f.switches:
                 self.switch(ins, out)
                 return
-            kind, t = self.an.static_target(d)
+            kind, t = self.an.static_target(d, ins.addr)
             if kind:
                 self.call_static(t, nxt, out, ins.addr not in self.f.nonreturn_calls)
             else:
                 a = self.addr(d, 4, out)
-                out.append(f"PUSH32({hx(nxt)}); rt_call({a}); if (cpu.pc != {hx(nxt)}) goto resync;")
+                out.append(f"PUSH32({self.ax(nxt)}); rt_call({a}); if (cpu.pc != {self.ax(nxt)}) goto resync;")
         elif op == "jmp":
-            kind, t = self.an.static_target(d)
+            kind, t = self.an.static_target(d, ins.addr)
             if kind == "code" and d.mode == "pcd":
                 out.append(f"goto {label(t)};")
             elif kind:
                 if t in self.all:
-                    out.append(f"{fname(t)}(); return;")
+                    out.append(f"{self.direct_call(t)} return;")
                 else:
-                    out.append(f"rt_call({hx(t)}); return;")
+                    out.append(f"rt_call({self.ax(t)}); return;")
             elif ins.addr in self.f.popped_returns:
                 out.append(f"cpu.pc = A({d.reg}); return;")
             else:
@@ -608,7 +619,7 @@ class FuncEmitter:
         elif op == "chk":
             v = self.read(s, sz, out)
             ty = "int16_t" if sz == 2 else "int32_t"
-            out.append(f"if (({ty})D({d.reg}) < 0 || ({ty})D({d.reg}) > ({ty}){v}) rt_fatal_at({hx(ins.addr)}, \"CHK\");")
+            out.append(f"if (({ty})D({d.reg}) < 0 || ({ty})D({d.reg}) > ({ty}){v}) rt_fatal_at({self.ax(ins.addr)}, \"CHK\");")
         elif op in ("divl", "mull"):
             ext = ins.extra
             divisor = self.read(s, 4, out)
@@ -617,11 +628,11 @@ class FuncEmitter:
             is_signed = (ext & 0x800) != 0
             if op == "divl":
                 if is_signed:
-                    out.append(f"if (!{divisor}) rt_fatal_at({hx(ins.addr)}, \"division by zero\");")
+                    out.append(f"if (!{divisor}) rt_fatal_at({self.ax(ins.addr)}, \"division by zero\");")
                     out.append(f"{{ int64_t dv = (int64_t)(int32_t)D({rd}) / (int32_t){divisor}; "
                                f"D({rd}) = (uint32_t)dv; cpu.n = (int32_t)D({rd}) < 0; cpu.z = D({rd}) == 0; cpu.v = 0; cpu.c = 0; }}")
                 else:
-                    out.append(f"if (!{divisor}) rt_fatal_at({hx(ins.addr)}, \"division by zero\");")
+                    out.append(f"if (!{divisor}) rt_fatal_at({self.ax(ins.addr)}, \"division by zero\");")
                     out.append(f"{{ uint64_t dv = (uint64_t)D({rd}) / {divisor}; "
                                f"D({rd}) = (uint32_t)dv; cpu.n = (int32_t)D({rd}) < 0; cpu.z = D({rd}) == 0; cpu.v = dv > 0xFFFFFFFFu; cpu.c = 0; }}")
                 out.append(f"log32(D({rd}));")
@@ -636,30 +647,30 @@ class FuncEmitter:
         elif op in tuple(FPU_MONADIC.values()) + tuple(FPU_DYADIC.values()) + ("fsincos", "ftst"):
             self.fpu_general(ins, out)
         elif op == "fmovecr":
-            out.append(f"cpu.fpiar = {hx(ins.addr)};")
+            out.append(f"cpu.fpiar = {self.ax(ins.addr)};")
             out.append(f"rt_fpu_put({d.reg}, rt_fpu_rom({ins.extra}));")
         elif op == "fbcc":
             if ins.cond not in ("f", "sf"):
                 if ins.target <= ins.addr:
-                    out.append(f"POLL({hx(ins.addr)});")
+                    out.append(f"POLL({self.ax(ins.addr)});")
                 out.append(f"if (rt_fpu_cond({FPU_CONDS.index(ins.cond)})) goto {label(ins.target)};")
         elif op == "fdbcc":
             r = d.reg
             if ins.target <= ins.addr:
-                out.append(f"POLL({hx(ins.addr)});")
+                out.append(f"POLL({self.ax(ins.addr)});")
             cond = FPU_CONDS.index(ins.cond)
             out.append(f"if (!rt_fpu_cond({cond})) {{ uint32_t c = (D({r}) - 1u) & 0xFFFFu; SETD16({r}, c); "
                        f"if (c != 0xFFFFu) goto {label(ins.target)}; }}")
         elif op == "fscc":
             self.write(d, 1, f"(rt_fpu_cond({FPU_CONDS.index(ins.cond)}) ? 0xFFu : 0u)", out)
         elif op == "trap":
-            out.append(f"rt_fatal_at({hx(ins.addr)}, \"TRAP #{ins.extra}\"); return;")
+            out.append(f"rt_fatal_at({self.ax(ins.addr)}, \"TRAP #{ins.extra}\"); return;")
         elif op == "trapv":
-            out.append(f"if (cpu.v) {{ rt_fatal_at({hx(ins.addr)}, \"TRAPV\"); return; }}")
+            out.append(f"if (cpu.v) {{ rt_fatal_at({self.ax(ins.addr)}, \"TRAPV\"); return; }}")
         elif op == "trapcc":
-            out.append(f"if ({CC[ins.cond]}) {{ rt_fatal_at({hx(ins.addr)}, \"TRAPcc {ins.cond}\"); return; }}")
+            out.append(f"if ({CC[ins.cond]}) {{ rt_fatal_at({self.ax(ins.addr)}, \"TRAPcc {ins.cond}\"); return; }}")
         elif op == "ftrapcc":
-            out.append(f"if (rt_fpu_cond({FPU_CONDS.index(ins.cond)})) rt_fatal_at({hx(ins.addr)}, \"FTRAPcc\");")
+            out.append(f"if (rt_fpu_cond({FPU_CONDS.index(ins.cond)})) rt_fatal_at({self.ax(ins.addr)}, \"FTRAPcc\");")
         elif op == "fsave":
             if d.mode == "pd":
                 out.append(f"A({d.reg}) -= 28; rt_fpu_save(A({d.reg}));")
@@ -679,7 +690,7 @@ class FuncEmitter:
         elif op in ("movec", "move_usp"):
             out.append("/* privileged register move ignored */")
         else:
-            out.append(f"rt_fatal_at({hx(ins.addr)}, \"unsupported instruction {op}\"); return;")
+            out.append(f"rt_fatal_at({self.ax(ins.addr)}, \"unsupported instruction {op}\"); return;")
 
     def movem(self, ins, out):
         mask, to_regs = ins.extra
@@ -714,7 +725,7 @@ class FuncEmitter:
     def switch(self, ins, out):
         kind, cases, default, extra = self.f.switches[ins.addr]
         dflt = f"goto {label(default)};" if default is not None else \
-            f"rt_fatal_at({hx(ins.addr)}, \"switch without default\"); return;"
+            f"rt_fatal_at({self.ax(ins.addr)}, \"switch without default\"); return;"
         if kind == "swtr":
             lo, hi = extra
             out.append("int32_t sv = (int16_t)D(0);")
@@ -726,7 +737,7 @@ class FuncEmitter:
         out.append("switch (sv) {")
         for v, t in cases:
             if t is None:
-                out.append(f"case {v}: rt_fatal_at({hx(ins.addr)}, \"null switch case\"); return;")
+                out.append(f"case {v}: rt_fatal_at({self.ax(ins.addr)}, \"null switch case\"); return;")
             else:
                 out.append(f"case {v}: goto {label(t)};")
         out.append(f"default: {dflt}")
@@ -738,6 +749,8 @@ class FuncEmitter:
         L = self.lines
         L.append(f"void {fname(f.entry)}(void)\n{{")
         L.append("    int tail = 0;")
+        if self.mod:
+            L.append("    const uint32_t mb = rt_module_base;  /* where this copy of the module was loaded */")
         addrs = sorted(set(f.insns) | set(f.errors))
         if not addrs or addrs[0] != f.entry:
             L.append(f"    goto {label(f.entry)};")
@@ -745,7 +758,7 @@ class FuncEmitter:
             if a in self.labels:
                 L.append(f"{label(a)}:;")
             if a in f.errors:
-                L.append(f"    rt_fatal_at({hx(a)}, \"{f.errors[a]}\"); return;")
+                L.append(f"    rt_fatal_at({self.ax(a)}, \"{f.errors[a]}\"); return;")
                 continue
             ins = f.insns[a]
             out = []
@@ -764,15 +777,16 @@ class FuncEmitter:
                     L.append(f"    goto {label(nxt)};")
                     self.labels.add(nxt)
                 else:
-                    L.append(f"    rt_fatal_at({hx(nxt)}, \"fell off decoded code\"); return;")
+                    L.append(f"    rt_fatal_at({self.ax(nxt)}, \"fell off decoded code\"); return;")
         # resync: a callee returned somewhere other than its call site (longjmp-like)
         L.append("resync_jmp:")
         L.append("    tail = 1;")
         L.append("resync:")
-        L.append("    switch (cpu.pc) {")
+        L.append("    switch (cpu.pc - mb) {" if self.mod else "    switch (cpu.pc) {")
+        origin = self.mod.base if self.mod else 0
         for a in sorted(self.labels):
             if a in f.insns or a in f.errors:
-                L.append(f"    case {hx(a)}: goto {label(a)};")
+                L.append(f"    case {hx(a - origin)}: goto {label(a)};")
         L.append("    default: break;")
         L.append("    }")
         L.append("    if (tail) rt_tail_jump(cpu.pc);")

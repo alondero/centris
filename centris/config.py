@@ -26,10 +26,20 @@ class Source:
 
 
 @dataclass
+class CodeModule:
+    """Position-independent 68k code that the program loads into the heap and calls."""
+    file: str | None = None         # a file holding the code exactly as the program runs it
+    resource: str | None = None     # or a type of resource in the application
+    ids: list | None = None         # of that type: only these ids (None: all)
+    entries: list = field(default_factory=lambda: [0])
+
+
+@dataclass
 class M68kConfig:
     patches: list = field(default_factory=list)
     switch_helpers: dict | None = None          # None: Aztec C defaults when the program is Aztec C
     extra_entries: list = field(default_factory=list)
+    modules: list = field(default_factory=list)
 
 
 @dataclass
@@ -50,6 +60,7 @@ class Game:
     backend: str
     enhancements_menu: bool
     screen_depth: int
+    null_event_ms: int
     screen: tuple | None             # fixed (width, height) of the simulated Mac screen, or None
     hooks: list
     init: str | None
@@ -91,6 +102,23 @@ def _patches(items, where):
                 raise ConfigError(f"{at}: missing '{key}'")
         out.append(Patch(int(p["address"]), _hex_bytes(p["expect"], at), _hex_bytes(p["replace"], at),
                          p.get("comment", "")))
+    return out
+
+
+def _modules(items, game_dir):
+    out = []
+    for i, item in enumerate(items):
+        at = f"[[m68k.module]][{i}]"
+        _check_keys(item, {"file", "resource", "ids", "entries"}, at)
+        if ("file" in item) == ("resource" in item):
+            raise ConfigError(f"{at}: needs either 'file' or 'resource'")
+        if "ids" in item and "resource" not in item:
+            raise ConfigError(f"{at}: 'ids' goes with 'resource'")
+        if "resource" in item and len(item["resource"]) != 4:
+            raise ConfigError(f"{at}: a resource type has four characters")
+        out.append(CodeModule(os.path.join(game_dir, item["file"]) if "file" in item else None,
+                              item.get("resource"), [int(n) for n in item["ids"]] if "ids" in item else None,
+                              [int(e) for e in item.get("entries", [0])]))
     return out
 
 
@@ -146,7 +174,8 @@ def load(path):
                     _sha256_pin(s["data_sha256"], "data_sha256") if "data_sha256" in s else None)
 
     r = raw.get("runtime", {})
-    _check_keys(r, {"scale", "controls", "backend", "hooks", "init", "enhancements_menu", "screen_depth", "screen"},
+    _check_keys(r, {"scale", "controls", "backend", "hooks", "init", "enhancements_menu", "screen_depth", "screen",
+                    "null_event_ms"},
                 "[runtime]")
     controls = r.get("controls", "classic")
     if controls not in ("classic", "modern"):
@@ -158,6 +187,9 @@ def load(path):
     screen_depth = int(r.get("screen_depth", 32))
     if screen_depth not in (8, 32):
         raise ConfigError("[runtime] screen_depth must be 8 or 32")
+    null_event_ms = int(r.get("null_event_ms", 0))
+    if not 0 <= null_event_ms <= 1000:
+        raise ConfigError("[runtime] null_event_ms must be between 0 and 1000")
 
     screen = None
     if "screen" in r:
@@ -171,7 +203,7 @@ def load(path):
         screen = (screen_w, screen_h)
 
     m = raw.get("m68k", {})
-    _check_keys(m, {"patch", "switch_helpers", "extra_entries"}, "[m68k]")
+    _check_keys(m, {"patch", "switch_helpers", "extra_entries", "module"}, "[m68k]")
     helpers = m.get("switch_helpers")
     if helpers is not None:
         for off, kind in helpers.items():
@@ -179,7 +211,8 @@ def load(path):
                 raise ConfigError(f"[m68k.switch_helpers] {off}: kind must be swtw, swtl or swtr")
         helpers = {int(off, 0): kind for off, kind in helpers.items()}
     m68k = M68kConfig(_patches(m.get("patch", []), "[[m68k.patch]]"), helpers,
-                      [int(e) for e in m.get("extra_entries", [])])
+                      [int(e) for e in m.get("extra_entries", [])],
+                      _modules(m.get("module", []), game_dir))
 
     p = raw.get("ppc", {})
     _check_keys(p, {"patch"}, "[ppc]")
@@ -189,4 +222,5 @@ def load(path):
                 default_save=g.get("default_save", name.replace(" ", "") + ".save"), cpu=cpu,
                 scale=int(r.get("scale", 2)), controls=controls, backend=backend,
                 enhancements_menu=bool(r.get("enhancements_menu", False)), screen_depth=screen_depth,
+                null_event_ms=null_event_ms,
                 screen=screen, hooks=list(r.get("hooks", [])), init=r.get("init"), source=source, m68k=m68k, ppc=ppc)

@@ -4137,6 +4137,10 @@ void t_StdBits(uint32_t op) {
 void t_CopyMask(uint32_t op) {
     (void)op;
     uint32_t dstR = pop_l(), maskR = pop_l(), srcR = pop_l(), dstBits = pop_l(), maskBits = pop_l(), srcBits = pop_l();
+    if (!maskBits) {                    /* Color QuickDraw takes no mask as all of the source */
+        copy_bits_common(srcBits, srcR, dstBits, dstR, 0, 0);
+        return;
+    }
     Surface src = surface_from_bits(srcBits), mask = surface_from_bits(maskBits);
     Rect sr = rd_rect(srcR), mr = rd_rect(maskR), dr = rd_rect(dstR);
     uint32_t port = cur_port_checked();
@@ -5467,6 +5471,10 @@ void t_CopyDeepMask(uint32_t op) {
     int16_t mode = pop_w();
     uint32_t dstR = pop_l(), maskR = pop_l(), srcR = pop_l();
     uint32_t dstBits = pop_l(), maskBits = pop_l(), srcBits = pop_l();
+    if (!maskBits) {
+        copy_bits_common(srcBits, srcR, dstBits, dstR, mode, maskRgn);
+        return;
+    }
     Surface src = surface_from_bits(srcBits), mask = surface_from_bits(maskBits);
     Rect sr = rd_rect(srcR), mr = rd_rect(maskR), dr = rd_rect(dstR);
     uint32_t port = cur_port_checked();
@@ -5900,6 +5908,54 @@ void t_RealColor(uint32_t op) {
     }
     ret_bool(found);
 }
+#define cMatchErr (-150)
+#define cTempMemErr (-151)
+/* PROCEDURE MakeITable(cTabH: CTabHandle; iTabH: ITabHandle; res: INTEGER);
+ * An inverse table gives the nearest colour table index for every colour of `res` bits a channel. */
+void t_MakeITable(uint32_t op) {
+    (void)op;
+    int res = pop_w();
+    uint32_t itab = pop_l(), ctab = pop_l();
+    uint32_t gd = deref(g_cur_gdevice_h ? g_cur_gdevice_h : g_main_gdevice_h);
+    if (!res && gd) res = (int16_t)RD16(gd + 10);
+    if (!itab && gd) itab = RD32(gd + 6);
+    if (!ctab && gd && RD32(gd + 22)) ctab = RD32(deref(RD32(gd + 22)) + 42);
+    if (res < 3 || res > 5 || !itab || !ctab || !deref(ctab)) {
+        WR16(LM_QDErr, (uint16_t)cMatchErr);
+        return;
+    }
+    uint32_t size = 1u << (3 * res);
+    mm_set_handle_size(itab, 6 + size);
+    uint32_t tab = deref(itab), ct = deref(ctab);
+    if (mm_handle_size(itab) < 6 + size || !tab) {
+        WR16(LM_QDErr, (uint16_t)cTempMemErr);
+        return;
+    }
+    int n = (int16_t)RD16(ct + 6) + 1, device = (RD16(ct + 4) & 0x8000) != 0;
+    if (n > 256) n = 256;
+    WR32(tab, RD32(ct));
+    WR16(tab + 4, (uint16_t)res);
+    int max = (1 << res) - 1;
+    for (uint32_t i = 0; i < size; i++) {
+        int want[3] = {(int)(i >> (2 * res)) & max, (int)(i >> res) & max, (int)i & max};
+        int best = 0;
+        int64_t best_d = INT64_MAX;
+        for (int k = 0; k < n && best_d; k++) {
+            uint32_t e = ct + 8 + 8 * (uint32_t)k;
+            int64_t d = 0;
+            for (int c = 0; c < 3; c++) {
+                int64_t delta = (int64_t)RD16(e + 2 + 2 * (uint32_t)c) - want[c] * 65535 / max;
+                d += delta * delta;
+            }
+            if (d < best_d) {
+                best_d = d;
+                best = device ? k : RD16(e) & 0xFF;
+            }
+        }
+        WR8(tab + 6 + i, best);
+    }
+    WR16(LM_QDErr, noErr);
+}
 void t_GetSubTable(uint32_t op) {
     (void)op;
     uint32_t targetTbl = pop_l();
@@ -5937,7 +5993,12 @@ void t_GetSubTable(uint32_t op) {
     }
 }
 void t_UpdatePixMap(uint32_t op) { (void)op; pop_l(); }
-void t_QDError(uint32_t op) { (void)op; ret_w(0); }
+/* Few calls here can fail, so few set the error: report it once rather than after every later call. */
+void t_QDError(uint32_t op) {
+    (void)op;
+    ret_w(RD16(LM_QDErr));
+    WR16(LM_QDErr, noErr);
+}
 void t_SetStdCProcs(uint32_t op) {
     (void)op;
     uint32_t p = pop_l();
@@ -7640,6 +7701,7 @@ void qd_register(void) {
     TB(0xAA35, t_InvertColor);
     TB(0xAA36, t_RealColor);
     TB(0xAA37, t_GetSubTable);
+    TB(0xAA39, t_MakeITable);
     TB(0xAA38, t_UpdatePixMap);
     TB(0xAA3F, t_SetEntries);
     TB(0xAA40, t_QDError);

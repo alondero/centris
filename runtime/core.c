@@ -153,6 +153,7 @@ void rt_fatal(const char *fmt, ...) {
     fputc('\n', stderr);
     rt_dump_cpu();
     fflush(stderr);
+    rsrc_forget_app_changes();
     plat_shutdown();
     exit(3);
 }
@@ -252,6 +253,8 @@ uint32_t sys_alloc(uint32_t size) {
     return p;
 }
 
+enum { SOUND_BUFFER_WORDS = 370 };
+
 /* ---- startup ---------------------------------------------------------------------- */
 static void init_lowmem(void) {
     WR32(LM_CurrentA5, LAYOUT_A5);
@@ -277,10 +280,15 @@ static void init_lowmem(void) {
     WR16(LM_FSFCBLen, 94);
     WR16(LM_SysEvtMask, 0xFFEF);
     WR32(LM_ROMBase, 0x00F80000);
+    /* The sound hardware's buffer: nothing plays it, but drivers written to the metal fill it. */
+    uint32_t sound = sys_alloc(SOUND_BUFFER_WORDS * 2);
+    for (uint32_t i = 0; i < SOUND_BUFFER_WORDS; i++) WR8(sound + 2 * i, 0x80);
+    WR32(LM_SoundBase, sound);
+    WR8(LM_SdVolume, 7); /* programs that mix their own sound are silent at volume 0 */
 }
 
 void rt_init(bool headless, int scale, const char *script) {
-    mem = (uint8_t *)calloc(LAYOUT_PIXELS_END + 64, 1);
+    mem = (uint8_t *)calloc((size_t)ADDR_MASK_32 + 1 + 64, 1);
     if (!mem) {
         fprintf(stderr, "out of memory\n");
         exit(1);

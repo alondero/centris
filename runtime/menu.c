@@ -685,7 +685,7 @@ static uint32_t mdef_entry(uint32_t m) {
 
 static void mdef_call(uint32_t entry, int msg, uint32_t menu, uint32_t rectp, uint32_t hit,
                       uint32_t whichp) {
-    guest_call(entry, 'V', "WLLLL", (uint32_t)(uint16_t)msg, menu, rectp, hit, whichp);
+    guest_call(rt_def_code(entry), 'V', "WLLLL", (uint32_t)(uint16_t)msg, menu, rectp, hit, whichp);
 }
 
 typedef struct {

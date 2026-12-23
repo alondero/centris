@@ -488,6 +488,56 @@ static int mem_text_width(uint32_t addr, int n) {
     return port_text_width(cur(), buf, n);
 }
 
+/* ---- Script Manager line layout, for the Roman script ---- */
+int text_visible_length(uint32_t text, int n) {
+    while (n > 0 && (RD8(text + n - 1) == ' ' || RD8(text + n - 1) == '\r')) n--;
+    return n;
+}
+
+/* Draws text widened by slop pixels, shared out among its spaces. */
+void text_draw_justified(uint32_t text, int n, int slop) {
+    uint32_t port = cur(), extra = RD32(port + PORT_SPEXTRA);
+    int spaces = 0, seen = 0, from = 0;
+    for (int i = 0; i < n; i++) spaces += RD8(text + i) == ' ';
+    for (int i = 0; i < n; i++) {
+        if (RD8(text + i) != ' ') continue;
+        int share = slop * (seen + 1) / spaces - slop * seen / spaces;
+        seen++;
+        WR32(port + PORT_SPEXTRA, extra + ((uint32_t)share << 16));
+        draw_mem_text(text + from, i + 1 - from);
+        from = i + 1;
+    }
+    WR32(port + PORT_SPEXTRA, extra);
+    draw_mem_text(text + from, n - from);
+}
+
+/* Where the line that starts at from has to end so as to fit in *width pixels. A word that does
+ * not fit is split only at the start of a line. Text that all fits takes its width from *width. */
+int text_line_break(uint32_t text, int from, int to, int line_start, int *width, int *end) {
+    int w = 0, word_end = -1;
+    for (int i = from; i < to; i++) {
+        int ch = RD8(text + i);
+        if (ch == '\r') {
+            *end = i + 1;
+            return TEXT_BREAK_WORD;
+        }
+        w += mem_text_width(text + i, 1);
+        if (ch == ' ') {
+            word_end = i + 1;                       /* spaces may hang over the edge */
+        } else if (w > *width) {
+            if (word_end < 0 && line_start) {
+                *end = i > from ? i : from + 1;
+                return TEXT_BREAK_CHAR;
+            }
+            *end = word_end < 0 ? from : word_end;
+            return TEXT_BREAK_WORD;
+        }
+    }
+    *width -= w;
+    *end = to;
+    return TEXT_BREAK_OVERFLOW;
+}
+
 void t_DrawChar(uint32_t op) { (void)op; uint8_t ch = (uint8_t)pop_char(); port_draw_text(cur(), &ch, 1); }
 void t_DrawString(uint32_t op) { (void)op; uint32_t s = pop_l(); draw_mem_text(s + 1, RD8(s)); }
 void t_DrawText(uint32_t op) {

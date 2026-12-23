@@ -1,5 +1,9 @@
 /* Resource Manager over the application's embedded resource fork, host-synthesised "System
- * file" resources, and external classic Mac resource files opened by the game. */
+ * file" resources, and external classic Mac resource files opened by the game.
+ *
+ * Programs also write to their own file (a serial number, preferences, high scores). The embedded
+ * fork cannot change, so what the program adds, changes or removes there goes to an overlay, a
+ * resource file in the data folder that is merged over the embedded fork at the next start. */
 #include "runtime.h"
 
 typedef struct {
@@ -13,6 +17,7 @@ typedef struct {
     uint32_t handle;
     int system;
     int file_ref;
+    int changed;            /* of the application's file: differs from the embedded fork */
 } RsrcEntry;
 
 #define MAX_RESFILES 16
@@ -29,6 +34,11 @@ static int nentries, capentries;
 static ResFile resfiles[MAX_RESFILES];
 static int16_t cur_ref = 1;
 static int res_load = 1;
+
+/* Resources of the embedded fork that the program removed, and whether the overlay needs saving. */
+static struct { uint32_t type; int16_t id; } *app_removed;
+static int napp_removed;
+static int app_dirty;
 
 static uint32_t be32(const uint8_t *p) { return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3]; }
 static uint16_t be16(const uint8_t *p) { return (uint16_t)((p[0] << 8) | p[1]); }
@@ -58,6 +68,7 @@ static ResFile *resfile_of(int16_t ref) {
 }
 
 static void mark_dirty(int16_t ref) {
+    if (ref < 2) app_dirty = 1;
     ResFile *rf = resfile_of(ref);
     if (rf) rf->dirty = 1;
 }
@@ -74,7 +85,7 @@ static void remove_entries_for_file(int16_t ref) {
 }
 
 static void sync_entry_from_handle(RsrcEntry *e) {
-    if (!e->owned || !e->file_ref || !e->handle) return;
+    if (!e->handle || !(e->file_ref ? e->owned != NULL : e->changed)) return;
     uint32_t sz = mm_handle_size(e->handle);
     uint32_t p = RD32(e->handle);
     if (sz != e->len || (sz && p && memcmp(e->data, mem + p, sz) != 0)) {
@@ -88,9 +99,14 @@ static void sync_entry_from_handle(RsrcEntry *e) {
     }
 }
 
+/* Is this entry written to the resource file `ref`? Reference 1, the application, is its overlay. */
+static int written_to(const RsrcEntry *e, int16_t ref) {
+    return ref < 2 ? !e->file_ref && !e->system && e->changed : e->file_ref == ref;
+}
+
 static void sync_file_handles(int16_t ref) {
     for (int i = 0; i < nentries; i++)
-        if (entries[i].file_ref == ref) sync_entry_from_handle(&entries[i]);
+        if (written_to(&entries[i], ref)) sync_entry_from_handle(&entries[i]);
 }
 
 /* ---- resource file format ------------------------------------------------------- */
@@ -156,7 +172,7 @@ static int write_file_entries(const char *path, int16_t ref) {
     sync_file_handles(ref);
     int nent = 0;
     for (int i = 0; i < nentries; i++)
-        if (entries[i].file_ref == ref) nent++;
+        if (written_to(&entries[i], ref)) nent++;
     int *idx = (int *)malloc(sizeof(int) * (nent ? nent : 1));
     uint32_t *doffs = (uint32_t *)malloc(sizeof(uint32_t) * (nent ? nent : 1));
     int *nameoffs = (int *)malloc(sizeof(int) * (nent ? nent : 1));
@@ -170,7 +186,7 @@ static int write_file_entries(const char *path, int16_t ref) {
     int k = 0, ntypes = 0;
     for (int i = 0; i < nentries; i++) {
         RsrcEntry *e = &entries[i];
-        if (e->file_ref != ref) continue;
+        if (!written_to(e, ref)) continue;
         idx[k] = i;
         doffs[k] = (uint32_t)data.len;
         if (!buf32(&data, e->len) || (e->len && !bufbytes(&data, e->data, e->len))) goto fail;
@@ -327,6 +343,9 @@ void rsrc_add_system(uint32_t type, int16_t id, const uint8_t *data, uint32_t le
     e->file_ref = 0;
 }
 
+static void app_load_changes(void);
+static void app_save_at_exit(void);
+
 void rsrc_init(void) {
     const uint8_t *f = rt_rsrc_fork;
     uint32_t data_off = be32(f), map_off = be32(f + 4);
@@ -357,6 +376,106 @@ void rsrc_init(void) {
             }
         }
     }
+    app_load_changes();
+    atexit(app_save_at_exit);
+}
+
+/* ---- the application's own changes ------------------------------------------------------- */
+#define REMOVED_LIST FOURCC('R', 'm', 'v', 'd')     /* in the overlay: type and ID of each removed resource */
+
+static void app_overlay_path(char *out, int max) {
+    char name[64], data[RT_PATH_MAX];
+    snprintf(name, sizeof name, "%s", rt_game.name ? rt_game.name : "Application");
+    for (char *c = name; *c; c++)
+        if (strchr("/\\:*?\"<>|", *c)) *c = '_';
+    snprintf(data, sizeof data, "%s%c%s", plat_data_dir(), RT_PATH_SEP, name);
+    host_resource_sidecar_path(data, out, max);
+}
+
+static void app_note_removed(uint32_t type, int16_t id, int removed) {
+    for (int i = 0; i < napp_removed; i++)
+        if (app_removed[i].type == type && app_removed[i].id == id) {
+            if (!removed) app_removed[i] = app_removed[--napp_removed];
+            return;
+        }
+    if (!removed) return;
+    void *grown = realloc(app_removed, sizeof *app_removed * (size_t)(napp_removed + 1));
+    if (!grown) return;
+    app_removed = grown;
+    app_removed[napp_removed].type = type;
+    app_removed[napp_removed++].id = id;
+}
+
+static int app_save_changes(void) {
+    char path[RT_PATH_MAX + 64];
+    app_overlay_path(path, sizeof path);
+    if (napp_removed) {
+        RsrcEntry *e = add_entry();
+        e->type = REMOVED_LIST;
+        e->changed = 1;
+        e->len = 6 * (uint32_t)napp_removed;
+        e->owned = (uint8_t *)malloc(e->len);
+        e->data = e->owned;
+        for (int i = 0; e->owned && i < napp_removed; i++) {
+            uint8_t *p = e->owned + 6 * i;
+            for (int k = 0; k < 4; k++) p[k] = (uint8_t)(app_removed[i].type >> (24 - 8 * k));
+            p[4] = (uint8_t)(app_removed[i].id >> 8);
+            p[5] = (uint8_t)app_removed[i].id;
+        }
+        if (!e->owned) e->len = 0;
+    }
+    int ok = write_file_entries(path, 1);
+    if (napp_removed) free_entry_data(&entries[--nentries]);
+    if (ok) app_dirty = 0;
+    return ok;
+}
+
+static void app_save_at_exit(void) {
+    if (app_dirty) app_save_changes();
+}
+
+void rsrc_forget_app_changes(void) { app_dirty = 0; }
+
+static void app_drop(uint32_t type, int16_t id) {
+    for (int i = 0; i < nentries; i++)
+        if (!entries[i].file_ref && !entries[i].system && entries[i].type == type && entries[i].id == id) {
+            free_entry_data(&entries[i]);
+            entries[i] = entries[--nentries];
+            return;
+        }
+}
+
+static void app_load_changes(void) {
+    enum { OVERLAY_REF = MAX_RESFILES + 2 };        /* a reference no open file has */
+    char path[RT_PATH_MAX + 64];
+    app_overlay_path(path, sizeof path);
+    int first = nentries;
+    if (!load_resource_file(path, OVERLAY_REF)) return;
+    int n = nentries - first;
+    RsrcEntry *loaded = (RsrcEntry *)malloc(sizeof *loaded * (size_t)(n ? n : 1));
+    if (!loaded) return;
+    memcpy(loaded, entries + first, sizeof *loaded * (size_t)n);
+    nentries = first;
+    for (int i = 0; i < n; i++) {
+        RsrcEntry *e = &loaded[i];
+        if (e->type == REMOVED_LIST) {
+            for (uint32_t k = 0; k + 6 <= e->len; k += 6) {
+                uint32_t type = be32(e->data + k);
+                int16_t id = (int16_t)be16(e->data + k + 4);
+                app_drop(type, id);
+                app_note_removed(type, id, 1);
+            }
+            free_entry_data(e);
+        }
+    }
+    for (int i = 0; i < n; i++) {
+        if (loaded[i].type == REMOVED_LIST) continue;
+        app_drop(loaded[i].type, loaded[i].id);
+        loaded[i].file_ref = 0;
+        loaded[i].changed = 1;
+        *add_entry() = loaded[i];
+    }
+    free(loaded);
 }
 
 static RsrcEntry *find_in_file(int16_t ref, uint32_t type, int16_t id) {
@@ -390,6 +509,22 @@ static RsrcEntry *find_handle(uint32_t h) {
     for (int i = 0; i < nentries; i++)
         if (entries[i].handle == h) return &entries[i];
     return NULL;
+}
+
+/* An application resource the program changes stops being a view of the embedded fork. */
+/* The master pointer's block of a resource if it is already in memory; never loads it. */
+uint32_t rsrc_loaded_data(uint32_t type, int16_t id) {
+    RsrcEntry *e = find(type, id);
+    return e && e->handle ? RD32(e->handle) : 0;
+}
+
+static void own_entry(RsrcEntry *e) {
+    e->changed = 1;
+    if (e->owned) return;
+    e->owned = (uint8_t *)malloc(e->len ? e->len : 1);
+    if (!e->owned) rt_fatal("out of memory for a changed resource");
+    if (e->len) memcpy(e->owned, e->data, e->len);
+    e->data = e->owned;
 }
 
 static void set_res_err(int e) { WR16(LM_ResErr, (uint16_t)e); }
@@ -483,17 +618,23 @@ int rsrc_info_by_handle(uint32_t h, uint32_t *type, int16_t *id) {
 }
 
 /* ---- traps ------------------------------------------------------------------------- */
+static void ret_traced(uint32_t type, int16_t id, uint32_t h) {
+    if (rt_trace_traps)
+        rt_log("  resource '%c%c%c%c' %d file %d -> %08X", type >> 24, (type >> 16) & 0xFF, (type >> 8) & 0xFF,
+               type & 0xFF, id, cur_ref, h);
+    ret_l(h);
+}
 void t_GetResource(uint32_t op) {
     (void)op;
     int16_t id = pop_w();
     uint32_t type = pop_l();
-    ret_l(rsrc_get(type, id));
+    ret_traced(type, id, rsrc_get(type, id));
 }
 void t_Get1Resource(uint32_t op) {
     (void)op;
     int16_t id = pop_w();
     uint32_t type = pop_l();
-    ret_l(rsrc_get1(type, id));
+    ret_traced(type, id, rsrc_get1(type, id));
 }
 void t_GetNamedResource(uint32_t op) {
     (void)op;
@@ -634,7 +775,16 @@ void t_GetResAttrs(uint32_t op) {
     (void)op;
     uint32_t h = pop_l();
     RsrcEntry *e = find_handle(h);
+    set_res_err(e ? noErr : resNotFound);
     ret_w(e ? e->attrs : 0);
+}
+/* PROCEDURE SetResAttrs(theResource: Handle; attrs: INTEGER); */
+void t_SetResAttrs(uint32_t op) {
+    (void)op;
+    uint16_t attrs = pop_uw();
+    RsrcEntry *e = find_handle(pop_l());
+    if (e) e->attrs = (uint8_t)attrs;       /* saved only with a changed resource, as on a Mac */
+    set_res_err(e ? noErr : resNotFound);
 }
 
 static int open_resource_file(const char *path) {
@@ -651,7 +801,9 @@ static int open_resource_file(const char *path) {
     for (int i = 0; i < MAX_RESFILES; i++)
         if (!resfiles[i].used) { slot = i; break; }
     if (slot < 0) return -42;
-    int16_t ref = (int16_t)(slot + 2);
+    /* References are offsets in the table of 94-byte file control blocks. The first block, reference 2,
+     * is the System file's, and programs that check for it refuse to write there. */
+    int16_t ref = (int16_t)(2 + 94 * (slot + 1));
     if (!load_resource_file(path, ref)) return ioErr;
     ResFile *rf = &resfiles[slot];
     memset(rf, 0, sizeof *rf);
@@ -715,9 +867,15 @@ static void open_resource_result(int ref) {
 }
 
 static void open_named_resource_file(uint32_t pname, int16_t vref, int32_t dirID) {
-    char name[256], data[RT_PATH_MAX], path[RT_PATH_MAX + 64];
+    char name[256], data[RT_PATH_MAX], path[RT_PATH_MAX + 64] = "", own[RT_PATH_MAX + 64];
     pstr_to_c(pname, name, sizeof name);
     int err = resolve_resource_fork(vref, dirID, name, data, sizeof data, path, sizeof path);
+    app_overlay_path(own, sizeof own);
+    if (!rt_stricmp(path, own)) {           /* the program's own file is always open */
+        cur_ref = 1;
+        open_resource_result(1);
+        return;
+    }
     if (err != noErr) { open_resource_result(err); return; }
     open_resource_result(open_resource_file(path));
 }
@@ -780,6 +938,10 @@ void t_HCreateResFile(uint32_t op) {
 void t_UpdateResFile(uint32_t op) {
     (void)op;
     int16_t ref = pop_w();
+    if (ref == 1) {
+        set_res_err(!app_dirty || app_save_changes() ? noErr : ioErr);
+        return;
+    }
     ResFile *rf = resfile_of(ref);
     if (!rf) { set_res_err(rfNumErr); return; }
     if (!write_file_entries(rf->path, ref)) { set_res_err(ioErr); return; }
@@ -793,7 +955,7 @@ void t_AddResource(uint32_t op) {
     int16_t id = pop_w();
     uint32_t type = pop_l();
     uint32_t h = pop_l();
-    if (cur_ref < 2) { set_res_err(rfNumErr); return; }
+    int16_t ref = cur_ref < 2 ? 0 : cur_ref;
     uint8_t *data = NULL;
     uint32_t len = 0;
     if (h) {
@@ -811,7 +973,7 @@ void t_AddResource(uint32_t op) {
     /* Replace an existing resource with the same type and ID in this file. */
     for (int i = 0; i < nentries;) {
         RsrcEntry *old = &entries[i];
-        if (old->file_ref == cur_ref && old->type == type && old->id == id) {
+        if (old->file_ref == ref && !old->system && old->type == type && old->id == id) {
             free_entry_data(old);
             entries[i] = entries[--nentries];
         } else {
@@ -827,8 +989,11 @@ void t_AddResource(uint32_t op) {
     e->owned = data;
     e->data = data;
     e->handle = h;
-    e->file_ref = cur_ref;
-    mark_dirty(cur_ref);
+    e->file_ref = ref;
+    e->changed = !ref;
+    if (h) mm_set_state(h, mm_get_state(h) | 0x20);
+    if (!ref) app_note_removed(type, id, 0);
+    mark_dirty(ref);
     set_res_err(noErr);
 }
 
@@ -838,11 +1003,14 @@ void t_RmveResource(uint32_t op) {
     RsrcEntry *e = find_handle(h);
     if (!e) { set_res_err(-192); return; }
     int16_t ref = e->file_ref;
+    if (e->system) { set_res_err(-196); return; }       /* rmvResFailed */
+    if (!ref) app_note_removed(e->type, e->id, 1);
+    mm_set_state(h, mm_get_state(h) & ~0x20);
     free_entry_data(e);
     int idx = (int)(e - entries);
     if (idx != nentries - 1) entries[idx] = entries[nentries - 1];
     nentries--;
-    if (ref) mark_dirty(ref);
+    mark_dirty(ref);
     set_res_err(noErr);
 }
 
@@ -853,9 +1021,14 @@ void t_SetResInfo(uint32_t op) {
     uint32_t h = pop_l();
     RsrcEntry *e = find_handle(h);
     if (!e) { set_res_err(resNotFound); return; }
+    if (!e->file_ref && !e->system) {
+        app_note_removed(e->type, e->id, 1);
+        app_note_removed(e->type, id, 0);
+        own_entry(e);
+    }
     e->id = id;
     if (pname) pstr_to_c(pname, e->name, sizeof e->name);
-    if (e->file_ref) mark_dirty(e->file_ref);
+    if (!e->system) mark_dirty(e->file_ref);
     set_res_err(noErr);
 }
 
@@ -864,8 +1037,9 @@ void t_ChangedResource(uint32_t op) {
     uint32_t h = pop_l();
     RsrcEntry *e = find_handle(h);
     if (!e) { set_res_err(resNotFound); return; }
+    if (!e->file_ref && !e->system) own_entry(e);
     sync_entry_from_handle(e);
-    if (e->file_ref) mark_dirty(e->file_ref);
+    if (!e->system) mark_dirty(e->file_ref);
     set_res_err(noErr);
 }
 
@@ -875,6 +1049,10 @@ void t_WriteResource(uint32_t op) {
     RsrcEntry *e = find_handle(h);
     if (!e) { set_res_err(resNotFound); return; }
     sync_entry_from_handle(e);
+    if (!e->file_ref && e->changed) {
+        set_res_err(app_save_changes() ? noErr : ioErr);
+        return;
+    }
     ResFile *rf = resfile_of(e->file_ref);
     if (rf && !write_file_entries(rf->path, e->file_ref)) { set_res_err(ioErr); return; }
     if (rf) rf->dirty = 0;
@@ -903,6 +1081,7 @@ void rsrc_register(void) {
     TB(0xA993, t_SetResPurge);
     TB(0xA9A8, t_GetResInfo);
     TB(0xA9A6, t_GetResAttrs);
+    TB(0xA9A7, t_SetResAttrs);
     TB(0xA997, t_OpenResFile);
     TB(0xA81A, t_HOpenResFile);
     TB(0xA81B, t_HCreateResFile);

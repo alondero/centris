@@ -50,7 +50,7 @@ void ppc_custom_X2Fix(void) { ppc.r[3] = fixmath_x2fix(ppc_fd(1)); }
 void ppc_custom_Frac2X(void) { ppc_fs(1, (double)(int32_t)ppc.r[3] / 1073741824.0); }
 void ppc_custom_X2Frac(void) { ppc.r[3] = fixmath_x2frac(ppc_fd(1)); }
 
-void ppc_custom_SndSoundManagerVersion(void) { ppc.r[3] = 0x00030001u; }
+void ppc_custom_SndSoundManagerVersion(void) { ppc.r[3] = SOUND_VERSION; }
 
 /* ---- memory manager -------------------------------------------------------------- */
 void ppc_custom_NewPtr(void) {
@@ -625,7 +625,7 @@ void ppc_custom_PrValidate(void) { ppc.r[3] = 0; }
 void ppc_custom_PrJobDialog(void) { ppc.r[3] = 0; }
 void ppc_custom_PrError(void) { ppc.r[3] = 0; }
 void ppc_custom_PrintDefault(void) {}
-void ppc_custom_PrDefault(void) {}
+void ppc_custom_PrDefault(void) { print_default_record(ppc.r[3]); }
 
 /* ---- AppleEvents (never delivered in the port) ----------------------------------- */
 void ppc_custom_AEInstallEventHandler(void) { ppc.r[3] = 0; }

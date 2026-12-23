@@ -67,6 +67,8 @@ Recompiler errors at this stage are about code it could not follow:
 | --- | --- |
 | `the program continued at …, which was not recompiled` at run time | A computed jump the analysis could not follow; `centris survey` lists them. Extend the jump-table recognition in `centris/m68k/analyze.py`, or add the address to `[m68k] extra_entries` |
 | `call to unknown code address` at run time | A function reached only through a pointer. Add its address to `[m68k] extra_entries` |
+| `call to unknown code address …, offset … of a …-byte memory block` | Code the program loaded or unpacked into the heap itself, such as a sound driver. The run saved the block; keep that file in the project and name it, with the offset as an entry, in a `[[m68k.module]]` (or name the resource type if the code is a plain resource) |
+| Animation, messages or a demo race in a window but not in scripts | The program counts passes of its event loop. Set `[runtime] null_event_ms` |
 | 68k: the code after a `switch` runs wild | A compiler `switch` helper followed by an inline table. Add it to `[m68k.switch_helpers]` |
 | PowerPC: `cannot resolve switch at …` | A jump-table shape the analysis does not know yet; extend `_analyse_switches` in `centris/ppc/analyze.py` |
 | `unimplemented toolbox trap A9xx (Name)` / `unimplemented import Name` | Implement it (step 6) |
@@ -90,6 +92,7 @@ A script is a text file, one command per line. Times are in ticks (1/60 s) of th
 | `dumpwindows FILE.txt` | describe the native and Mac windows (windowed runs) |
 | `dumpmenus FILE.txt` | list the menu bar: every menu id, item number, title, state and key, for the `menu` command (works headless) |
 | `waitpixel X Y RRGGBB [TIMEOUT]`, `waitdialog W H [TIMEOUT]` | wait for something to appear |
+| `pace MICROSECONDS` | virtual time one Toolbox call takes in a headless run (default 1000); lower it, to 20 for example, when a program makes thousands of calls a frame and lags behind its events |
 | `watchpixel X Y`, `watchpixel off` | log every system call that changes this screen pixel, and whether it drew it or only changed its colour table entry |
 | `trace N` | switch the trap trace on (1) or off (0) from here |
 | `quit` | end the run |

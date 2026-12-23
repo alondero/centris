@@ -77,6 +77,11 @@ void ctl_dispose_all(uint32_t w);
 /* dialogs */
 int dialog_is(uint32_t w);
 void dialog_draw(uint32_t w);
+int dialog_draw_te(uint32_t te);    /* redraw the edit item a dialog's textH is on; 0 for any other record */
+uint32_t te_new_shared(uint32_t port, Rect box, uint32_t text);
+void te_share(uint32_t h, Rect box, uint32_t text);
+void te_set_selection(uint32_t h, int start, int end);
+void te_selection(uint32_t h, int *start, int *end);
 
 /* events (event.c) */
 int ev_get(uint16_t mask, uint32_t ev, int remove);
@@ -114,6 +119,12 @@ int wm_track_goaway(uint32_t w);
  * it would be seen at global (h, v) */
 uint32_t wm_content_pixel(uint32_t w, int h, int v);
 uint32_t wm_screen_pixel(int h, int v);
+
+/* A program that writes to the screen itself: between open and close the display draw page holds the
+ * whole screen, and what the program changes in it goes to the windows it is in. */
+void wm_screen_open(void);
+void wm_screen_close(void);
+void wm_screen_sync(void);      /* pass on what has changed so far, if the screen is open */
 
 /* test hook: one line per Mac window, including the virtual background window */
 void wm_debug_dump(FILE *f);

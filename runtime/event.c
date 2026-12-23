@@ -25,6 +25,7 @@ uint32_t rt_mactime(void) {
 
 void ticks_update(void) {
     uint32_t t = plat_ticks();
+    if (t != RD32(LM_Ticks)) wm_screen_sync();
     WR32(LM_Ticks, t);
     display_tick(t);
     WR32(LM_Time, rt_mactime());
@@ -60,6 +61,20 @@ static void write_event(uint32_t ev, int what, uint32_t msg, Point where, uint16
     WR16(ev + 14, mods);
 }
 
+/* An event queue element (EvQEl): qLink, qType, then the event record. */
+enum { EVQEL_SIZE = 22, EVQ_TYPE = 4, EVQ_RECORD = 6 };
+
+/* The program may have rewritten the element of an event it posted. */
+static void refresh_posted(HostEvent *e) {
+    if (!e->element) return;
+    uint32_t r = e->element + EVQ_RECORD;
+    e->what = RD16(r) & 0xF;
+    e->message = RD32(r + 2);
+    e->where.v = (int16_t)RD16(r + 10);
+    e->where.h = (int16_t)RD16(r + 12);
+    e->modifiers = (uint16_t)RD16(r + 14);
+}
+
 /* returns 1 and fills ev if an event matching mask is available */
 int ev_get(uint16_t mask, uint32_t ev, int remove) {
     drain_host();
@@ -70,6 +85,7 @@ int ev_get(uint16_t mask, uint32_t ev, int remove) {
         return 1;
     }
     for (int i = 0; i < neq; i++) {
+        refresh_posted(&eq[i]);
         if (!(mask & (1 << eq[i].what))) continue;
         HostEvent e = eq[i];
         if (remove) {
@@ -79,6 +95,7 @@ int ev_get(uint16_t mask, uint32_t ev, int remove) {
         if (e.what == evKeyDown) rt_lag("game-key msg=%08X", e.message);
         if (e.what == evMouseDown) wm_note_mouse_down(&e);
         write_event(ev, e.what, e.message, e.where, e.modifiers);
+        if (e.element) WR32(ev + 6, RD32(e.element + EVQ_RECORD + 6));
         return 1;
     }
     if (mask & (1 << evAutoKey)) {
@@ -96,13 +113,29 @@ int ev_get(uint16_t mask, uint32_t ev, int remove) {
     return 0;
 }
 
+/* No event: keep a program that paces itself by its event loop to the rate its game.toml asks for. */
+static int wait_out_null_event(uint16_t mask, uint32_t ev) {
+    static uint64_t last_us;
+    if (rt_game.null_event_ms <= 0) return 0;
+    uint64_t until = last_us + (uint64_t)rt_game.null_event_ms * 1000;
+    int got = 0;
+    for (uint64_t now; !got && (now = plat_microseconds()) < until;) {
+        int left = (int)((until - now + 999) / 1000);
+        plat_pump(left > 5 ? 5 : left);
+        ticks_update();
+        got = ev_get(mask, ev, 1);
+    }
+    last_us = plat_microseconds();
+    return got;
+}
+
 int ev_wait(uint16_t mask, uint32_t ev, uint32_t sleep_ticks) {
     uint32_t until = plat_ticks() + sleep_ticks;
     for (;;) {
         ticks_update();
         if (ev_get(mask, ev, 1)) return 1;
         uint32_t now = plat_ticks();
-        if (now >= until) return 0;
+        if (now >= until) return wait_out_null_event(mask, ev);
         uint32_t left = until - now;
         plat_pump((int)(left * 1000 / 60 > 20 ? 20 : left * 1000 / 60 + 1));
         sound_idle();
@@ -117,7 +150,7 @@ void t_GetNextEvent(uint32_t op) {
     uint16_t mask = (uint16_t)pop_w();
     plat_pump(0);
     sound_idle();
-    int got = ev_get(mask, ev, 1);
+    int got = ev_get(mask, ev, 1) || wait_out_null_event(mask, ev);
     if (!got) idle(16);
     ret_bool(got);
 }
@@ -167,13 +200,31 @@ void t_FlushEvents(uint32_t op) {
     D(0) = 0;
 }
 
+/* PostEvent, and PPostEvent, which also returns the queue element in A0. */
 void t_PostEvent(uint32_t op) {
-    (void)op;
-    if (neq < EQ_MAX) {
-        HostEvent e = {(int)(A(0) & 0xFFFF), D(0), plat_mouse(), plat_modifiers()};
-        eq[neq++] = e;
+    static uint32_t elements;
+    static int next;
+    uint16_t what = (uint16_t)A(0) & 0xF;
+    if (!(RD16(LM_SysEvtMask) & (1 << what))) {
+        D(0) = 1;                                               /* evtNotEnb */
+        if (op & 0x100) A(0) = 0;
+        return;
     }
+    if (!elements) elements = mm_new_ptr(EQ_MAX * 24);
+    if (neq == EQ_MAX) {                                        /* the oldest event gives way */
+        memmove(&eq[0], &eq[1], sizeof(HostEvent) * (EQ_MAX - 1));
+        neq--;
+    }
+    uint32_t element = elements + 24u * (uint32_t)next;
+    next = (next + 1) % EQ_MAX;
+    memset(mem + element, 0, EVQEL_SIZE);
+    WR16(element + EVQ_TYPE, 4);                                /* evType */
+    write_event(element + EVQ_RECORD, what, D(0), plat_mouse(), plat_modifiers());
+    HostEvent e = {.what = what, .element = element};
+    refresh_posted(&e);
+    eq[neq++] = e;
     D(0) = 0;
+    if (op & 0x100) A(0) = element;
 }
 
 void t_GetMouse(uint32_t op) {

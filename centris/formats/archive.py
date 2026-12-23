@@ -2,7 +2,7 @@
 
 Classic Mac files have two forks (data and resource) plus a type and creator code, none of which
 survive on other file systems, so programs come wrapped: StuffIt archives, DiskCopy floppy images
-holding an HFS volume, AppleDouble sidecar files, or several of these nested. `unpack` flattens
+and partitioned CD-ROM images holding an HFS volume, AppleDouble sidecar files, or several of these nested. `unpack` flattens
 whatever it is given into a list of MacFile objects.
 
 StuffIt needs The Unarchiver's `unar` (a verified download on Windows, the system package
@@ -15,6 +15,8 @@ import tempfile
 from dataclasses import dataclass
 
 from ..fetch_unar import ensure_unar
+
+SEGMENT_HEADER = 100     # bytes before the archive data in each file of a segmented StuffIt archive
 
 
 @dataclass
@@ -84,6 +86,33 @@ def is_hfs(image: bytes) -> bool:
     return len(image) >= 1026 and image[1024:1026] == b"BD"
 
 
+def hfs_partition(image: bytes):
+    """The HFS volume of a partitioned image (a CD-ROM or hard disk): the block 0 driver descriptor
+    is followed by an Apple partition map, one entry per 512-byte block. None when there is none."""
+    if image[:2] != b"ER" and image[512:514] != b"PM":
+        return None
+    # the map counts in the block size of its own entries, which is 512 or the CD's 2048
+    for unit in (512, 2048):
+        entry = unit
+        while image[entry:entry + 2] == b"PM" and len(image) >= entry + 80:
+            start, count = struct.unpack(">II", image[entry + 8:entry + 16])
+            if image[entry + 48:entry + 80].split(b"\0")[0].lower() == b"apple_hfs":
+                volume = image[start * unit:(start + count) * unit]
+                if is_hfs(volume):
+                    return volume
+            entry += unit
+    return None
+
+
+def disk_image_payload(image: bytes):
+    """The HFS volume inside a disk image of any supported kind, or None for any other file."""
+    if is_hfs(image):
+        return image
+    if is_diskcopy(image):
+        return diskcopy_payload(image)
+    return hfs_partition(image)
+
+
 def diskcopy_payload(image: bytes) -> bytes:
     """The raw disk contents of a DiskCopy 4.2 image."""
     if not is_diskcopy(image):
@@ -141,8 +170,42 @@ def _host_tree(root):
             yield MacFile(f"{where}:{base}" if where else base, data, fork, ftype, creator)
 
 
+def _join_stuffit_segments(files):
+    """Replace a segmented StuffIt archive with what it holds. Installers that did not fit one floppy
+    were split into files that each start with a 100-byte header: 0x21CF, the segment number (from 1)
+    and the archive's name. The rest of every segment, in order, is one ordinary archive."""
+    files = list(files)
+    groups = {}
+    for mf in files:
+        if mf.data[:2] == b"\x21\xcf" and len(mf.data) > SEGMENT_HEADER:
+            number, length = struct.unpack(">HB", mf.data[2:5])
+            folder = mf.path.rpartition(":")[0]
+            groups.setdefault((folder, mf.data[5:5 + length]), {})[number] = mf
+    for (_, _title), parts in groups.items():
+        first = parts.get(1)
+        joined = b"".join(parts[n].data[SEGMENT_HEADER:] for n in sorted(parts))
+        if first is None or sorted(parts) != list(range(1, len(parts) + 1)) or joined[:4] != b"SIT!" \
+                or len(joined) < struct.unpack(">I", joined[6:10])[0]:
+            continue            # a segment is missing: leave the files as they are
+        with tempfile.TemporaryDirectory(prefix="centris-") as tmp:
+            whole, dest = os.path.join(tmp, "joined.sit"), os.path.join(tmp, "out")
+            with open(whole, "wb") as f:
+                f.write(joined)
+            try:
+                unar_extract(whole, dest)
+            except subprocess.CalledProcessError:
+                continue
+            inside = list(_host_tree(dest))
+        # the first segment is also the installer application, so its own files keep a folder of their own
+        folder = first.path + " contents"
+        members = list(parts.values())
+        files = [f for f in files if not any(f is m for m in members)]
+        files += [MacFile(f"{folder}:{f.path}", f.data, f.rsrc, f.type, f.creator) for f in inside]
+    return files
+
+
 def unpack(path: str):
-    """Flatten an archive, disk image or folder into MacFile objects, looking inside DiskCopy
+    """Flatten an archive, disk image or folder into MacFile objects, looking inside disk
     images found along the way. A bare resource fork file is returned as a single MacFile."""
     if os.path.isdir(path):
         files = list(_host_tree(path))
@@ -151,10 +214,15 @@ def unpack(path: str):
             head = f.read(1026)
         if is_diskcopy(head.ljust(85, b"\0")):
             with open(path, "rb") as f:
-                return list(hfs_files(diskcopy_payload(f.read())))
+                return _join_stuffit_segments(hfs_files(diskcopy_payload(f.read())))
         if is_hfs(head):
             with open(path, "rb") as f:
-                return list(hfs_files(f.read()))
+                return _join_stuffit_segments(hfs_files(f.read()))
+        if head[:2] == b"ER" or head[512:514] == b"PM":
+            with open(path, "rb") as f:
+                volume = hfs_partition(f.read())
+            if volume is not None:
+                return _join_stuffit_segments(hfs_files(volume))
         if _looks_like_rsrc_fork(path):
             with open(path, "rb") as f:
                 return [MacFile(os.path.basename(path), b"", f.read())]
@@ -162,15 +230,11 @@ def unpack(path: str):
             unar_extract(path, tmp)
             files = list(_host_tree(tmp))
     out = []
-    for mf in files:
-        payload = None
-        if is_diskcopy(mf.data):
-            payload = diskcopy_payload(mf.data)
-        elif is_hfs(mf.data):
-            payload = mf.data
+    for mf in _join_stuffit_segments(files):
+        payload = disk_image_payload(mf.data)
         if payload is not None:
             try:
-                out.extend(hfs_files(payload, mf.path))
+                out.extend(_join_stuffit_segments(hfs_files(payload, mf.path)))
                 continue
             except Exception:
                 pass

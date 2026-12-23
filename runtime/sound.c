@@ -1,5 +1,6 @@
 /* Sound Manager: sampled 'snd ' playback through waveOut (Windows) or SDL audio (POSIX),
- * with callBackCmd support. */
+ * with callBackCmd support, and double-buffered playback (SndPlayDoubleBuffer), where the program
+ * generates its sound a buffer at a time. */
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -12,6 +13,22 @@
 
 enum { nullCmd = 0, quietCmd = 3, flushCmd = 4, callBackCmd = 13, soundCmd = 80, bufferCmd = 81 };
 
+/* SndDoubleBufferHeader and SndDoubleBuffer records */
+enum { DBH_CHANNELS = 0, DBH_SAMPLE_SIZE = 2, DBH_COMPRESSION = 4, DBH_RATE = 8, DBH_BUFFERS = 12, DBH_PROC = 20 };
+enum { DB_FRAMES = 0, DB_FLAGS = 4, DB_DATA = 16 };
+enum { dbBufferReady = 1, dbLastBuffer = 4 };
+/* How much double-buffered sound to keep queued on the host. The program refills its buffers when
+ * the runtime polls, not at interrupt time, so this has to cover the longest gap between polls. */
+#define DBL_QUEUE_MS 100
+
+#ifdef _WIN32
+typedef struct WaveChunk {
+    WAVEHDR hdr;
+    struct WaveChunk *next;
+    uint8_t data[];
+} WaveChunk;
+#endif
+
 typedef struct {
     uint32_t chan;           /* SndChannel pointer in 68k memory */
     uint32_t user_routine;
@@ -19,12 +36,17 @@ typedef struct {
 #ifdef _WIN32
     WAVEHDR hdr;
     int prepared;
+    WaveChunk *chunks;       /* double-buffered sound handed to waveOut */
 #endif
     uint8_t *pcm;
     int playing;
     uint32_t done_tick;      /* headless or no audio device: tick at which playback ends */
     uint8_t pending[8][8];   /* commands waiting for playback to finish */
     int npending;
+    uint32_t dbl;            /* SndDoubleBufferHeader being played, or 0 */
+    int dbl_next;            /* which of its two buffers comes next */
+    uint32_t dbl_rate;
+    uint64_t dbl_due_us;     /* headless or no audio device: when the current buffer ends */
 } Chan;
 
 #define MAXCHAN 8
@@ -103,6 +125,12 @@ static void stop(Chan *c) {
         waveOutReset(wd->wo);
         if (c->prepared) waveOutUnprepareHeader(wd->wo, &c->hdr, sizeof c->hdr);
         c->prepared = 0;
+        while (c->chunks) {
+            WaveChunk *k = c->chunks;
+            c->chunks = k->next;
+            waveOutUnprepareHeader(wd->wo, &k->hdr, sizeof k->hdr);
+            free(k);
+        }
 #else
         SDL_ClearQueuedAudio(wd->dev);
         SDL_CloseAudioDevice(wd->dev);
@@ -114,12 +142,34 @@ static void stop(Chan *c) {
     free(c->pcm);
     c->pcm = NULL;
     c->playing = 0;
+    c->dbl = 0;
 }
+
+#ifdef _WIN32
+/* Bytes of double-buffered sound waveOut still has to play; releases the finished ones. */
+static uint32_t chunks_queued(Chan *c) {
+    uint32_t n = 0;
+    for (WaveChunk **at = &c->chunks; *at;) {
+        WaveChunk *k = *at;
+        if (!(k->hdr.dwFlags & WHDR_DONE)) {
+            n += k->hdr.dwBufferLength;
+            at = &k->next;
+            continue;
+        }
+        *at = k->next;
+        waveOutUnprepareHeader(wave_devs[c->dev].wo, &k->hdr, sizeof k->hdr);
+        free(k);
+    }
+    return n;
+}
+#endif
 
 static int finished(Chan *c) {
     if (!c->playing) return 1;
+    if (c->dbl) return 0;
     if (plat_headless || c->dev < 0) return plat_ticks() >= c->done_tick;
 #ifdef _WIN32
+    if (!c->prepared) return chunks_queued(c) == 0;
     return (c->hdr.dwFlags & WHDR_DONE) != 0;
 #else
     return SDL_GetQueuedAudioSize(wave_devs[c->dev].dev) == 0;
@@ -226,6 +276,103 @@ static void run_callback(Chan *c, const uint8_t cmd[8]) {
     guest_state_restore(saved);
 }
 
+/* ---- double-buffered playback ---------------------------------------------------------------- */
+/* Host devices are opened as 8-bit mono, so other formats are reduced to that. */
+static uint8_t dbl_sample(uint32_t frame, int channels, int bytes) {
+    int32_t sum = 0;
+    for (int i = 0; i < channels; i++)
+        sum += bytes == 2 ? ((int16_t)RD16(frame + 2 * i) >> 8) + 128 : (int32_t)RD8(frame + i);
+    return (uint8_t)(sum / channels);
+}
+
+/* Hand one buffer to the host. */
+static void dbl_play(Chan *c, uint32_t buf, uint32_t frames) {
+    c->dbl_due_us += (uint64_t)frames * 1000000 / c->dbl_rate;
+    c->done_tick = plat_ticks() + frames * 60 / c->dbl_rate + 1;
+    if (plat_headless || c->dev < 0 || !frames) return;
+    int channels = (int)RD16(c->dbl + DBH_CHANNELS), bytes = RD16(c->dbl + DBH_SAMPLE_SIZE) / 8;
+#ifdef _WIN32
+    WaveChunk *k = (WaveChunk *)calloc(1, sizeof *k + frames);
+    if (!k) return;
+    uint8_t *out = k->data;
+#else
+    uint8_t *out = (uint8_t *)malloc(frames);
+    if (!out) return;
+#endif
+    for (uint32_t i = 0; i < frames; i++)
+        out[i] = dbl_sample(buf + DB_DATA + i * (uint32_t)(channels * bytes), channels, bytes);
+#ifdef _WIN32
+    HWAVEOUT wo = wave_devs[c->dev].wo;
+    k->hdr.lpData = (LPSTR)k->data;
+    k->hdr.dwBufferLength = frames;
+    if (waveOutPrepareHeader(wo, &k->hdr, sizeof k->hdr) != MMSYSERR_NOERROR) {
+        free(k);
+        return;
+    }
+    if (waveOutWrite(wo, &k->hdr, sizeof k->hdr) != MMSYSERR_NOERROR) {
+        waveOutUnprepareHeader(wo, &k->hdr, sizeof k->hdr);
+        free(k);
+        return;
+    }
+    WaveChunk **tail = &c->chunks;
+    while (*tail) tail = &(*tail)->next;
+    *tail = k;
+#else
+    SDL_QueueAudio(wave_devs[c->dev].dev, out, (Uint32)frames);
+    free(out);
+#endif
+}
+
+static int dbl_wants_more(Chan *c) {
+    if (plat_headless || c->dev < 0) return plat_microseconds() >= c->dbl_due_us;
+#ifdef _WIN32
+    uint32_t queued = chunks_queued(c);
+#else
+    uint32_t queued = SDL_GetQueuedAudioSize(wave_devs[c->dev].dev);
+#endif
+    return queued < c->dbl_rate * DBL_QUEUE_MS / 1000;
+}
+
+/* Play each buffer the program has marked ready and ask it for another. */
+static void dbl_service(Chan *c) {
+    uint32_t chan = c->chan;
+    while (c->chan == chan && c->dbl && dbl_wants_more(c)) {
+        uint32_t header = c->dbl, buf = RD32(header + DBH_BUFFERS + 4 * (uint32_t)c->dbl_next);
+        uint32_t flags = RD32(buf + DB_FLAGS), frames = RD32(buf + DB_FRAMES);
+        if (!(flags & dbBufferReady)) {
+            c->dbl_due_us = plat_microseconds();
+            return;
+        }
+        dbl_play(c, buf, frames);
+        WR32(buf + DB_FLAGS, flags & ~(uint32_t)dbBufferReady);
+        if (flags & dbLastBuffer) {
+            c->dbl = 0;
+            return;
+        }
+        c->dbl_next ^= 1;
+        GuestState *saved = guest_state_save();
+        guest_call(RD32(header + DBH_PROC), 'V', "LL", chan, buf);
+        guest_state_restore(saved);
+        if (!frames) return;
+    }
+}
+
+static int dbl_start(Chan *c, uint32_t header) {
+    int channels = (int)RD16(header + DBH_CHANNELS), bits = (int)RD16(header + DBH_SAMPLE_SIZE);
+    if (RD16(header + DBH_COMPRESSION) || channels < 1 || channels > 2 || (bits != 8 && bits != 16))
+        return -206; /* badFormat */
+    stop(c);
+    c->dbl_rate = RD16(header + DBH_RATE);
+    if (c->dbl_rate < 1000) c->dbl_rate = 22254;
+    if (rt_trace_traps) rt_log("sound double buffer channels=%d bits=%d rate=%u", channels, bits, c->dbl_rate);
+    if (!plat_headless) c->dev = acquire_wave_device(c->dbl_rate);
+    c->dbl = header;
+    c->dbl_next = 0;
+    c->dbl_due_us = plat_microseconds();
+    c->playing = 1;
+    return 0;
+}
+
 static int in_idle;
 
 void sound_idle(void) {
@@ -233,6 +380,7 @@ void sound_idle(void) {
     in_idle = 1;
     for (int i = 0; i < MAXCHAN; i++) {
         Chan *c = &chans[i];
+        if (c->chan && c->dbl) dbl_service(c);
         if (!c->chan || !finished(c)) continue;
         if (c->playing) stop(c);
         while (c->npending > 0 && finished(c)) {
@@ -356,43 +504,58 @@ void t_SndDoImmediate(uint32_t op) {
     ret_w(0);
 }
 
-/* Sound Manager trap A800 selects the routine in the high word of D0 and passes its
- * arguments in Pascal form. The common version and status calls cover startup checks. */
+/* Trap A800 finds its routine from D0: the low word names the family (8 = Sound Manager, 0x10 =
+ * MACE, 0x14 = sound input), the low byte of the high word the routine, and in most interfaces the
+ * byte above that the size of the arguments in words. */
 void t_SoundDispatch(uint32_t op) {
     (void)op;
-    uint32_t raw = D(0);
-    uint32_t selector = raw >> 16;
-    if (!selector) selector = raw & 0xFFFF;
+    uint32_t selector = D(0) & 0x00FFFFFFu;
+    uint32_t arg_words = D(0) >> 24;
     switch (selector) {
-    case 0x000C: /* SndSoundManagerVersion */
-    case 0x0010: /* MACEVersion */
-    case 0x0014: /* SPBVersion */
-        D(0) = 0x00030001u;
-        ret_l(0x00030001u);
+    case 0x000C0008: /* SndSoundManagerVersion */
+    case 0x00000010: /* MACEVersion */
+    case 0x00000014: /* SPBVersion */
+        D(0) = SOUND_VERSION;
+        ret_l(SOUND_VERSION);
         break;
-    case 0x0018: /* SndGetSysBeepState */
-        pop_l();
+    case 0x00180008: /* SndGetSysBeepState */
+        WR16(pop_l(), 1); /* sysBeepEnable */
         break;
-    case 0x011C: /* SndSetSysBeepState */
+    case 0x001C0008: /* SndSetSysBeepState */
         pop_w();
         ret_w(0);
         break;
-    case 0x0510: /* SndChannelStatus */
-        pop_l();
-        pop_w();
-        pop_l();
+    case 0x00100008: { /* SndChannelStatus */
+        uint32_t status = pop_l();
+        uint32_t len = pop_w();
+        Chan *c = chan_of(pop_l());
+        if (!c) { ret_w((uint16_t)-205); break; }
+        uint8_t st[24] = {0};
+        st[12] = (uint8_t)!finished(c); /* scChannelBusy */
+        for (uint32_t i = 0; i < len && i < sizeof st; i++) WR8(status + i, st[i]);
         ret_w(0);
         break;
-    case 0x0314: /* SndManagerStatus */
-        pop_l();
-        pop_w();
+    }
+    case 0x00140008: { /* SndManagerStatus */
+        uint32_t status = pop_l();
+        uint32_t len = pop_w();
+        int open = 0;
+        for (int i = 0; i < MAXCHAN; i++) open += chans[i].chan != 0;
+        uint8_t st[6] = {0, 100, 0, (uint8_t)open, 0, 0}; /* maximum load, channels, current load */
+        for (uint32_t i = 0; i < len && i < sizeof st; i++) WR8(status + i, st[i]);
         ret_w(0);
         break;
-    case 0x0218: /* alternate SndGetSysBeepState selector spelling */
-        pop_l();
+    }
+    case 0x00200008: { /* SndPlayDoubleBuffer */
+        uint32_t header = pop_l();
+        Chan *c = chan_of(pop_l());
+        ret_w((uint16_t)(c ? dbl_start(c, header) : -205));
         break;
+    }
     default:
-        if (rt_trace_traps) rt_log("SoundDispatch selector %08X not implemented", D(0));
+        rt_warn_once("snddispatch", "SoundDispatch selector %08X not implemented", D(0));
+        for (uint32_t i = 0; i < arg_words; i++) pop_w();
+        if (arg_words && (selector & 0xFFFF) == 8) ret_w((uint16_t)-4); /* unimpErr */
         D(0) = 0;
         break;
     }

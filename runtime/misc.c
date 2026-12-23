@@ -37,7 +37,7 @@ void t_GetTrapAddress(uint32_t op) {
 }
 
 void t_SetTrapAddress(uint32_t op) { (void)op; D(0) = 0; }
-void t_StripAddress(uint32_t op) { (void)op; D(0) &= ADDR_MASK; }
+void t_StripAddress(uint32_t op) { (void)op; D(0) &= RD8(LM_MMU32Bit) ? 0xFFFFFFFFu : ADDR_MASK_24; }
 void t_CacheFlush(uint32_t op) { (void)op; D(0) = 0; }
 
 /* ---- desk accessory drivers ------------------------------------------------------------------ */
@@ -507,9 +507,68 @@ void t_DebugStr(uint32_t op) {
     rt_log("DebugStr: %s", s);
 }
 
+/* ---- Printing Manager ------------------------------------------------------------------------
+ * There is a chosen printer as far as a program can tell, so it can set up print records and page
+ * sizes, but its print dialogs always come back cancelled and nothing is ever printed. */
+#define PR_ABORT 128        /* iPrAbort: the user cancelled */
+#define PRINT_RECORD 120    /* sizeof(TPrint) */
+
+/* PrintDefault: US Letter at 72 dpi with an ImageWriter's margins, one copy of every page. */
+void print_default_record(uint32_t h) {
+    uint32_t p = h ? RD32(h) : 0;
+    if (!p || mm_handle_size(h) < PRINT_RECORD) return;
+    static const int16_t info[6] = { 72, 72, 0, 0, 730, 552 };
+    memset(mem + p, 0, PRINT_RECORD);
+    WR16(p, 3);                                                 /* iPrVersion */
+    for (int copy = 0; copy < 2; copy++) {                      /* prInfo and prInfoPT */
+        uint32_t at = p + (copy ? 34 : 4);
+        for (int i = 0; i < 6; i++) WR16(at + 2 * i, (uint16_t)info[i]);
+    }
+    WR16(p + 16, (uint16_t)-31); WR16(p + 18, (uint16_t)-30);   /* rPaper */
+    WR16(p + 20, 761); WR16(p + 22, 582);
+    WR16(p + 26, 1320); WR16(p + 28, 1020);                     /* prStl: page size in 1/120 inch */
+    WR16(p + 62, 1); WR16(p + 64, 9999); WR16(p + 66, 1);       /* prJob: first, last, copies */
+}
+
+/* The selector names the call; its second byte is the size of the arguments, which lie below it
+ * on the stack, above the space for the result. */
 void t_PrGlue(uint32_t op) {
     (void)op;
-    rt_fatal("printing is not supported (PrGlue selector %08X)", RD32(A(7)));
+    uint32_t sel = POP32(), args = A(7);
+    uint32_t result = args + ((sel >> 8) & 0xFF);
+    switch (sel) {
+    case 0xC8000000: case 0x80000000:                           /* PrOpen, PrDrvrOpen */
+    case 0xD0000000: case 0x88000000:                           /* PrClose, PrDrvrClose */
+        WR16(LM_PrintErr, 0);
+        break;
+    case 0x20040480: print_default_record(RD32(args)); break;   /* PrintDefault */
+    case 0x52040498: {                                          /* PrValidate */
+        uint32_t h = RD32(args), p = h ? RD32(h) : 0;
+        int bad = p && RD16(p) != 3;
+        if (bad) print_default_record(h);
+        WR16(result, bad ? 0x0100 : 0);
+        break;
+    }
+    case 0x2A040484: case 0x32040488:                           /* PrStlDialog, PrJobDialog */
+        rt_log("printing is not supported: the print dialog was cancelled");
+        WR16(result, 0);
+        break;
+    case 0x04000C00: {                                          /* PrOpenDoc */
+        static uint32_t port;
+        if (!port) port = mm_new_ptr(178);
+        WR16(LM_PrintErr, PR_ABORT);
+        WR32(result, port);
+        break;
+    }
+    case 0xBA000000: WR16(result, RD16(LM_PrintErr)); break;    /* PrError */
+    case 0xC0000200: WR16(LM_PrintErr, RD16(args)); break;      /* PrSetError */
+    case 0x94000000: WR32(result, 0); break;                    /* PrDrvrDCE */
+    case 0x9A000000: WR16(result, 0); break;                    /* PrDrvrVers */
+    default:                                                    /* pages, pictures, control calls */
+        if (rt_trace_traps) rt_log("PrGlue selector %08X ignored", sel);
+        break;
+    }
+    A(7) = result;
 }
 
 void t_BitAnd(uint32_t op) {

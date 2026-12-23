@@ -93,6 +93,25 @@ class ConfigTest(unittest.TestCase):
         self.assertIsNone(g.cpu)
         self.assertEqual(g.m68k.patches, [])
 
+    def test_code_modules(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            g = config.load(game_dir(tmp, MINIMAL + '[[m68k.module]]\nresource = "DRVR"\nids = [5]\nentries = [0, 8]\n'
+                                                    '[[m68k.module]]\nfile = "driver.bin"\n'))
+            by_type, by_file = g.m68k.modules
+            self.assertEqual((by_type.resource, by_type.ids, by_type.entries), ("DRVR", [5], [0, 8]))
+            self.assertEqual((by_file.file, by_file.entries), (os.path.join(tmp, "driver.bin"), [0]))
+        for bad in ('entries = [0]', 'file = "a"\nresource = "DRVR"', 'file = "a"\nids = [1]', 'resource = "DRIVER"'):
+            with self.subTest(bad), tempfile.TemporaryDirectory() as tmp, self.assertRaises(config.ConfigError):
+                config.load(game_dir(tmp, MINIMAL + f"[[m68k.module]]\n{bad}\n"))
+
+    def test_null_event_interval(self):
+        for value in (0, 33, 1000):
+            with self.subTest(value), tempfile.TemporaryDirectory() as tmp:
+                self.assertEqual(config.load(game_dir(tmp, MINIMAL + f"[runtime]\nnull_event_ms = {value}\n")).null_event_ms,
+                                 value)
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(config.ConfigError):
+            config.load(game_dir(tmp, MINIMAL + "[runtime]\nnull_event_ms = 1001\n"))
+
     def test_exe_path_matches_the_host_platform(self):
         with tempfile.TemporaryDirectory() as tmp:
             g = config.load(game_dir(tmp))
@@ -395,6 +414,58 @@ class FormatTest(unittest.TestCase):
                 f.write(image)
             self.assertEqual([f.path for f in archive.unpack(folder)], ["game.img:Game"])
 
+    def test_partitioned_cd_images_unpack_in_either_block_size(self):
+        import machfs
+
+        volume = machfs.Volume()
+        volume.name = "Test Disc"
+        app = machfs.File()
+        app.type, app.creator = b"APPL", b"TEST"
+        app.rsrc = resource_fork([(b"CODE", 0, b"\0" * 16), (b"CODE", 1, b"\x4e\x75")])
+        volume["Game"] = app
+        hfs = volume.write(size=400 * 1024, desktopdb=False, bootable=False)
+
+        def entry(start, count, kind):
+            return (b"PM\0\0" + struct.pack(">III", 2, start, count) + b"part".ljust(32, b"\0")
+                    + kind.ljust(32, b"\0"))
+
+        for unit in (512, 2048):
+            blocks = [b"ER\x02\x00", entry(1, 2, b"Apple_partition_map"), entry(8, len(hfs) // unit, b"Apple_HFS")]
+            image = b"".join(b.ljust(unit, b"\0") for b in blocks).ljust(8 * unit, b"\0") + hfs
+            with self.subTest(unit=unit), tempfile.TemporaryDirectory() as tmp:
+                direct = os.path.join(tmp, "game.iso")
+                with open(direct, "wb") as f:
+                    f.write(image)
+                self.assertEqual([f.path for f in archive.unpack(direct)], ["Game"])
+                self.assertEqual([f.path for f in archive.unpack(tmp)], ["game.iso:Game"])
+
+    def test_segmented_stuffit_archives_are_joined(self):
+        whole = b"SIT!" + struct.pack(">HI", 1, 40) + b"rLau" + bytes(range(26))
+
+        def segment(number, part):
+            head = b"\x21\xcf" + struct.pack(">HB", number, 5) + b"Setup"
+            return head.ljust(archive.SEGMENT_HEADER, b"\0") + part
+
+        first = archive.MacFile("Disc:Setup", segment(1, whole[:15]), resource_fork([(b"CODE", 0, b"\0" * 16)]), b"APPL")
+        second = archive.MacFile("Disc:Setup.2", segment(2, whole[15:]), b"", b"Seg2")
+        other = archive.MacFile("Disc:Read Me", b"hello", b"")
+        seen = []
+
+        def fake_unar(path, dest):
+            with open(path, "rb") as f:
+                seen.append(f.read())
+            os.makedirs(dest)
+            with open(os.path.join(dest, "Game"), "wb") as f:
+                f.write(b"program")
+
+        with mock.patch.object(archive, "unar_extract", fake_unar):
+            joined = archive._join_stuffit_segments([second, first, other])
+            incomplete = archive._join_stuffit_segments([first, other])
+        self.assertEqual(seen, [whole])
+        self.assertEqual([(f.path, f.data) for f in joined],
+                         [("Disc:Read Me", b"hello"), ("Disc:Setup contents:Game", b"program")])
+        self.assertEqual(incomplete, [first, other])
+
     def test_extracted_source_files_keep_resource_forks_and_finder_info(self):
         import machfs
 
@@ -627,6 +698,9 @@ PPC ppc;
 CPU cpu;
 static uint8_t backing[1u << 24];
 uint8_t *mem = backing;
+#if !RT_CPU_PPC
+uint32_t rt_addr_mask = ADDR_MASK_24;
+#endif
 uint32_t ppc_time_base(void) { return 0x11223344u; }
 uint32_t ppc_last_call;
 void ppc_call_code(uint32_t a) { ppc_last_call = a; }
@@ -1319,8 +1393,12 @@ class MdefTest(unittest.TestCase):
 class FpuEmitTest(unittest.TestCase):
     class AnalysisStub:
         @staticmethod
-        def static_target(ea):
+        def static_target(ea, at):
             return None, None
+
+        @staticmethod
+        def module_at(addr):
+            return None
 
     @staticmethod
     def emit68k(hexbytes, branch_target=False):
@@ -1397,6 +1475,9 @@ class FpuEmitTest(unittest.TestCase):
 CPU cpu;
 static uint8_t backing[1u << 24];
 uint8_t *mem = backing;
+#if !RT_CPU_PPC
+uint32_t rt_addr_mask = ADDR_MASK_24;
+#endif
 void rt_fatal_at(uint32_t pc, const char *msg) { (void)pc; (void)msg; }
 void rt_tail_jump(uint32_t addr) { (void)addr; }
 ''' + generated + r'''
@@ -1433,6 +1514,9 @@ class BitfieldEmitTest(unittest.TestCase):
 CPU cpu;
 static uint8_t backing[1u << 24];
 uint8_t *mem = backing;
+#if !RT_CPU_PPC
+uint32_t rt_addr_mask = ADDR_MASK_24;
+#endif
 void rt_fatal_at(uint32_t pc, const char *msg) { (void)pc; (void)msg; }
 void rt_tail_jump(uint32_t addr) { (void)addr; }
 ''' + generated + r'''
@@ -1472,6 +1556,9 @@ int main(void) {
 CPU cpu;
 static uint8_t backing[1u << 24];
 uint8_t *mem = backing;
+#if !RT_CPU_PPC
+uint32_t rt_addr_mask = ADDR_MASK_24;
+#endif
 void rt_fatal_at(uint32_t pc, const char *msg) { (void)pc; (void)msg; }
 void rt_tail_jump(uint32_t addr) { (void)addr; }
 ''' + generated + r'''
@@ -1506,6 +1593,9 @@ class BitfieldFullIndexEmitTest(unittest.TestCase):
 CPU cpu;
 static uint8_t backing[1u << 24];
 uint8_t *mem = backing;
+#if !RT_CPU_PPC
+uint32_t rt_addr_mask = ADDR_MASK_24;
+#endif
 void rt_fatal_at(uint32_t pc, const char *msg) { (void)pc; (void)msg; }
 void rt_tail_jump(uint32_t addr) { (void)addr; }
 ''' + generated + r'''
@@ -1532,6 +1622,9 @@ int main(void) {
 CPU cpu;
 static uint8_t backing[1u << 24];
 uint8_t *mem = backing;
+#if !RT_CPU_PPC
+uint32_t rt_addr_mask = ADDR_MASK_24;
+#endif
 void rt_fatal_at(uint32_t pc, const char *msg) { (void)pc; (void)msg; }
 void rt_tail_jump(uint32_t addr) { (void)addr; }
 ''' + generated + r'''
@@ -1560,6 +1653,9 @@ class CasBoundsEmitTest(unittest.TestCase):
 CPU cpu;
 static uint8_t backing[1u << 24];
 uint8_t *mem = backing;
+#if !RT_CPU_PPC
+uint32_t rt_addr_mask = ADDR_MASK_24;
+#endif
 static unsigned fatals;
 static const char *last_msg;
 void rt_fatal_at(uint32_t pc, const char *msg) { (void)pc; fatals++; last_msg = msg; }
@@ -1701,6 +1797,9 @@ class PackEmitTest(unittest.TestCase):
 CPU cpu;
 static uint8_t backing[1u << 24];
 uint8_t *mem = backing;
+#if !RT_CPU_PPC
+uint32_t rt_addr_mask = ADDR_MASK_24;
+#endif
 void rt_fatal_at(uint32_t pc, const char *msg) { (void)pc; (void)msg; }
 void rt_tail_jump(uint32_t addr) { (void)addr; }
 '''
@@ -1781,6 +1880,9 @@ class BcdEmitTest(unittest.TestCase):
 CPU cpu;
 static uint8_t backing[1u << 24];
 uint8_t *mem = backing;
+#if !RT_CPU_PPC
+uint32_t rt_addr_mask = ADDR_MASK_24;
+#endif
 void rt_fatal_at(uint32_t pc, const char *msg) { (void)pc; (void)msg; }
 void rt_tail_jump(uint32_t addr) { (void)addr; }
 '''
@@ -1897,6 +1999,9 @@ class MovepEmitTest(unittest.TestCase):
 CPU cpu;
 static uint8_t backing[1u << 24];
 uint8_t *mem = backing;
+#if !RT_CPU_PPC
+uint32_t rt_addr_mask = ADDR_MASK_24;
+#endif
 void rt_fatal_at(uint32_t pc, const char *msg) { (void)pc; (void)msg; }
 void rt_tail_jump(uint32_t addr) { (void)addr; }
 '''
@@ -1952,6 +2057,9 @@ class TrapEmitTest(unittest.TestCase):
 CPU cpu;
 static uint8_t backing[1u << 24];
 uint8_t *mem = backing;
+#if !RT_CPU_PPC
+uint32_t rt_addr_mask = ADDR_MASK_24;
+#endif
 static unsigned fatals;
 static const char *last_msg;
 void rt_fatal_at(uint32_t pc, const char *msg) { (void)pc; fatals++; last_msg = msg; }
@@ -2008,6 +2116,9 @@ class FpuRuntimeTest(unittest.TestCase):
 CPU cpu;
 static uint8_t backing[1u << 24];
 uint8_t *mem = backing;
+#if !RT_CPU_PPC
+uint32_t rt_addr_mask = ADDR_MASK_24;
+#endif
 static int failures;
 
 #define CHECK(expr) do { \
@@ -2166,6 +2277,9 @@ int main(void) {
 CPU cpu;
 static uint8_t backing[1u << 24];
 uint8_t *mem = backing;
+#if !RT_CPU_PPC
+uint32_t rt_addr_mask = ADDR_MASK_24;
+#endif
 void rt_fatal_at(uint32_t pc, const char *msg) { (void)pc; (void)msg; }
 void rt_tail_jump(uint32_t addr) { (void)addr; }
 ''' + generated + r'''
@@ -2202,6 +2316,9 @@ int main(void) {
 CPU cpu;
 static uint8_t backing[1u << 24];
 uint8_t *mem = backing;
+#if !RT_CPU_PPC
+uint32_t rt_addr_mask = ADDR_MASK_24;
+#endif
 void rt_fatal_at(uint32_t pc, const char *msg) { (void)pc; (void)msg; }
 void rt_tail_jump(uint32_t addr) { (void)addr; }
 ''' + generated + r'''
@@ -2245,6 +2362,9 @@ int main(void) {
 CPU cpu;
 static uint8_t backing[1u << 24];
 uint8_t *mem = backing;
+#if !RT_CPU_PPC
+uint32_t rt_addr_mask = ADDR_MASK_24;
+#endif
 void rt_fatal_at(uint32_t pc, const char *msg) { (void)pc; (void)msg; }
 void rt_tail_jump(uint32_t addr) { (void)addr; }
 ''' + generated + r'''
@@ -2478,6 +2598,9 @@ class FarModelProgramTest(unittest.TestCase):
 CPU cpu;
 static uint8_t backing[1u << 24];
 uint8_t *mem = backing;
+#if !RT_CPU_PPC
+uint32_t rt_addr_mask = ADDR_MASK_24;
+#endif
 void rt_fatal_at(uint32_t pc, const char *msg) { (void)pc; (void)msg; }
 void rt_tail_jump(uint32_t addr) { (void)addr; }
 ''' + generated + r'''
@@ -2537,6 +2660,9 @@ class AutoPopTrapTest(unittest.TestCase):
 CPU cpu;
 static uint8_t backing[1u << 24];
 uint8_t *mem = backing;
+#if !RT_CPU_PPC
+uint32_t rt_addr_mask = ADDR_MASK_24;
+#endif
 static unsigned selector, argument, traps;
 void rt_fatal_at(uint32_t pc, const char *msg) { (void)pc; (void)msg; }
 void rt_tail_jump(uint32_t addr) { (void)addr; }
@@ -2721,6 +2847,12 @@ const uint32_t rt_below_a5 = 0x20000, rt_above_a5 = 0x20000;
 const uint32_t rt_entry_point = 0x20000;
 const DefEntry rt_defs[] = {{0, 0, 0}};
 const int rt_def_count = 0;
+const CodeModule rt_modules[] = {{0}};
+const int rt_module_count = 0;
+const char *plat_data_dir(void) { return "."; }
+uint32_t mm_new_ptr(uint32_t size) { (void)size; return 0; }
+int mm_block_at(uint32_t addr, uint32_t *start, uint32_t *size) { (void)addr; (void)start; (void)size; return 0; }
+uint32_t rsrc_loaded_data(uint32_t type, int16_t id) { (void)type; (void)id; return 0; }
 int rt_poll_suspended(void) { return 0; }
 /* the program: a computed jump to an address the recompiler never saw, or a plain return */
 static void program(void) { %(body)s }
@@ -2899,6 +3031,9 @@ class RuntimeSaneTest(unittest.TestCase):
 CPU cpu;
 static uint8_t backing[1u << 24];
 uint8_t *mem = backing;
+#if !RT_CPU_PPC
+uint32_t rt_addr_mask = ADDR_MASK_24;
+#endif
 
 void rt_fatal(const char *fmt, ...) {
     (void)fmt;
@@ -2958,6 +3093,9 @@ int main(void) {
 CPU cpu;
 static uint8_t backing[1u << 24];
 uint8_t *mem = backing;
+#if !RT_CPU_PPC
+uint32_t rt_addr_mask = ADDR_MASK_24;
+#endif
 
 void rt_fatal(const char *fmt, ...) {
     (void)fmt;
@@ -3237,6 +3375,19 @@ class M68kAnalysisTest(unittest.TestCase):
             self.assertIn(target, f.branch_targets)
             self.assertIn(target, f.insns)
 
+    def test_jump_through_a_case_address_loaded_earlier(self):
+        # move.w table(pc,d1),d1; lea table(pc,d1),a0; moveq #0,d4; tst.w d2; beq +2; nop; jmp (a0)
+        base = 0x20000
+        code = bytearray(b"\x4e\x75" * 0x40)
+        code[0x00:0x12] = bytes.fromhex("323b1010 41fb100c 7800 4a42 6702 4e71 4ed0")
+        code[0x12:0x18] = struct.pack(">HHH", 0x20, 0x06, 0x10)
+        functions = Analysis(self.FlatProgram(base, code), switch_helpers={}).run()
+        self.assertEqual(functions[base].jump_tables, {base + 0x10: [base + 0x32, base + 0x18, base + 0x22]})
+        # the same register loaded again in between hides the table: movea.l d4,a0 for tst.w/beq
+        code[0x0A:0x0E] = bytes.fromhex("2044 4e71")
+        functions = Analysis(self.FlatProgram(base, code), switch_helpers={}).run()
+        self.assertEqual(functions[base].jump_tables, {})
+
     def test_pc_indexed_jump_table_without_a_bound_rejects_implausible_entries(self):
         for name, words in {
             "odd offset": [0x08, 0x0B, 0x10, 0x12],
@@ -3247,6 +3398,30 @@ class M68kAnalysisTest(unittest.TestCase):
         }.items():
             with self.subTest(name):
                 self.assertIsNone(self.unbounded_jump_table(words)[0])
+
+    def test_loaded_module_code_is_relative_to_its_load_address(self):
+        from centris.m68k.emit import FuncEmitter
+        from centris.m68k.gen import _module_tables, code_ranges
+        from centris.m68k.program import Module
+
+        # lea data(pc),a0; move.l (a0),d0; bsr.s sub; rts; data: dc.l 0; sub: rts
+        module = Module(0, "driver", bytes.fromhex("41fa0008 2010 6108 4e75 0000 00000000 4e75"))
+        prog = self.FlatProgram(0x20000, b"\x4e\x75")
+        flat = prog.segment_at
+        prog.modules = [module]
+        prog.segment_at = lambda addr: module if module.base <= addr < module.end else flat(addr)
+        analysis = Analysis(prog, switch_helpers={})
+        functions = analysis.run(module.entries)
+        self.assertIn(module.base + 0x10, functions)
+        self.assertEqual([(a - module.base, end - module.base) for a, end in code_ranges(functions[a] for a in module.entries)],
+                         [(0, 10)])
+        text = FuncEmitter(analysis, functions[module.base], functions).emit()
+        self.assertIn("rt_module_base", text)
+        self.assertIn("A(0) = (mb + 0xAu);", text)
+        tables = "\n".join(_module_tables(prog, functions))
+        self.assertIn("const int rt_module_count = 1;", tables)
+        with self.assertRaises(ValueError):
+            Module(0, "driver", b"\x4e\x75", [2])
 
     def test_constant_pc_indexed_jump_is_a_branch_target(self):
         base = 0x20000

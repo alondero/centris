@@ -43,6 +43,8 @@ void ppc_call_tvector(void) {
     ppc_call_code(target);
 }
 
+uint32_t rt_def_code(uint32_t entry) { return entry; }
+
 /* ---- calls from the runtime into the game ----------------------------------------------- */
 uint32_t ppc_call_proc(uint32_t proc) {
     if (!proc) rt_fatal("callback with a null ProcPtr");

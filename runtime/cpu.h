@@ -19,7 +19,16 @@ extern uint8_t *mem;
 
 #define D(n) cpu.d[n]
 #define A(n) cpu.a[n]
-#define ADDR_MASK 0x00FFFFFFu
+/* 68k programs run on a 24-bit Macintosh, whose pointers may carry flags in the high byte. While one
+ * has switched to 32-bit addressing (SwapMMUMode) it also reaches the pixels past 16 MB. */
+#define ADDR_MASK_24 0x00FFFFFFu
+#define ADDR_MASK_32 0x03FFFFFFu
+#if RT_CPU_PPC
+#define ADDR_MASK ADDR_MASK_24
+#else
+extern uint32_t rt_addr_mask;
+#define ADDR_MASK rt_addr_mask
+#endif
 
 static inline uint32_t RD8(uint32_t a) { return mem[a & ADDR_MASK]; }
 static inline uint32_t RD16(uint32_t a) {
@@ -386,6 +395,7 @@ void rt_tail_jump(uint32_t addr);
 extern int rt_poll_counter;
 extern int rt_poll_suspend_depth;
 extern uint32_t rt_poll_pc;
+extern uint32_t rt_module_base;     /* load address of the code module being entered */
 void rt_poll(void);
 #define POLL(pc) do { if (!rt_poll_suspend_depth && --rt_poll_counter < 0) { rt_poll_pc = (pc); rt_poll(); } } while (0)
 void TRAP(uint32_t op);

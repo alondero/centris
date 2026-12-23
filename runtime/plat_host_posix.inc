@@ -395,6 +395,7 @@ typedef struct {
     int enabled, visible;
     int pending_grow, pending_grow_w, pending_grow_h;
     Uint32 pending_grow_ms;
+    int redraws;                  /* presents to repeat although nothing changed */
 } HostWin;
 
 static HostWin hosts[MAXHOST];   /* id = index + 1 */
@@ -763,7 +764,16 @@ static void present_window(HostWin *hw) {
     if (!hw->renderer || !hw->pixels) return;
     draw_window_base(hw);
     SDL_RenderPresent(hw->renderer);
-    hw->dirty = 0;
+    hw->dirty = hw->redraws > 0;
+    if (hw->redraws > 0) hw->redraws--;
+}
+
+/* The window system applies a new size when it gets to it, and an accelerated renderer may only
+ * notice on the present after that: until then a frame covers the old size. A window that is not
+ * drawn again would stay that way, so present a few more times. */
+static void redraw_after_resize(HostWin *hw) {
+    hw->dirty = 1;
+    hw->redraws = 4;
 }
 
 static void place(HostWin *hw);
@@ -779,7 +789,10 @@ static void place(HostWin *hw) {
     int cw = 0, chh = 0;
     SDL_GetWindowSize(hw->window, &cw, &chh);
     syncing++;
-    if (cw != ww || chh != wh) SDL_SetWindowSize(hw->window, ww, wh);
+    if (cw != ww || chh != wh) {
+        SDL_SetWindowSize(hw->window, ww, wh);
+        redraw_after_resize(hw);
+    }
     int x = screen_x + hw->content.left * scale;
     int y = screen_y + (hw->content.top - bar) * scale;
     int xa = x < desk_x ? desk_x : x;
@@ -1203,6 +1216,7 @@ void plat_win_show(int id, int show, int activate) {
         hw->visible = 0;
     }
     syncing--;
+    if (show) redraw_after_resize(hw);
     hw->dirty = 1;
 }
 
@@ -1399,11 +1413,17 @@ static void handle_sdl_event(const SDL_Event *ev) {
             hw->dirty = 1;
             break;
         case SDL_WINDOWEVENT_SIZE_CHANGED: {
-            hw->dirty = 1;
+            redraw_after_resize(hw);
             if (hw->fullscreen || syncing) break;
             int bar = main_bar(hw);
             int ew = hw->pw * scale, eh = (hw->ph + bar) * scale;
-            if (plat_headless || !hw->visible || (ev->window.data1 == ew && ev->window.data2 == eh)) break;
+            if (plat_headless || !hw->visible) break;
+            if (ev->window.data1 == ew && ev->window.data2 == eh) {
+                /* X can report a size the window had before the program's own resize, late enough
+                 * to look like the user's. The size expected then follows and settles it. */
+                hw->pending_grow = 0;
+                break;
+            }
             int nw = ev->window.data1 / scale;
             int nh = ev->window.data2 / scale - bar;
             if (nw >= 1 && nh >= 1 && (nw != hw->pw || nh != hw->ph)) {
@@ -1679,12 +1699,16 @@ void plat_maybe_present(void) {
     if (!plat_headless && plat_uptime_ms() - last_present_ms >= 15) plat_present();
 }
 
+/* What a poll or a Toolbox call costs in a headless run. A millisecond keeps polling loops
+ * short; a program that makes thousands of calls a frame needs less (script command "pace"). */
+static double poll_ms = 1.0;
+
 void plat_pump(int wait_ms) {
     if (plat_headless) {
         /* Polling loops still consume a little virtual time so delays and scripts progress.
          * A zero-time poll inside an atomic definition call is only a query, though, and
          * must not perturb the outer operation's timing. */
-        if (wait_ms > 0 || !rt_poll_suspended()) virtual_ms += wait_ms > 0 ? wait_ms : 1.0;
+        if (wait_ms > 0 || !rt_poll_suspended()) virtual_ms += wait_ms > 0 ? wait_ms : poll_ms;
         script_tick();
         return;
     }
@@ -1986,7 +2010,9 @@ void script_tick(void) {
         char *l = script_lines[script_pos++];
         char arg[256] = {0};
         int x, y;
-        if (sscanf(l, "wait %d", &x) == 1) {
+        if (sscanf(l, "pace %d", &x) == 1) {
+            poll_ms = (x < 1 ? 1 : x) / 1000.0;
+        } else if (sscanf(l, "wait %d", &x) == 1) {
             script_wait_until = now_ms() + x * 1000.0 / 60.0;
         } else if (!strncmp(l, "type ", 5)) {
             for (const char *p = l + 5; *p; p++) {

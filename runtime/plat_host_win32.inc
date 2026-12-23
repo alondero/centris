@@ -1624,12 +1624,16 @@ void plat_maybe_present(void) {
     if (!plat_headless && GetTickCount() - last_present_ms >= 15) plat_present();
 }
 
+/* What a poll or a Toolbox call costs in a headless run. A millisecond keeps polling loops
+ * short; a program that makes thousands of calls a frame needs less (script command "pace"). */
+static double poll_ms = 1.0;
+
 void plat_pump(int wait_ms) {
     if (plat_headless) {
         /* Polling loops still consume a little virtual time so delays and scripts progress.
          * A zero-time poll inside an atomic definition call is only a query, though, and
          * must not perturb the outer operation's timing. */
-        if (wait_ms > 0 || !rt_poll_suspended()) virtual_ms += wait_ms > 0 ? wait_ms : 1.0;
+        if (wait_ms > 0 || !rt_poll_suspended()) virtual_ms += wait_ms > 0 ? wait_ms : poll_ms;
         script_tick();
         return;
     }
@@ -1890,7 +1894,9 @@ void script_tick(void) {
         char *l = script_lines[script_pos++];
         char arg[256] = {0};
         int x, y;
-        if (sscanf(l, "wait %d", &x) == 1) {
+        if (sscanf(l, "pace %d", &x) == 1) {
+            poll_ms = (x < 1 ? 1 : x) / 1000.0;
+        } else if (sscanf(l, "wait %d", &x) == 1) {
             script_wait_until = now_ms() + x * 1000.0 / 60.0;
         } else if (!strncmp(l, "type ", 5)) {
             for (const char *p = l + 5; *p; p++) {

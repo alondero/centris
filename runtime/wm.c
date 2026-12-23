@@ -145,7 +145,7 @@ static uint32_t wdef_call(uint32_t w, int message, uint32_t param) {
     if (message == wDraw || message == wGrow) qd_set_port(get_wmgr_port());
     else if (message == wCalcRgns || message == wDrawGIcon) qd_set_port(w);
     rt_poll_suspend();
-    uint32_t r = guest_call(v & WDEF_ENTRY_MASK, 'L', "WLWL", v >> 24, w, (uint32_t)message, param);
+    uint32_t r = guest_call(rt_def_code(v & WDEF_ENTRY_MASK), 'L', "WLWL", v >> 24, w, (uint32_t)message, param);
     rt_poll_resume();
     qd_set_port(saved_port);
     return r;
@@ -336,6 +336,105 @@ uint32_t wm_screen_pixel_raw(int h, int v, uint32_t *raw) {
         return ok ? (rgb & 0xFFFFFF) : 0xFFFFFFFFu;
     }
     return front_page_pixel(h, v, raw);
+}
+
+/* ---- programs that write to the screen themselves ------------------------------------------
+ * Windows own their pixels here, but a Mac program may take the screen's address from the main
+ * GDevice and draw there. */
+static struct { uint32_t page; int size; uint8_t *under, *shown; } direct;
+
+static int direct_size(void) { return display_row_bytes() * display_height(); }
+
+/* The window at a screen pixel, NULL for the desktop or a window that shares the display page. */
+static WinInfo *window_on_screen(int h, int v) {
+    for (uint32_t w = RD32(LM_WindowList); w; w = RD32(w + W_NEXT)) {
+        WinInfo *wi = info(w);
+        if (!wi || wi->background || !RD8(w + W_VISIBLE)) continue;
+        if (pt_in_rect((Point){(int16_t)v, (int16_t)h}, wm_content_global(w))) return wi;
+    }
+    return NULL;
+}
+
+/* Copy the windows, back to front, over the display page. */
+static void compose(uint32_t next) {
+    for (uint32_t w = next; w; w = RD32(w + W_NEXT)) {
+        WinInfo *wi = info(w);
+        if (!wi || wi->background || wi->fullscreen || !wi->buf || !RD8(w + W_VISIBLE)) continue;
+        compose(RD32(w + W_NEXT));
+        Rect c = wm_content_global(w), s = display_bounds();
+        int depth = display_depth(), bytes = depth / 8;
+        int top = c.top > s.top ? c.top : s.top, left = c.left > s.left ? c.left : s.left;
+        int bottom = c.top + wi->bh < s.bottom ? c.top + wi->bh : s.bottom;
+        int right = c.left + wi->bw < s.right ? c.left + wi->bw : s.right;
+        if (left >= right || wi->depth != depth) return;
+        Surface from = win_raw_surface(wi->buf, wi->row_bytes, depth, wi->ctab, wi->bw, wi->bh);
+        Surface to = win_raw_surface(direct.page, display_row_bytes(), depth, wi->ctab, s.right, s.bottom);
+        for (int y = top; y < bottom; y++) {
+            if (bytes) {
+                memcpy(mem + to.base + (uint32_t)(y * to.rowBytes + left * bytes),
+                       mem + from.base + (uint32_t)((y - c.top) * from.rowBytes + (left - c.left) * bytes),
+                       (size_t)(right - left) * (size_t)bytes);
+                continue;
+            }
+            for (int x = left; x < right; x++)
+                qd_surface_put_raw(&to, x, y, qd_surface_get_raw(&from, x - c.left, y - c.top));
+        }
+        return;
+    }
+}
+
+void wm_screen_open(void) {
+    if (direct.page || !display_initialized()) return;
+    int size = direct_size();
+    if (size > direct.size) {
+        direct.under = (uint8_t *)realloc(direct.under, (size_t)size);
+        direct.shown = (uint8_t *)realloc(direct.shown, (size_t)size);
+        if (!direct.under || !direct.shown) rt_fatal("out of memory for the screen");
+        direct.size = size;
+    }
+    direct.page = display_draw_page();
+    memcpy(direct.under, mem + direct.page, (size_t)size);
+    compose(RD32(LM_WindowList));
+    memcpy(direct.shown, mem + direct.page, (size_t)size);
+}
+
+void wm_screen_close(void) {
+    if (!direct.page) return;
+    uint32_t page = direct.page;
+    direct.page = 0;
+    /* a mode change or flip since then has replaced the page and drawn it afresh */
+    if (page != display_draw_page() || direct_size() > direct.size) return;
+    int width = display_width(), height = display_height(), row = display_row_bytes(), depth = display_depth();
+    Surface now = win_raw_surface(page, row, depth, qd_display_ctab(), width, height);
+    for (int y = 0; y < height; y++) {
+        uint8_t *line = mem + page + y * row, *shown = direct.shown + y * row, *under = direct.under + y * row;
+        if (memcmp(line, shown, (size_t)row) != 0)
+            for (int x = 0; x < width; x++) {
+                int at = x * depth / 8, bytes = depth < 8 ? 1 : depth / 8;
+                if (memcmp(line + at, shown + at, (size_t)bytes) == 0) continue;
+                WinInfo *wi = window_on_screen(x, y);
+                uint32_t raw = qd_surface_get_raw(&now, x, y);
+                if (wi && !wi->fullscreen) {
+                    Rect c = wm_content_global(wi->w);
+                    Surface to = win_raw_surface(wi->buf, wi->row_bytes, wi->depth, wi->ctab, wi->bw, wi->bh);
+                    if (wi->depth == depth && x - c.left < wi->bw && y - c.top < wi->bh)
+                        qd_surface_put_raw(&to, x - c.left, y - c.top, raw);
+                } else if (depth >= 8) {
+                    memcpy(under + at, line + at, (size_t)bytes);
+                } else {
+                    int shift = 8 - depth - (x * depth) % 8, mask = ((1 << depth) - 1) << shift;
+                    under[at] = (uint8_t)((under[at] & ~mask) | (line[at] & mask));
+                }
+                if (wi) wm_note_draw(wi->w);
+            }
+        memcpy(line, under, (size_t)row);
+    }
+}
+
+void wm_screen_sync(void) {
+    if (!direct.page) return;
+    wm_screen_close();
+    wm_screen_open();
 }
 
 /* Paint the menu bar strip on the screen: white with a black line along the bottom, the titles

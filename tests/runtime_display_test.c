@@ -50,6 +50,8 @@ const char *const rt_import_names[] = {
 };
 const int rt_import_count = (int)(sizeof rt_import_names / sizeof rt_import_names[0]);
 #else
+const CodeModule rt_modules[] = {{0}};
+const int rt_module_count = 0;
 const uint32_t rt_jump_table_offset = 0, rt_jump_table_size = 0;
 const uint32_t rt_below_a5 = 0x20000, rt_above_a5 = 0x20000;
 #endif

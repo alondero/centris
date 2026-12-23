@@ -40,6 +40,19 @@ extern const int rt_import_count;
 #else
 extern const uint32_t rt_jump_table_offset, rt_jump_table_size;
 extern const uint32_t rt_below_a5, rt_above_a5;
+/* Recompiled position-independent code that the program loads into the heap itself. The program's
+ * copy is recognised by its instructions (`code` holds the bytes of `ranges` one after another);
+ * offsets are from the start of the module. */
+typedef struct { uint32_t offset, size; } CodeRange;
+typedef struct {
+    const char *name;
+    uint32_t size;
+    const FuncEntry *functions; int function_count;
+    const CodeRange *ranges; int range_count;
+    const uint8_t *code;
+} CodeModule;
+extern const CodeModule rt_modules[];
+extern const int rt_module_count;
 #endif
 
 /* Per-game settings, generated from game.toml. */
@@ -51,6 +64,7 @@ typedef struct RtGame {
     int modern_controls;       /* 1: flat desktop-style buttons and fields, 0: classic Mac look */
     int enhancements_menu;     /* 1: add the runtime's own Enhancements menu (UI scale) */
     int screen_depth;          /* depth of the screen the game is told about: 8 (indexed) or 32 */
+    int null_event_ms;         /* least time from one null event to the next */
     int screen_w, screen_h;    /* fixed screen geometry, or 0 to fill the desktop work area */
     const RtIcon *icons;       /* application icon images, smallest first; NULL if none was extracted */
     int icon_count;
@@ -98,6 +112,7 @@ int rt_poll_suspended(void);
 void guest_start(void);
 void guest_init_registers(void);
 
+uint32_t rt_def_code(uint32_t entry);         /* where to call the definition function recompiled at entry */
 #if !RT_CPU_PPC
 void call68k(uint32_t addr);
 GuestFn rt_lookup(uint32_t addr);
@@ -179,11 +194,14 @@ int pstr_eq_ci(uint32_t p, const char *s);
 #define LM_ApplLimit 0x130
 #define LM_SysEvtMask 0x144
 #define LM_RndSeed 0x156
+#define LM_VBLQueue 0x160
 #define LM_Ticks 0x16A
 #define LM_KeyMap 0x174
 #define LM_MBState 0x172
 #define LM_Time 0x20C
 #define LM_MemErr 0x220
+#define LM_SdVolume 0x260
+#define LM_SoundBase 0x266
 #define LM_ROM85 0x28E
 #define LM_SysZone 0x2A6
 #define LM_ApplZone 0x2AA
@@ -220,6 +238,8 @@ int pstr_eq_ci(uint32_t p, const char *s);
 #define LM_MBarHeight 0xBAA
 #define LM_TheGDevice 0xCC8
 #define LM_MMU32Bit 0xCB2
+#define LM_PrintErr     0x944
+#define LM_QDErr 0xD6E
 #define LM_FSFCBLen 0x3F6
 #define LM_DlgFont 0xAFA
 #define LM_ACount 0xA9A
@@ -264,6 +284,8 @@ uint32_t mm_handle_size(uint32_t h);
 int mm_set_handle_size(uint32_t h, uint32_t size);
 int mm_set_ptr_size(uint32_t p, uint32_t size);
 uint32_t mm_recover_handle(uint32_t p);
+void print_default_record(uint32_t h);     /* PrintDefault on a TPrint handle */
+int mm_block_at(uint32_t addr, uint32_t *start, uint32_t *size);  /* the used block holding addr */
 int mm_is_handle(uint32_t h);
 uint8_t mm_get_state(uint32_t h);
 void mm_set_state(uint32_t h, uint8_t s);
@@ -279,6 +301,7 @@ void rsrc_init(void);
 uint32_t rsrc_get(uint32_t type, int16_t id);
 uint32_t rsrc_get_named(uint32_t type, uint32_t pname);
 const uint8_t *rsrc_raw(uint32_t type, int16_t id, uint32_t *len);
+uint32_t rsrc_loaded_data(uint32_t type, int16_t id);  /* its address in memory, 0 if not loaded */
 int rsrc_info_by_handle(uint32_t h, uint32_t *type, int16_t *id);
 void rsrc_add_system(uint32_t type, int16_t id, const uint8_t *data, uint32_t len);
 /* Open a resource file at a host path, returning its resource reference number (> 0) or an
@@ -286,6 +309,7 @@ void rsrc_add_system(uint32_t type, int16_t id, const uint8_t *data, uint32_t le
  * Shared with the high-level File Manager calls (FSpOpenResFile / FSpCreateResFile). */
 int rsrc_open_path(const char *path);
 int rsrc_create_path(const char *path);
+void rsrc_forget_app_changes(void);    /* do not save changes to the application's file at exit */
 #define FOURCC(a, b, c, d) (((uint32_t)(a) << 24) | ((uint32_t)(b) << 16) | ((uint32_t)(c) << 8) | (uint32_t)(d))
 
 /* ---- platform ------------------------------------------------------------------- */
@@ -311,6 +335,7 @@ typedef struct {
     uint32_t win;
     int part;
     uint32_t result;
+    uint32_t element;   /* posted by the program: its EvQEl, which PPostEvent lets the program change */
 } HostEvent;
 
 void plat_init(bool headless, int scale);
@@ -452,6 +477,8 @@ void extras_register(void);
 void palette_register(void);
 
 void ticks_update(void);
+/* A NumVersion: major, minor and fix, stage, release. This is 3.0, final. */
+#define SOUND_VERSION 0x03008000u
 void sound_idle(void);
 
 /* Deferred Time Manager, VBL and asynchronous completion callbacks (tasks.c). */
