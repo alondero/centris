@@ -46,7 +46,7 @@ const char *const rt_import_names[] = {
     "AnimatePalette", "GetEntryColor", "SetEntryColor", "PmForeColor", "PmBackColor",
     "GetMainDevice", "GetGDevice", "SetGDevice", "GetDeviceList", "GetNextDevice",
     "GetMaxDevice", "InitGDevice", "NewGDevice", "DisposeGDevice", "GetCTable",
-    "DisposeCTable", "SetDeviceAttribute",
+    "DisposeCTable", "SetDeviceAttribute", "DrawMenuBar", "InvalMenuBar",
 };
 const int rt_import_count = (int)(sizeof rt_import_names / sizeof rt_import_names[0]);
 #else
@@ -1014,11 +1014,183 @@ static void test_palettes(void) {
     mm_dispose_ptr(scratch);
 }
 
+/* ---- the menu bar strip ---------------------------------------------------------------- */
+static uint32_t wmgr_port(void) {
+    uint32_t out = mm_new_ptr(4);
+    call_trap(0xA910, 'V', "L", out); /* GetWMgrPort */
+    uint32_t port = RD32(out);
+    mm_dispose_ptr(out);
+    return port;
+}
+
+/* Paint screen rows top..bottom through the Window Manager port, as a program that writes its
+ * own messages into the menu bar does. */
+static void mark_screen(int top, int bottom, uint32_t rgb) {
+    uint32_t saved = qd_port(), rectp = mm_new_ptr(8), rgbp = mm_new_ptr(8);
+    qd_set_port(wmgr_port());
+    wr_rect(rectp, mkrect(top, 0, bottom, display_width()));
+    rgb_to_mac(rgb, rgbp);
+    call_trap(0xAA14, 'V', "L", rgbp);  /* RGBForeColor */
+    call_trap(0xA8A2, 'V', "L", rectp); /* PaintRect */
+    qd_set_port(saved);
+    mm_dispose_ptr(rectp);
+    mm_dispose_ptr(rgbp);
+}
+
+static int rows_are(int top, int bottom, uint32_t rgb) {
+    for (int y = top; y < bottom; y++)
+        for (int x = 0; x < display_width(); x++)
+            if (wm_screen_pixel(x, y) != rgb) return 0;
+    return 1;
+}
+
+static int strip_shows_bar(int height) {
+    return rows_are(0, height - 1, 0xFFFFFF) && rows_are(height - 1, height, 0x000000);
+}
+
+static void check_strip_repaint(uint32_t op, uint32_t mark) {
+    mark_screen(0, MBAR_H * 2, mark);
+    CHECK(rows_are(0, MBAR_H * 2, mark));
+    call_trap(op, 'V', "");
+    CHECK(strip_shows_bar(MBAR_H));
+    CHECK(rows_are(MBAR_H, MBAR_H * 2, mark));
+}
+
+static void test_menu_bar_strip(void) {
+    static const int depths[] = {1, 2, 4, 16, 32, 8};
+    uint32_t main_gd = qd_get_device_list();
+    uint32_t win = wm_new_window(0, display_bounds(), "strip", 1, 0, 0xFFFFFFFFu, 0, 0, 1);
+    CHECK_EQ(wm_is_fullscreen(win), 1);
+    qd_set_port(win);
+    for (int i = 0; i < (int)(sizeof depths / sizeof depths[0]); i++) {
+        CHECK_EQ(set_depth(main_gd, display_mode_id_for(800, 600, depths[i]), 0, 0), 0);
+        CHECK_EQ(display_depth(), depths[i]);
+        check_strip_repaint(0xA937, 0x000000); /* DrawMenuBar */
+        check_strip_repaint(0xA81D, 0x000000); /* InvalMenuBar */
+    }
+
+    /* a program's own palette on an 8-bit screen */
+    uint32_t rgbp = mm_new_ptr(8);
+    uint32_t pal = palette_new(8, 0, 0x0004, 0); /* pmAnimated */
+    for (uint32_t i = 0; i < 8; i++) {
+        rgb_to_mac(0x402010u + i * 0x101010u, rgbp);
+        call_trap(0xAA9C, 'V', "LWL", pal, i, rgbp); /* SetEntryColor */
+    }
+    palette_set(win, pal, 1);
+    call_trap(0xAA94, 'V', "L", win); /* ActivatePalette */
+    check_strip_repaint(0xA937, 0x402010u);
+    mm_dispose_ptr(rgbp);
+
+    /* the bar is as tall as MBarHeight says, and hidden when that is 0 */
+    mark_screen(0, MBAR_H * 2, 0x000000);
+    WR16(LM_MBarHeight, 0);
+    call_trap(0xA937, 'V', "");
+    call_trap(0xA81D, 'V', "");
+    CHECK(rows_are(0, MBAR_H * 2, 0x000000));
+    WR16(LM_MBarHeight, 30);
+    call_trap(0xA937, 'V', "");
+    CHECK(strip_shows_bar(30));
+    CHECK(rows_are(30, MBAR_H * 2, 0x000000));
+    WR16(LM_MBarHeight, MBAR_H);
+
+    call_trap(0xA914, 'V', "L", win); /* DisposeWindow */
+    palette_dispose(pal);
+}
+
+/* The current port, the Window Manager port and their clips belong to the program: none of it
+ * changes, and none of it limits where the bar is painted. */
+static void test_menu_bar_keeps_ports(void) {
+    uint32_t win = wm_new_window(0, display_bounds(), "ports", 1, 0, 0xFFFFFFFFu, 0, 0, 1);
+    uint32_t ports[2] = {win, wmgr_port()};
+    uint32_t rectp = mm_new_ptr(8), rgbp = mm_new_ptr(8);
+    uint8_t before[2][PORT_SIZE], clip[2][10];
+    uint32_t old_clip = call_trap(0xA8D8, 'L', ""); /* NewRgn */
+    mark_screen(0, MBAR_H * 2, 0x000000);
+    wr_rect(rectp, mkrect(100, 100, 110, 110));
+    rgb_to_mac(0xFF0000, rgbp);
+    qd_set_port(ports[1]);
+    call_trap(0xA87A, 'V', "L", old_clip); /* GetClip */
+    for (int i = 1; i >= 0; i--) {
+        qd_set_port(ports[i]);
+        call_trap(0xA87B, 'V', "L", rectp);   /* ClipRect */
+        call_trap(0xA893, 'V', "WW", 33, 44); /* MoveTo */
+        call_trap(0xA89B, 'V', "WW", 3, 5);   /* PenSize */
+        call_trap(0xA89C, 'V', "W", 10);      /* PenMode(patXor) */
+        call_trap(0xAA14, 'V', "L", rgbp);    /* RGBForeColor */
+        call_trap(0xAA15, 'V', "L", rgbp);    /* RGBBackColor */
+        memcpy(before[i], mem + ports[i], PORT_SIZE);
+        memcpy(clip[i], mem + deref(RD32(ports[i] + PORT_CLIP)), 10);
+    }
+    call_trap(0xA937, 'V', ""); /* DrawMenuBar */
+    CHECK(strip_shows_bar(MBAR_H));
+    CHECK_EQ(qd_port(), win);
+    for (int i = 0; i < 2; i++) {
+        CHECK(!memcmp(before[i], mem + ports[i], PORT_SIZE));
+        CHECK(!memcmp(clip[i], mem + deref(RD32(ports[i] + PORT_CLIP)), 10));
+    }
+    qd_set_port(ports[1]);
+    call_trap(0xA879, 'V', "L", old_clip); /* SetClip */
+    call_trap(0xA89E, 'V', "");            /* PenNormal */
+    qd_set_port(win);
+    call_trap(0xA8D9, 'V', "L", old_clip); /* DisposeRgn */
+    call_trap(0xA914, 'V', "L", win);
+    mm_dispose_ptr(rectp);
+    mm_dispose_ptr(rgbp);
+}
+
+/* A window that starts below the menu bar keeps its first rows, and so does a window with pixels
+ * of its own that the user has dragged up into the bar's rows. */
+static void test_menu_bar_keeps_window_content(void) {
+    uint32_t rectp = mm_new_ptr(8);
+    Rect below = display_bounds();
+    below.top += MBAR_H;
+    uint32_t covered = wm_new_window(0, display_bounds(), "", 1, 0, 0xFFFFFFFFu, 0, 0, 1);
+    uint32_t win = wm_new_window(0, below, "", 1, 2, 0xFFFFFFFFu, 0, 0, 1);
+    CHECK_EQ(wm_is_fullscreen(win), 1);
+    qd_set_port(win);
+    mark_screen(0, MBAR_H * 2, 0xFFFFFF);
+    wr_rect(rectp, mkrect(0, 0, 10, display_width()));
+    call_trap(0xA8A2, 'V', "L", rectp); /* PaintRect */
+    CHECK(rows_are(0, MBAR_H, 0xFFFFFF));
+    CHECK(rows_are(MBAR_H, MBAR_H + 10, 0x000000));
+    CHECK(rows_are(MBAR_H + 10, MBAR_H * 2, 0xFFFFFF));
+    call_trap(0xA937, 'V', "");
+    CHECK(strip_shows_bar(MBAR_H));
+    CHECK(rows_are(MBAR_H, MBAR_H + 10, 0x000000));
+    CHECK(rows_are(MBAR_H + 10, MBAR_H * 2, 0xFFFFFF));
+    CHECK_EQ(wm_content_pixel(win, 5, 0), 0x000000);
+    CHECK_EQ(wm_content_pixel(win, 5, 10), 0xFFFFFF);
+    wm_select(covered); /* win gets pixels of its own, copied from the page */
+    CHECK_EQ(wm_is_fullscreen(win), 0);
+    CHECK_EQ(wm_content_pixel(win, 5, 0), 0x000000);
+    CHECK_EQ(wm_content_pixel(win, 5, 10), 0xFFFFFF);
+    call_trap(0xA914, 'V', "L", win);
+    call_trap(0xA914, 'V', "L", covered);
+
+    win = wm_new_window(0, mkrect(60, 50, 160, 150), "", 1, 0, 0xFFFFFFFFu, 0, 0, 1);
+    CHECK_EQ(wm_is_fullscreen(win), 0);
+    wm_host_moved(win, 50, 5);
+    qd_set_port(win);
+    wr_rect(rectp, mkrect(0, 0, 10, 100));
+    call_trap(0xA8A2, 'V', "L", rectp);
+    call_trap(0xA937, 'V', "");
+    CHECK_EQ(wm_content_pixel(win, 5, 5), 0x000000);
+    call_trap(0xA914, 'V', "L", win);
+    mm_dispose_ptr(rectp);
+}
+
 #if RT_CPU_PPC
 static void test_ppc(void) {
     uint32_t main_gd = qd_get_device_list();
     for (int i = 0; i < rt_import_count; i++)
         CHECK(ppc_import_is_bound(rt_import_names[i]));
+
+    static const char *const bar_imports[] = {"DrawMenuBar", "InvalMenuBar"};
+    for (int i = 0; i < 2; i++) {
+        mark_screen(0, MBAR_H * 2, 0x000000);
+        call_import(bar_imports[i]);
+        CHECK(strip_shows_bar(MBAR_H));
+    }
 
     ppc.r[3] = 0;
     call_import("GetMainDevice");
@@ -1307,6 +1479,9 @@ int main(void) {
     test_palettes();
     test_watch_pixel();
     test_popup_menu_select();
+    test_menu_bar_strip();
+    test_menu_bar_keeps_ports();
+    test_menu_bar_keeps_window_content();
 #if RT_CPU_PPC
     test_ppc();
 #endif

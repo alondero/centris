@@ -47,6 +47,7 @@ int wm_next_update(uint32_t *win);
 int wm_next_activate(uint32_t *win, int *activate);
 Rect wm_content_global(uint32_t w);
 void wm_redraw_all(void);
+void wm_draw_menu_bar(void);
 int wm_proc_id(uint32_t w);
 void wm_track_pump(void);
 

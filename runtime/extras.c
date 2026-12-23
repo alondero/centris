@@ -671,8 +671,36 @@ static void t_TEScroll(uint32_t op) {
 extern void t_TENew(uint32_t op);
 static void t_TEStylNew(uint32_t op) { t_TENew(op); }
 
-static void t_Dequeue(uint32_t op) { (void)op; D(0) = 0; }
-static void t_Enqueue(uint32_t op) { (void)op; D(0) = 0; }
+/* Operating system queues: element in A0, header in A1, result code in D0. The header holds the
+ * first and last elements; each element starts with a link to the next one, 0 for the last. */
+#define Q_HEAD 2
+#define Q_TAIL 6
+#define Q_ERR 0xFFFFFFFFu
+static void t_Enqueue(uint32_t op) {
+    (void)op;
+    uint32_t element = A(0), queue = A(1), tail = RD32(queue + Q_TAIL);
+    WR32(element, 0);
+    WR32(tail ? tail : queue + Q_HEAD, element);
+    WR32(queue + Q_TAIL, element);
+    D(0) = 0;
+}
+/* The removed element keeps its link: programs remove elements while walking a queue. */
+static void t_Dequeue(uint32_t op) {
+    (void)op;
+    uint32_t element = A(0), queue = A(1), previous = 0;
+    uint32_t at = RD32(queue + Q_HEAD);
+    while (at && at != element) {
+        previous = at;
+        at = RD32(at);
+    }
+    if (!at) {
+        D(0) = Q_ERR;
+        return;
+    }
+    WR32(previous ? previous : queue + Q_HEAD, RD32(element));
+    if (RD32(queue + Q_TAIL) == element) WR32(queue + Q_TAIL, previous);
+    D(0) = 0;
+}
 
 static void t_InfoScrap(uint32_t op) { (void)op; ret_l(0x960); }
 static void t_UnloadScrap(uint32_t op) { (void)op; }

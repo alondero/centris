@@ -303,7 +303,9 @@ void t_DeleteMenu(uint32_t op) {
     plat_menu_changed();
 }
 void t_ClearMenuBar(uint32_t op) { (void)op; nbar = 0; plat_menu_changed(); }
-void t_DrawMenuBar(uint32_t op) { (void)op; plat_menu_changed(); }
+void t_DrawMenuBar(uint32_t op) { (void)op; plat_menu_changed(); wm_draw_menu_bar(); }
+/* A Mac redraws the bar at the next event; here it is redrawn at once. */
+void t_InvalMenuBar(uint32_t op) { t_DrawMenuBar(op); }
 void t_HiliteMenu(uint32_t op) { (void)op; hilited_id = pop_w(); }
 void t_FlashMenuBar(uint32_t op) { (void)op; pop_w(); }
 void t_DisposeMenu(uint32_t op) { (void)op; mm_dispose_handle(pop_l()); }
@@ -430,6 +432,7 @@ void menu_register(void) {
     TB(0xA936, t_DeleteMenu);
     TB(0xA934, t_ClearMenuBar);
     TB(0xA937, t_DrawMenuBar);
+    TB(0xA81D, t_InvalMenuBar);
     TB(0xA938, t_HiliteMenu);
     TB(0xA94C, t_FlashMenuBar);
     TB(0xA932, t_DisposeMenu);

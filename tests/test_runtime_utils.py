@@ -1,4 +1,4 @@
-"""Deterministic runtime tests for the Mathematical and Logical Utilities traps,
+"""Deterministic runtime tests for the Mathematical and Logical Utilities and queue traps,
 compiled for both 68k and PowerPC CPU modes."""
 import os
 import subprocess

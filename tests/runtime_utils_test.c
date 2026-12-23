@@ -1,4 +1,4 @@
-/* Deterministic coverage of the Mathematical and Logical Utilities traps, built and run
+/* Deterministic coverage of the Mathematical and Logical Utilities and queue traps, built and run
  * against the runtime for both 68k and PowerPC. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -335,6 +335,116 @@ static void test_unpackbits(void) {
     mm_dispose_ptr(dstvar);
 }
 
+/* Queue header: flags word, first element, last element. An element starts with its link. */
+enum { QUEUE_HEAD = 2, QUEUE_TAIL = 6, QUEUE_HEADER_BYTES = 10, QUEUE_ELEMENTS = 3 };
+
+/* Enqueue and Dequeue take the element in A0 and the header in A1, with the result in D0. */
+static int16_t call_queue_trap(uint32_t op, uint32_t element, uint32_t queue) {
+    A(0) = element;
+    A(1) = queue;
+    D(0) = 0x5555;
+    TRAP(op);
+    return (int16_t)D(0);
+}
+static int16_t enqueue(uint32_t element, uint32_t queue) { return call_queue_trap(0xA96F, element, queue); }
+static int16_t dequeue(uint32_t element, uint32_t queue) { return call_queue_trap(0xA96E, element, queue); }
+
+static uint32_t new_queue(void) {
+    uint32_t queue = mm_new_ptr(QUEUE_HEADER_BYTES);
+    WR16(queue, 0x1234);
+    WR32(queue + QUEUE_HEAD, 0);
+    WR32(queue + QUEUE_TAIL, 0);
+    return queue;
+}
+
+/* Elements start with a stale link, as in a block that has been used before. */
+static void new_elements(uint32_t *element) {
+    for (int i = 0; i < QUEUE_ELEMENTS; i++) {
+        element[i] = mm_new_ptr(8);
+        WR32(element[i], 0xDEADBEEFu);
+        WR32(element[i] + 4, 0xA0u + (uint32_t)i);
+    }
+}
+
+static void check_queue(uint32_t queue, const uint32_t *expected, int count) {
+    uint32_t at = RD32(queue + QUEUE_HEAD);
+    for (int i = 0; i < count; i++) {
+        CHECK_EQ(at, expected[i]);
+        if (at != expected[i]) return;
+        at = RD32(at);
+    }
+    CHECK_EQ(at, 0u);
+    CHECK_EQ(RD32(queue + QUEUE_TAIL), count ? expected[count - 1] : 0u);
+    CHECK_EQ(RD16(queue), 0x1234u);
+}
+
+static void test_enqueue(void) {
+    uint32_t queue = new_queue(), e[QUEUE_ELEMENTS];
+    new_elements(e);
+    for (int i = 0; i < QUEUE_ELEMENTS; i++) {
+        CHECK_EQ(enqueue(e[i], queue), 0);
+        check_queue(queue, e, i + 1);
+    }
+    for (int i = 0; i < QUEUE_ELEMENTS; i++) {
+        CHECK_EQ(RD32(e[i] + 4), 0xA0u + (uint32_t)i);
+        mm_dispose_ptr(e[i]);
+    }
+    mm_dispose_ptr(queue);
+}
+
+static void test_dequeue(void) {
+    for (int removed = 0; removed < QUEUE_ELEMENTS; removed++) {
+        uint32_t queue = new_queue(), e[QUEUE_ELEMENTS], left[QUEUE_ELEMENTS];
+        int count = 0;
+        new_elements(e);
+        for (int i = 0; i < QUEUE_ELEMENTS; i++) {
+            enqueue(e[i], queue);
+            if (i != removed) left[count++] = e[i];
+        }
+        CHECK_EQ(dequeue(e[removed], queue), 0);
+        check_queue(queue, left, count);
+
+        CHECK_EQ(dequeue(e[removed], queue), -1); /* qErr: no longer in the queue */
+        check_queue(queue, left, count);
+
+        CHECK_EQ(enqueue(e[removed], queue), 0);
+        left[count++] = e[removed];
+        check_queue(queue, left, count);
+
+        for (int i = 0; i < QUEUE_ELEMENTS; i++) mm_dispose_ptr(e[i]);
+        mm_dispose_ptr(queue);
+    }
+}
+
+static void test_dequeue_only_element(void) {
+    uint32_t queue = new_queue(), e[QUEUE_ELEMENTS];
+    new_elements(e);
+    CHECK_EQ(dequeue(e[0], queue), -1);
+    check_queue(queue, NULL, 0);
+    enqueue(e[0], queue);
+    CHECK_EQ(dequeue(e[0], queue), 0);
+    check_queue(queue, NULL, 0);
+    for (int i = 0; i < QUEUE_ELEMENTS; i++) mm_dispose_ptr(e[i]);
+    mm_dispose_ptr(queue);
+}
+
+/* Programs remove an element while walking the queue and then follow that element's link. */
+static void test_dequeue_while_walking(void) {
+    uint32_t queue = new_queue(), e[QUEUE_ELEMENTS];
+    int visited = 0;
+    new_elements(e);
+    for (int i = 0; i < QUEUE_ELEMENTS; i++) enqueue(e[i], queue);
+    for (uint32_t at = RD32(queue + QUEUE_HEAD); at && visited < QUEUE_ELEMENTS; at = RD32(at)) {
+        CHECK_EQ(at, e[visited]);
+        visited++;
+        CHECK_EQ(dequeue(at, queue), 0);
+    }
+    CHECK_EQ(visited, QUEUE_ELEMENTS);
+    check_queue(queue, NULL, 0);
+    for (int i = 0; i < QUEUE_ELEMENTS; i++) mm_dispose_ptr(e[i]);
+    mm_dispose_ptr(queue);
+}
+
 #if RT_CPU_PPC
 static int import_index(const char *name) {
     for (int i = 0; i < rt_import_count; i++)
@@ -421,6 +531,10 @@ int main(void) {
     test_extended_conversions();
     test_packbits();
     test_unpackbits();
+    test_enqueue();
+    test_dequeue();
+    test_dequeue_only_element();
+    test_dequeue_while_walking();
 #if RT_CPU_PPC
     test_ppc_imports();
 #endif
