@@ -51,6 +51,16 @@ class RuntimeDialogTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, f"cpu={cpu}\nstdout:\n{r.stdout}\nstderr:\n{r.stderr}")
         self.assertIn("dialog tests: ok", r.stdout)
 
+    def test_script_from_standard_input(self):
+        # The first run writes the script; the second reads the same commands from a pipe.
+        script = os.path.join(self._tmp.name, "dialog-input-live.txt")
+        subprocess.run([self.exe[0], script], capture_output=True, timeout=120)
+        with open(script, "rb") as f:
+            commands = f.read()
+        r = subprocess.run([self.exe[0], script, "-"], input=commands, capture_output=True, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stderr.decode(errors="replace"))
+        self.assertIn(b"dialog tests: ok", r.stdout)
+
     def test_68k_dialog_select_input(self):
         self._run(0)
 

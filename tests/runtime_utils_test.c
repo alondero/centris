@@ -521,6 +521,19 @@ static void test_ppc_imports(void) {
 }
 #endif
 
+/* The Script Manager routines called through ScriptUtil on a Roman-only machine. */
+static void test_script_manager(void) {
+    CHECK_EQ(call_trap(0xA8B5, 'W', "L", 0x82000000u), 0);                    /* FontScript */
+    CHECK_EQ(call_trap(0xA8B5, 'W', "WL", 3u, 0x82020006u), 0);               /* Font2Script */
+    CHECK_EQ(call_trap(0xA8B5, 'L', "WL", 4u, 0x84020008u), 1);               /* GetEnvirons(smEnabled) */
+    CHECK_EQ(call_trap(0xA8B5, 'W', "WLL", 8u, 1u, 0x8206000Au), 0);          /* SetEnvirons(smFontForce) */
+    CHECK_EQ(call_trap(0xA8B5, 'L', "WL", 8u, 0x84020008u), 1);
+    CHECK_EQ(call_trap(0xA8B5, 'W', "WLL", 8u, 0u, 0x8206000Au), 0);
+    CHECK_EQ(call_trap(0xA8B5, 'L', "WWL", 0u, 14u, 0x8404000Cu), 3);         /* GetScript(smRoman, smScriptAppFond) */
+    CHECK_EQ(call_trap(0xA8B5, 'L', "WWL", 1u, 4u, 0x8404000Cu), 0);          /* no Japanese script */
+    CHECK_EQ(call_trap(0xA8B5, 'W', "LWL", 0u, 0u, 0x82060010u), 0);          /* CharByte */
+}
+
 int main(void) {
     rt_init(true, 1, NULL);
     test_bit_operations();
@@ -535,6 +548,7 @@ int main(void) {
     test_dequeue();
     test_dequeue_only_element();
     test_dequeue_while_walking();
+    test_script_manager();
 #if RT_CPU_PPC
     test_ppc_imports();
 #endif

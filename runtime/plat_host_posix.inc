@@ -1858,6 +1858,7 @@ static double script_wait_until;
 static int script_wait_line = -1;
 static double script_wait_deadline;
 bool script_exit_when_done;
+static bool script_live;
 
 static int script_wait_timed_out(int timeout) {
     int line_index = script_pos - 1;
@@ -1873,21 +1874,42 @@ static int script_wait_timed_out(int timeout) {
 
 static void script_wait_done(void) { script_wait_line = -1; }
 
+static void script_add(char *line) {
+    line[strcspn(line, "\r\n")] = 0;
+    if (!line[0] || line[0] == '#') return;
+    script_lines = (char **)realloc(script_lines, sizeof(char *) * (size_t)(script_n + 1));
+    script_lines[script_n++] = rt_strdup(line);
+}
+
+/* "-" reads the commands from standard input while the program runs. Virtual time stands still until
+ * the next line arrives, so typing a session by hand gives the same run as a script file with it. */
 void script_load(const char *path) {
-    FILE *f = fopen(path, "r");
-    if (!f) rt_fatal("cannot open script %s", path);
     for (int i = 0; i < script_n; i++) free(script_lines[i]);
     script_n = script_pos = 0;
     script_wait_until = 0;
     script_wait_line = -1;
-    char line[512];
-    while (fgets(line, sizeof line, f)) {
-        line[strcspn(line, "\r\n")] = 0;
-        if (!line[0] || line[0] == '#') continue;
-        script_lines = (char **)realloc(script_lines, sizeof(char *) * (size_t)(script_n + 1));
-        script_lines[script_n++] = rt_strdup(line);
+    script_live = !strcmp(path, "-");
+    if (script_live) {
+        if (!plat_headless) rt_fatal("--script - needs --headless");
+        return;
     }
+    FILE *f = fopen(path, "r");
+    if (!f) rt_fatal("cannot open script %s", path);
+    char line[512];
+    while (fgets(line, sizeof line, f)) script_add(line);
     fclose(f);
+}
+
+static int script_read_live(void) {
+    char line[512];
+    while (script_pos >= script_n) {
+        if (!fgets(line, sizeof line, stdin)) {
+            script_live = false;
+            return 0;
+        }
+        script_add(line);
+    }
+    return 1;
 }
 
 static uint32_t script_window(const char *title) {
@@ -2006,7 +2028,8 @@ static void script_key_event(const char *name, int down) {
 }
 
 void script_tick(void) {
-    while (script_pos < script_n && now_ms() >= script_wait_until) {
+    while ((script_pos < script_n || script_live) && now_ms() >= script_wait_until) {
+        if (script_pos >= script_n && !script_read_live()) break;
         char *l = script_lines[script_pos++];
         char arg[256] = {0};
         int x, y;

@@ -133,7 +133,11 @@ int ev_wait(uint16_t mask, uint32_t ev, uint32_t sleep_ticks) {
     uint32_t until = plat_ticks() + sleep_ticks;
     for (;;) {
         ticks_update();
-        if (ev_get(mask, ev, 1)) return 1;
+        if (ev_get(mask, ev, 1)) {
+            if (rt_trace_traps)
+                rt_log("  event %d message %08X modifiers %04X", RD16(ev), RD32(ev + 2), RD16(ev + 14));
+            return 1;
+        }
         uint32_t now = plat_ticks();
         if (now >= until) return wait_out_null_event(mask, ev);
         uint32_t left = until - now;

@@ -296,6 +296,31 @@ static void test_dialog_select(void) {
     CHECK_EQ(RD8(text_out), 1);
     CHECK_EQ(RD8(text_out + 1), 'y');
 
+    /* A hidden item moves 16384 to the right, disappears from the screen and takes no clicks. */
+    Rect at = rd_rect(rect_out);
+    uint32_t edge = wm_screen_pixel(dialogLeft + at.left - 3, dialogTop + at.top + 5);
+    CHECK_EQ(edge, 0);
+    call_trap(0xA827, 'V', "LW", d, itemDisabledEdit); /* HideDialogItem */
+    call_trap(0xA827, 'V', "LW", d, itemDisabledEdit); /* hiding it again does nothing */
+    call_trap(0xA98D, 'V', "LWLLL", d, itemDisabledEdit, type_out, handle_out, rect_out);
+    CHECK_EQ(rd_rect(rect_out).left, at.left + 16384);
+    CHECK_EQ(rd_rect(rect_out).right, at.right + 16384);
+    CHECK_EQ(RD16(type_out), 16 | 128);
+    CHECK_EQ(wm_screen_pixel(dialogLeft + at.left - 3, dialogTop + at.top + 5), 0xFFFFFF);
+    call_trap(0xA981, 'V', "L", d); /* DrawDialog leaves it hidden */
+    CHECK_EQ(wm_screen_pixel(dialogLeft + at.left - 3, dialogTop + at.top + 5), 0xFFFFFF);
+    call_trap(0xA828, 'V', "LW", d, itemDisabledEdit); /* ShowDialogItem */
+    call_trap(0xA98D, 'V', "LWLLL", d, itemDisabledEdit, type_out, handle_out, rect_out);
+    CHECK_EQ(rd_rect(rect_out).left, at.left);
+    CHECK_EQ(rd_rect(rect_out).right, at.right);
+    call_trap(0xA981, 'V', "L", d);
+    CHECK_EQ(wm_screen_pixel(dialogLeft + at.left - 3, dialogTop + at.top + 5), 0);
+    call_trap(0xA827, 'V', "LW", d, itemButton);       /* the control goes with its item */
+    call_trap(0xA98D, 'V', "LWLLL", d, itemButton, type_out, handle_out, rect_out);
+    CHECK_EQ(RD8(deref(RD32(handle_out)) + 16), 0);
+    call_trap(0xA828, 'V', "LW", d, itemButton);
+    CHECK_EQ(RD8(deref(RD32(handle_out)) + 16), 255);
+
     /* A click in a non-front dialog is dispatched to the clicked dialog, not the front one. */
     uint32_t other = new_test_dialog_at(dialogTop + 220, dialogLeft + 300);
     CHECK(other != 0);
@@ -569,6 +594,46 @@ static void test_dump_menus(const char *path) {
     }
 }
 
+/* GetMenu gives the handle of the loaded resource, so a program can fetch a menu that is already in
+ * the bar and change it. */
+static void test_get_menu_shares_the_loaded_menu(void) {
+    call_trap(0xA934, 'V', "");                                /* ClearMenuBar */
+    uint32_t menu = call_trap(0xA9BF, 'L', "W", 128u);         /* GetMenu */
+    CHECK(menu != 0);
+    call_trap(0xA935, 'V', "LW", menu, 0u);                    /* InsertMenu */
+    CHECK_EQ(call_trap(0xA9BF, 'L', "W", 128u), menu);
+    call_trap(0xA93A, 'V', "LW", call_trap(0xA9BF, 'L', "W", 128u), 0u); /* DisableItem */
+    CHECK_EQ(call_trap(0xA949, 'L', "W", 128u), menu);         /* GetMenuHandle */
+    CHECK_EQ(RD32(deref(menu) + 10) & 1, 0);
+    call_trap(0xA936, 'V', "W", 128u);                         /* DeleteMenu */
+    call_trap(0xA932, 'V', "L", menu);                         /* DisposeMenu */
+    menu = call_trap(0xA9BF, 'L', "W", 128u);                  /* a fresh copy of the resource */
+    CHECK(menu != 0);
+    CHECK_EQ(RD32(deref(menu) + 10) & 1, 1);
+}
+
+/* A window that is front only until the program next asks for an event gets no activate event. */
+static uint32_t plain_window(int left) {
+    uint32_t r = mm_new_ptr(8);
+    wr_rect(r, mkrect(300, left, 400, left + 80));
+    return call_trap(0xA913, 'L', "LLLBWLBL", 0, r, pstring("w"), 1, 0, 0xFFFFFFFFu, 0, 0); /* NewWindow */
+}
+static void test_activation_skips_windows_never_in_front(void) {
+    uint32_t ev = mm_new_ptr(16), a = plain_window(20);
+    for (int i = 0; i < 40; i++) call_trap(0xA970, 'B', "WL", 1u << evActivate, ev); /* GetNextEvent */
+    uint32_t b = plain_window(120), c = plain_window(220);
+    uint32_t seen[8];
+    int n = 0;
+    for (int i = 0; i < 40; i++)
+        if (call_trap(0xA970, 'B', "WL", 1u << evActivate, ev) && n < 8) seen[n++] = RD32(ev + 2) | (RD16(ev + 14) & 1u) << 31;
+    CHECK_EQ(n, 2);
+    CHECK_EQ(seen[0], a);
+    CHECK_EQ(seen[1], c | 1u << 31);
+    call_trap(0xA914, 'V', "L", c);                            /* DisposeWindow */
+    call_trap(0xA914, 'V', "L", b);
+    call_trap(0xA914, 'V', "L", a);
+}
+
 int main(int argc, char **argv) {
     char menu_dump[1024];
     snprintf(menu_dump, sizeof menu_dump, "%s.menus", argc > 1 ? argv[1] : "dialog");
@@ -586,11 +651,13 @@ int main(int argc, char **argv) {
     call_trap(0xA930, 'V', "");           /* InitMenus */
     call_trap(0xA97B, 'V', "L", 0);       /* InitDialogs */
     make_menu_bar();
-    script_load(argv[1]);
+    script_load(argc > 2 ? argv[2] : argv[1]);
     test_dialog_select();
     test_script_modifiers();
     test_dump_menus(menu_dump);
     test_standard_traps();
+    test_get_menu_shares_the_loaded_menu();
+    test_activation_skips_windows_never_in_front();
     if (failures)
         fprintf(stderr, "dialog tests: %d failure(s)\n", failures);
     else

@@ -14,6 +14,10 @@ static uint32_t make_empty_ctab(void);
 static uint32_t make_ctab(int depth);
 static int ctab_index(uint32_t ctab, int depth, uint32_t rgb);
 
+/* Bit 7 of HiliteMode (hiliteBit; BitClr, which counts from the top, calls it pHiliteBit 0). Clear
+ * makes the next inversion a highlight, which sets the bit again. */
+#define HILITE_OFF 0x80
+
 typedef struct {
     uint32_t gdh;
     uint32_t pm;
@@ -205,7 +209,10 @@ static int ctab_index(uint32_t ctab, int depth, uint32_t rgb) {
     int n = 1 << depth, best = 0;
     int r = (int)((rgb >> 16) & 0xFF) * 0x101, g = (int)((rgb >> 8) & 0xFF) * 0x101, b = (int)(rgb & 0xFF) * 0x101;
     int64_t bd = INT64_MAX;
-    for (int i = 0; i < n; i++) {
+    /* Black is the last entry when that is black, even if an earlier one is too, so that inverting
+     * black gives white. */
+    if (!(rgb & 0xFFFFFF) && !(c->rgb16[n - 1][0] | c->rgb16[n - 1][1] | c->rgb16[n - 1][2])) best = n - 1, bd = 0;
+    for (int i = 0; bd && i < n; i++) {
         int64_t dr = r - c->rgb16[i][0], dg = g - c->rgb16[i][1], db = b - c->rgb16[i][2];
         int64_t d = dr * dr + dg * dg + db * db;
         if (d < bd) { bd = d; best = i; if (!d) break; }
@@ -515,7 +522,7 @@ void ctx_put_rgb(DrawCtx *c, int x, int y, uint32_t rgb, int mode) {
     if (m == 2 || m == 6) {
         int invert = (m == 2) ? (rgb == 0) : (rgb == 0xFFFFFF);
         if (invert) {
-            if ((RD8(LM_HiliteMode) & 1) == 0) {
+            if ((RD8(LM_HiliteMode) & HILITE_OFF) == 0) {
                 swap_hilite(c, px, py);
                 c->hilite_used = 1;
             } else {
@@ -581,7 +588,7 @@ void ctx_put_bit(DrawCtx *c, int x, int y, int bit, int mode) {
     case 1: if (b) put_rgb_raw(c, px, py, c->fg); break;
     case 2:
         if (b) {
-            if ((RD8(LM_HiliteMode) & 1) == 0) {
+            if ((RD8(LM_HiliteMode) & HILITE_OFF) == 0) {
                 swap_hilite(c, px, py);
                 c->hilite_used = 1;
             } else {
@@ -1006,7 +1013,7 @@ void ctx_screen(DrawCtx *c, const HRgn *clip) {
 
 void ctx_free(DrawCtx *c) {
     if (c->hilite_used) {
-        WR8(LM_HiliteMode, RD8(LM_HiliteMode) | 1);
+        WR8(LM_HiliteMode, RD8(LM_HiliteMode) | HILITE_OFF);
         c->hilite_used = 0;
     }
     rt_measure_draw();
@@ -1193,6 +1200,29 @@ void ctx_round_rect(DrawCtx *c, Rect r, int ow, int oh, const Pat *p, int mode, 
 }
 
 /* ---- CopyBits ------------------------------------------------------------------------- */
+/* Colour tables with the same seed count as the same table, whatever they hold. QuickDraw then copies
+ * the pixel values as they are, which is how a program puts a picture on the screen before (or while)
+ * it gives the palette the picture's colours. */
+static int same_ctab(const Surface *src, const Surface *dst) {
+    if (src->depth != dst->depth || src->depth < 2 || src->depth > 8) return 0;
+    if (src->ctab == dst->ctab) return 1;
+    uint32_t a = src->ctab ? deref(src->ctab) : 0, b = dst->ctab ? deref(dst->ctab) : 0;
+    return a && b && RD32(a) == RD32(b);
+}
+
+/* Whether a transfer moves pixel values unchanged between surfaces that share a colour table. */
+static int copies_raw(const DrawCtx *dst, const Surface *src, int mode) {
+    int m = mode & ~64;
+    return (m == 0 || (m == 36 && dst->s.depth > 1)) && same_ctab(src, &dst->s) &&
+           (m == 36 || ((dst->fg & 0xFFFFFF) == 0 && (dst->bk & 0xFFFFFF) == 0xFFFFFF));
+}
+
+static void ctx_put_raw(DrawCtx *c, const Surface *src, int x, int y, uint32_t raw, int mode) {
+    if (!surf_inside(&c->s, x, y)) return;
+    if ((mode & ~64) == 36 && raw_to_rgb(src, raw) == c->bk) return;
+    surf_put_raw(&c->s, x - c->s.bounds.left, y - c->s.bounds.top, raw);
+}
+
 void draw_bits_from_surface(DrawCtx *dst, const Surface *src, Rect sr, Rect dr, int mode, const HRgn *mask) {
     if (rect_empty(sr) || rect_empty(dr)) return;
     HRgn area;
@@ -1200,6 +1230,7 @@ void draw_bits_from_surface(DrawCtx *dst, const Surface *src, Rect sr, Rect dr, 
     hr_from_rect(&area, dr);
     hr_op(&area, &area, &dst->clip, HR_SECT);
     if (mask) hr_op(&area, &area, mask, HR_SECT);
+    int raw_copy = copies_raw(dst, src, mode);
     int sw = sr.right - sr.left, sh = sr.bottom - sr.top, dw = dr.right - dr.left, dh = dr.bottom - dr.top;
     /* reading and writing the same surface (scrolling) needs a snapshot */
     uint32_t *snap = NULL;
@@ -1224,7 +1255,8 @@ void draw_bits_from_surface(DrawCtx *dst, const Surface *src, Rect sr, Rect dr, 
                     if (!surf_inside(src, sx, sy)) continue;
                     raw = surf_get_raw(src, sx - src->bounds.left, sy - src->bounds.top);
                 }
-                if (src->depth == 1) ctx_put_bit(dst, x, y, (int)raw, mode);
+                if (raw_copy) ctx_put_raw(dst, src, x, y, raw, mode);
+                else if (src->depth == 1) ctx_put_bit(dst, x, y, (int)raw, mode);
                 else ctx_put_rgb(dst, x, y, raw_to_rgb(src, raw), mode);
             }
         }
@@ -1247,6 +1279,7 @@ void draw_mask_bits_mode(DrawCtx *dst, const Surface *src, const Surface *mask, 
     hr_op(&area, &area, &dst->clip, HR_SECT);
     hr_sect_rect(&area, dst->s.bounds);
 
+    int raw_copy = copies_raw(dst, src, mode);
     uint32_t lut[256];
     int fast = (mode & 0x7F) == 0 && dst->s.depth == 32 && sw == dw && sh == dh && src->depth <= 8;
     if (fast) {
@@ -1306,7 +1339,8 @@ void draw_mask_bits_mode(DrawCtx *dst, const Surface *src, const Surface *mask, 
                     continue;
                 }
                 uint32_t raw = surf_get_raw(src, sx - src->bounds.left, sy - src->bounds.top);
-                if (src->depth == 1) ctx_put_bit(dst, x, y, (int)raw, mode);
+                if (raw_copy) ctx_put_raw(dst, src, x, y, raw, mode);
+                else if (src->depth == 1) ctx_put_bit(dst, x, y, (int)raw, mode);
                 else ctx_put_rgb(dst, x, y, raw_to_rgb(src, raw), mode);
             }
         }
@@ -2255,7 +2289,7 @@ void qd_draw_picture(uint32_t pich, Rect dst) {
             c.hilite_used = 0;
             break;
         case 0x001D: if (p + 6 > end) goto done; c.hilite = rgb_from_mac(p); p += 6; break;
-        case 0x001C: WR8(LM_HiliteMode, (uint8_t)(RD8(LM_HiliteMode) & ~1)); break;
+        case 0x001C: WR8(LM_HiliteMode, (uint8_t)(RD8(LM_HiliteMode) & ~HILITE_OFF)); break;
         case 0x001F:
             if (p + 6 > end) goto done;
             c.op[0] = (uint16_t)RD16(p);
@@ -2673,9 +2707,9 @@ void qd_draw_picture(uint32_t pich, Rect dst) {
         }
         if (op == 0x001C) {
             /* armed by the HiliteMode opcode; the next drawing operation consumes it */
-        } else if ((RD8(LM_HiliteMode) & 1) == 0) {
+        } else if ((RD8(LM_HiliteMode) & HILITE_OFF) == 0) {
             /* a drawing operation consumed the armed highlight mode */
-            WR8(LM_HiliteMode, (uint8_t)(RD8(LM_HiliteMode) | 1));
+            WR8(LM_HiliteMode, (uint8_t)(RD8(LM_HiliteMode) | HILITE_OFF));
             c.hilite_used = 0;
         }
     }
@@ -4894,10 +4928,36 @@ void t_SetEntries(uint32_t op) {
         WR16(dst + 4, RD16(src + 4));
         WR16(dst + 6, RD16(src + 6));
     }
-    WR32(cp, RD32(cp) + 1);
+    WR32(cp, qd_new_ctab_seed());
 }
 
-void t_GetCTable(uint32_t op) { (void)op; int16_t id = pop_w(); ret_l(make_ctab(id >= 8 ? 8 : id >= 4 ? 4 : id >= 2 ? 2 : 1)); }
+/* FUNCTION GetCTable(ctID: INTEGER): CTabHandle; a new table each time. A 'clut' resource comes first,
+ * then the tables every Mac has: depth (or 64 + depth) for the standard colours, 32 + depth for greys. */
+void t_GetCTable(uint32_t op) {
+    (void)op;
+    int16_t id = pop_w();
+    uint32_t len = 0;
+    const uint8_t *d = rsrc_raw(FOURCC('c', 'l', 'u', 't'), id, &len);
+    if (d && len >= 8) {
+        uint32_t h = mm_new_handle_from(d, len);
+        if (h) WR32(deref(h), (uint32_t)(uint16_t)id);
+        ret_l(h);
+        return;
+    }
+    int depth = id & ~(32 | 64);
+    if (id < 0 || id >= 96 || (depth != 1 && depth != 2 && depth != 4 && depth != 8)) {
+        ret_l(0);
+        return;
+    }
+    uint32_t h = make_ctab(depth);
+    if ((id & 32) && h) {
+        uint32_t p = deref(h);
+        int n = 1 << depth;
+        WR32(p, (uint32_t)id);
+        for (int i = 0; i < n; i++) rgb_to_mac((uint32_t)(255 - 255 * i / (n - 1)) * 0x010101u, p + 8 + (uint32_t)i * 8 + 2);
+    }
+    ret_l(h);
+}
 void t_DisposeCTable(uint32_t op) { (void)op; mm_dispose_handle(pop_l()); }
 
 
@@ -5813,24 +5873,16 @@ void t_HiliteColor(uint32_t op) {
     }
 }
 
+/* A value no other colour table has. Those of the system's own tables are all below 1024. */
+uint32_t qd_new_ctab_seed(void) {
+    static uint32_t last = 1023;
+    return ++last;
+}
+
+/* FUNCTION GetCTSeed: LONGINT; */
 void t_GetCTSeed(uint32_t op) {
     (void)op;
-    uint32_t ctab = 0;
-    uint32_t port = qd_port();
-    if (port && port_is_color(port)) {
-        uint32_t pm = deref(RD32(port + CPORT_PIXMAP));
-        if (pm) ctab = RD32(pm + 42);
-    }
-    if (!ctab && g_main_gdevice_h) {
-        uint32_t gd = deref(g_main_gdevice_h);
-        if (gd) {
-            uint32_t pm = deref(RD32(gd + 22));
-            if (pm) ctab = RD32(pm + 42);
-        }
-    }
-    uint32_t cp = ctab ? deref(ctab) : 0;
-    uint32_t seed = cp ? (RD32(cp) ^ (RD16(cp + 6) << 16)) : 0;
-    ret_l(seed);
+    ret_l(qd_new_ctab_seed());
 }
 
 void t_TestDeviceAttribute(uint32_t op) {

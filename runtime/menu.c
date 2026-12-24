@@ -200,12 +200,14 @@ static uint32_t menu_select(Point start) {
 }
 
 /* ---- traps ------------------------------------------------------------------------------------ */
-static uint32_t load_menu(int16_t id) {
-    uint32_t len;
-    const uint8_t *d = rsrc_raw(FOURCC('M', 'E', 'N', 'U'), id, &len);
-    if (!d) return 0;
-    uint32_t m = mm_new_handle_from(d, len);
-    calc_size(m);
+/* A menu from a 'MENU' resource is that resource's handle: loading it again finds the same menu,
+ * so a program may fetch a menu that is already in the bar and change it. */
+uint32_t menu_load(int16_t id) {
+    int was_loaded = rsrc_loaded_data(FOURCC('M', 'E', 'N', 'U'), id) != 0;
+    uint32_t m = rsrc_get(FOURCC('M', 'E', 'N', 'U'), id);
+    if (!m || !mp(m)) return 0;
+    mm_set_state(m, mm_get_state(m) & ~0x40);
+    if (!was_loaded || !RD16(mp(m) + 2)) calc_size(m);
     return m;
 }
 
@@ -219,7 +221,7 @@ static uint32_t menu_bar_handle(void) {
 void t_InitMenus(uint32_t op) { (void)op; nbar = 0; hilited_id = 0; plat_menu_changed(); }
 void t_GetMenu(uint32_t op) {
     (void)op;
-    ret_l(load_menu(pop_w()));
+    ret_l(menu_load(pop_w()));
 }
 void t_NewMenu(uint32_t op) {
     (void)op;
@@ -308,7 +310,11 @@ void t_DrawMenuBar(uint32_t op) { (void)op; plat_menu_changed(); wm_draw_menu_ba
 void t_InvalMenuBar(uint32_t op) { t_DrawMenuBar(op); }
 void t_HiliteMenu(uint32_t op) { (void)op; hilited_id = pop_w(); }
 void t_FlashMenuBar(uint32_t op) { (void)op; pop_w(); }
-void t_DisposeMenu(uint32_t op) { (void)op; mm_dispose_handle(pop_l()); }
+void t_DisposeMenu(uint32_t op) {
+    (void)op;
+    uint32_t m = pop_l();
+    if (!rsrc_release(m)) mm_dispose_handle(m);
+}
 void t_CalcMenuSize(uint32_t op) { (void)op; calc_size(pop_l()); }
 void t_GetMenuHandle(uint32_t op) {
     (void)op;
@@ -317,6 +323,7 @@ void t_GetMenuHandle(uint32_t op) {
     ret_l(i >= 0 ? bar[i] : 0);
 }
 static void set_enable(uint32_t m, int item, int on) {
+    if (rt_trace_traps) rt_log("  menu %d item %d %s", (int16_t)RD16(mp(m)), item, on ? "on" : "off");
     uint32_t f = RD32(mp(m) + 10);
     if (item > 31) return;
     if (on) f |= 1u << item;
@@ -397,7 +404,7 @@ void t_GetNewMBar(uint32_t op) {
     hilited_id = 0;
     for (int i = 0; i < count && nbar < MAXMENUS; i++) {
         int16_t mid = (int16_t)(((uint16_t)d[2 + 2 * i] << 8) | d[3 + 2 * i]);
-        uint32_t mh = load_menu(mid);
+        uint32_t mh = menu_load(mid);
         if (mh) bar[nbar++] = mh;
     }
     plat_menu_changed();
@@ -455,21 +462,6 @@ void menu_register(void) {
 }
 
 /* ---- popup menus ------------------------------------------------------------------------------ */
-static struct { int16_t id; uint32_t h; } loaded[16];
-static int nloaded;
-
-uint32_t menu_load(int16_t id) {
-    for (int i = 0; i < nloaded; i++)
-        if (loaded[i].id == id) return loaded[i].h;
-    uint32_t len;
-    const uint8_t *d = rsrc_raw(FOURCC('M', 'E', 'N', 'U'), id, &len);
-    if (!d) return 0;
-    uint32_t m = mm_new_handle_from(d, len);
-    calc_size(m);
-    if (nloaded < 16) loaded[nloaded++] = (typeof(loaded[0])){id, m};
-    return m;
-}
-
 int menu_count_items(uint32_t m) { return count_items(m); }
 void menu_item_text(uint32_t m, int item, char *out, int max) { item_text(m, item, out, max); }
 

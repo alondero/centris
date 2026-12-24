@@ -92,7 +92,7 @@ Every built program accepts these options:
 | `--scale N` | Screen pixels per Mac pixel |
 | `--data-dir DIR` | Where saves and preferences are kept |
 | `--screen WxH` | Size of the simulated screen |
-| `--headless --script FILE` | Run without a window, driven by a text script, with screenshots |
+| `--headless --script FILE` | Run without a window, driven by a text script, with screenshots; `-` reads the script from standard input as the program runs |
 | `--trace-traps` | Log every Toolbox call the program makes (the main debugging tool) |
 | `--list-traps` | List the Toolbox calls the runtime implements |
 

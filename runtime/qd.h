@@ -149,6 +149,7 @@ void rgb_to_mac(uint32_t rgb, uint32_t addr);
 uint32_t classic_color(int32_t c);
 
 /* colour conversion shared by window pixels, the host presentation layer and tests */
+uint32_t qd_new_ctab_seed(void);
 uint32_t qd_raw_to_rgb(int depth, uint32_t ctab, uint32_t raw);
 uint32_t qd_rgb_to_raw(int depth, uint32_t ctab, uint32_t rgb);
 uint32_t qd_surface_get_raw(const Surface *s, int px, int py);

@@ -4,6 +4,7 @@
 """
 import concurrent.futures
 import os
+import re
 import shutil
 import subprocess
 
@@ -143,10 +144,35 @@ def _newest(paths):
     return max((os.path.getmtime(p) for p in paths if os.path.exists(p)), default=0)
 
 
-def _compile(gcc, src, obj, flags, deps):
-    if os.path.exists(obj) and os.path.getmtime(obj) >= _newest([src] + deps):
+def _included_files(depfile):
+    """The files a compiler dependency file (-MMD) names, or None when there is no such file."""
+    try:
+        with open(depfile, encoding="utf-8", errors="surrogateescape") as f:
+            text = f.read()
+    except OSError:
         return None
-    r = subprocess.run([gcc] + COMMON + flags + ["-c", src, "-o", obj], capture_output=True, text=True)
+    text = re.sub(r"\\\r?\n", " ", text)
+    _, _, names = text.partition(".o:")
+    return [re.sub(r"\\([ #])", r"\1", n).replace("$$", "$") for n in re.findall(r"(?:\\[ #]|\S)+", names)]
+
+
+def _up_to_date(src, obj, deps):
+    """Whether obj is newer than its source, the files that source included last time and `deps`."""
+    if not os.path.exists(obj):
+        return False
+    included = _included_files(obj[:-2] + ".d")
+    if included is None or not all(os.path.exists(p) for p in included):
+        return False
+    return os.path.getmtime(obj) >= _newest([src] + included + deps)
+
+
+def _compile(gcc, src, obj, flags, deps):
+    """Compile one file unless it is up to date. The compiler records the headers it reads; `deps`
+    names only what it cannot see, such as the binary files an assembler source embeds."""
+    if _up_to_date(src, obj, deps):
+        return None
+    r = subprocess.run([gcc] + COMMON + flags + ["-MMD", "-MF", obj[:-2] + ".d", "-c", src, "-o", obj],
+                       capture_output=True, text=True)
     if r.returncode != 0:
         return f"{os.path.basename(src)}:\n{r.stdout}{r.stderr}"
     if r.stderr.strip():
@@ -182,8 +208,6 @@ def build(game, clean=False, source=None, backend=None, exe=None, main_src=None,
         rt_flags += ["-I", sdl["include"]] + sdl.get("cflags", [])
     if freetype:
         rt_flags += ["-I", freetype["include"]] + freetype.get("cflags", [])
-    headers = [os.path.join(RUNTIME, f) for f in os.listdir(RUNTIME) if f.endswith((".h", ".inc"))]
-    headers += [os.path.join(gen_dir, f) for f in os.listdir(gen_dir) if f.endswith(".h")]
     blobs = [os.path.join(gen_dir, f) for f in os.listdir(gen_dir) if f.endswith(".bin")]
     blobs.append(os.path.join(game.build_dir, "app.rsrc"))
     tag = f"{cpu}_{backend}_"
@@ -196,20 +220,20 @@ def build(game, clean=False, source=None, backend=None, exe=None, main_src=None,
                 continue
         elif f == "plat_win32.c":
             continue
-        jobs.append((os.path.join(RUNTIME, f), os.path.join(obj_dir, "rt_" + tag + f[:-2] + ".o"), rt_flags, headers))
+        jobs.append((os.path.join(RUNTIME, f), os.path.join(obj_dir, "rt_" + tag + f[:-2] + ".o"), rt_flags, []))
     for f in sorted(os.listdir(gen_dir)):
         if f.endswith((".c", ".S")):
             flags = (rt_flags if f in ("game.c", "blobs.c", "image.c") else GEN_FLAGS + include)
-            deps = headers + (blobs if f.endswith(".S") else [])
+            deps = blobs if f.endswith(".S") else []
             jobs.append((os.path.join(gen_dir, f), os.path.join(obj_dir, "gen_" + f.replace(".", "_") + ".o"), flags, deps))
     for hook in game.hooks:
         src = game.path(hook)
         if not os.path.exists(src):
             raise BuildError(f"[runtime] hooks: {src} not found")
-        jobs.append((src, os.path.join(obj_dir, "hook_" + tag + os.path.splitext(os.path.basename(src))[0] + ".o"), rt_flags, headers))
+        jobs.append((src, os.path.join(obj_dir, "hook_" + tag + os.path.splitext(os.path.basename(src))[0] + ".o"), rt_flags, []))
     if main_src:
         main_obj = "main_" + tag + os.path.splitext(os.path.basename(main_src))[0] + ".o"
-        jobs.append((main_src, os.path.join(obj_dir, main_obj), rt_flags, headers))
+        jobs.append((main_src, os.path.join(obj_dir, main_obj), rt_flags, []))
 
     errors = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as ex:

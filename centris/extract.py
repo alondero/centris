@@ -61,7 +61,7 @@ def _run_generic(game, source):
     for item in game.source.files:
         pattern, to = item["from"].lower(), item.get("to", "")
         for f in files:
-            if f is app or not f.data:
+            if f is app or not (f.data or f.rsrc):
                 continue
             if fnmatch.fnmatchcase(f.path.lower(), pattern) or fnmatch.fnmatchcase(f.path.lower(), "*:" + pattern):
                 rel = os.path.join(to, _host_name(f.name))
