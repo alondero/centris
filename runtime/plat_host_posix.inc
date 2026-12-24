@@ -423,6 +423,7 @@ typedef struct {
     int n;
     char text[LIST_MAX][256];
     int enabled[LIST_MAX], separator[LIST_MAX], checked[LIST_MAX], key[LIST_MAX];
+    uint32_t submenu[LIST_MAX];
 } MenuList;
 
 #define BAR_MAX 24
@@ -467,6 +468,7 @@ static void build_menu_list(uint32_t m, int enhancements, int cur, MenuList *out
         out->separator[i - 1] = st.separator;
         out->checked[i - 1] = st.checked || (cur > 0 && i == cur);
         out->key[i - 1] = st.key;
+        out->submenu[i - 1] = st.submenu;
     }
     out->n = n;
 }
@@ -477,7 +479,7 @@ static int menu_list_width(const MenuList *ml) {
         if (ml->separator[i]) continue;
         int len = (int)strlen(ml->text[i]);
         int tw = text_width(0, 12, 0, (const uint8_t *)ml->text[i], len) + 18 + 10;
-        if (ml->key[i] >= 32) tw += 20;
+        if (ml->key[i] >= 32 || ml->submenu[i]) tw += 20;
         if (tw > w) w = tw;
     }
     return w;
@@ -614,6 +616,9 @@ static void draw_menu_list_pixels(const MenuList *ml, int hover, uint32_t *buf, 
         }
         int len = (int)strlen(ml->text[i]);
         buf_draw_text(buf, w, h, 18, y0 + 13, (const uint8_t *)ml->text[i], len, 0, 12, 0, fg);
+        if (ml->submenu[i])
+            for (int yy = 0; yy < 9; yy++)
+                for (int xx = 0; xx <= (yy < 5 ? yy : 8 - yy); xx++) buf[(y0 + 4 + yy) * w + w - 13 + xx] = fg;
         if (ml->key[i] >= 32) {
             char kbuf[4];
             int ch = (unsigned char)ml->key[i];
@@ -860,6 +865,7 @@ typedef struct {
     int bar;          /* MBAR_H for the main window, 0 otherwise */
     int offx, offy;   /* destination of the texture in window pixels */
     double sx, sy;    /* window pixels per texture pixel */
+    int skip_release; /* the button that opened this list is still down */
 } MenuTrack;
 
 /* Window pixels to texture (Mac) pixels, through the integer scale or full-screen fit. */
@@ -977,6 +983,7 @@ static int show_menu_list(MenuTrack *mt, int *mouse_px, int *mouse_py, int *swit
             case SDL_MOUSEBUTTONUP:
                 if (ev.button.button != SDL_BUTTON_LEFT) break;
                 if (ev.button.windowID != wid) break;
+                if (mt->skip_release) { mt->skip_release = 0; break; }
                 *mouse_px = ev.button.x;
                 *mouse_py = ev.button.y;
                 {
@@ -1019,6 +1026,31 @@ static int show_menu_list(MenuTrack *mt, int *mouse_px, int *mouse_py, int *swit
     }
 }
 
+/* The list a hierarchical item opens takes its parent's place, beside the item that opened it.
+ * Returns as show_menu_list does; *menu becomes the menu the chosen item belongs to. */
+static int show_submenus(MenuTrack mt, int result, uint32_t *menu, int *mpx, int *mpy, int *switch_to) {
+    static MenuList lists[2];
+    const MenuList *ml = mt.ml;
+    for (int depth = 0; result > 0 && ml->submenu[result - 1] && depth < 8; depth++) {
+        MenuList *sub = &lists[depth & 1];
+        *menu = ml->submenu[result - 1];
+        build_menu_list(*menu, 0, 0, sub);
+        if (sub->n <= 0) return 0;
+        int lw = menu_list_width(sub), lh = sub->n * 16 + 2;
+        mt.list_y += (result - 1) * 16;
+        mt.list_x = mt.list_x + mt.list_w + lw <= mt.hw->pw ? mt.list_x + mt.list_w : mt.list_x - lw;
+        if (mt.list_x < 0) mt.list_x = 0;
+        if (mt.list_y + lh > mt.hw->ph) mt.list_y = mt.hw->ph - lh;
+        if (mt.list_y < 0) mt.list_y = 0;
+        mt.list_w = lw;
+        mt.list_h = lh;
+        mt.ml = ml = sub;
+        mt.skip_release = (SDL_GetMouseState(NULL, NULL) & SDL_BUTTON(SDL_BUTTON_LEFT)) != 0;
+        result = show_menu_list(&mt, mpx, mpy, switch_to);
+    }
+    return result;
+}
+
 static void menu_bar_track(HostWin *hw, int entry_idx, int start_px, int start_py) {
     if (entry_idx < 0 || entry_idx >= nbar_entries) return;
     if (menu_dirty) rebuild_menubar();
@@ -1039,10 +1071,12 @@ static void menu_bar_track(HostWin *hw, int entry_idx, int start_px, int start_p
         if (ly < 0) ly = 0;
         WindowMetrics wm;
         if (!window_metrics(hw, &wm)) break;
-        MenuTrack mt = {hw, &ml, idx, lx, ly, lw, lh, wm.bar, wm.offx, wm.offy, wm.sx, wm.sy};
+        MenuTrack mt = {hw, &ml, idx, lx, ly, lw, lh, wm.bar, wm.offx, wm.offy, wm.sx, wm.sy, 0};
         highlight_bar = idx;
         int switch_to = -1;
         int result = show_menu_list(&mt, &mpx, &mpy, &switch_to);
+        uint32_t menu = e->mac;
+        if (!e->special) result = show_submenus(mt, result, &menu, &mpx, &mpy, &switch_to);
         highlight_bar = -1;
         hw->dirty = 1;
         if (result == -2 && switch_to >= 0 && switch_to < nbar_entries) {
@@ -1058,7 +1092,7 @@ static void menu_bar_track(HostWin *hw, int entry_idx, int start_px, int start_p
                 else if (result == 3) plat_set_ui_scale(4);
                 else if (result == 4) plat_set_ui_scale(5);
             } else {
-                uint32_t choice = ((uint32_t)(uint16_t)menu_get_id(e->mac) << 16) | (uint32_t)result;
+                uint32_t choice = ((uint32_t)(uint16_t)menu_get_id(menu) << 16) | (uint32_t)result;
                 plat_post_mouse_down((Point){0, 0}, 0, inMenuBar, choice);
             }
         }
@@ -1304,7 +1338,7 @@ int plat_popup_menu(uint32_t m, Rect control, int cur) {
     if (!window_metrics(hw, &wm)) return 0;
     int mpx = wm.offx + (int)((mouse.h - hw->content.left) * wm.sx + 0.5);
     int mpy = wm.offy + (int)((mouse.v - hw->content.top + wm.bar) * wm.sy + 0.5);
-    MenuTrack mt = {hw, &ml, -1, lx, ly, lw, lh, wm.bar, wm.offx, wm.offy, wm.sx, wm.sy};
+    MenuTrack mt = {hw, &ml, -1, lx, ly, lw, lh, wm.bar, wm.offx, wm.offy, wm.sx, wm.sy, 0};
     int switch_to = -1;
     int result = show_menu_list(&mt, &mpx, &mpy, &switch_to);
     if (result == -3) {

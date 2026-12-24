@@ -612,6 +612,40 @@ static void test_get_menu_shares_the_loaded_menu(void) {
     CHECK_EQ(RD32(deref(menu) + 10) & 1, 1);
 }
 
+/* InsertMenu with beforeID -1 adds a submenu: it is not in the bar, the item whose key is $1B and
+ * whose mark is its ID opens it, and its own items and keys work as any others. */
+static void test_hierarchical_menus(void) {
+    call_trap(0xA934, 'V', "");                                        /* ClearMenuBar */
+    uint32_t file = call_trap(0xA931, 'L', "WL", 140u, pstring("File")); /* NewMenu */
+    call_trap(0xA933, 'V', "LL", file, pstring("Open/O;Options"));     /* AppendMenu */
+    call_trap(0xA84F, 'V', "LWW", file, 2u, 0x1Bu);                    /* SetItemCmd */
+    call_trap(0xA944, 'V', "LWW", file, 2u, 5u);                       /* SetItemMark */
+    uint32_t sub = call_trap(0xA931, 'L', "WL", 5u, pstring("Options"));
+    call_trap(0xA933, 'V', "LL", sub, pstring("Sound/S"));
+    call_trap(0xA935, 'V', "LW", file, 0u);                            /* InsertMenu */
+    call_trap(0xA935, 'V', "LW", sub, 0xFFFFu);
+    CHECK_EQ(menu_bar_count(), 1);
+    CHECK_EQ(call_trap(0xA949, 'L', "W", 5u), sub);                    /* GetMenuHandle */
+    MenuItemState st;
+    menu_item_state(file, 2, &st);
+    CHECK_EQ(st.submenu, sub);
+    CHECK_EQ(st.checked, 0);
+    CHECK_EQ(st.key, 0);
+    uint32_t out = mm_new_ptr(2);
+    call_trap(0xA84E, 'V', "LWL", file, 2u, out);                      /* GetItemCmd */
+    CHECK_EQ(RD16(out), 0x1B);
+    CHECK_EQ(call_trap(0xA93E, 'L', "W", 's'), 5u << 16 | 1);          /* MenuKey */
+    uint32_t saved = call_trap(0xA93B, 'L', "");                       /* GetMenuBar */
+    call_trap(0xA934, 'V', "");
+    CHECK_EQ(call_trap(0xA949, 'L', "W", 5u), 0);
+    call_trap(0xA93C, 'V', "L", saved);                                /* SetMenuBar */
+    CHECK_EQ(menu_bar_count(), 1);
+    CHECK_EQ(call_trap(0xA949, 'L', "W", 5u), sub);
+    call_trap(0xA936, 'V', "W", 5u);                                   /* DeleteMenu */
+    CHECK_EQ(call_trap(0xA949, 'L', "W", 5u), 0);
+    call_trap(0xA934, 'V', "");
+}
+
 /* A window that is front only until the program next asks for an event gets no activate event. */
 static uint32_t plain_window(int left) {
     uint32_t r = mm_new_ptr(8);
@@ -657,6 +691,7 @@ int main(int argc, char **argv) {
     test_dump_menus(menu_dump);
     test_standard_traps();
     test_get_menu_shares_the_loaded_menu();
+    test_hierarchical_menus();
     test_activation_skips_windows_never_in_front();
     if (failures)
         fprintf(stderr, "dialog tests: %d failure(s)\n", failures);

@@ -3,7 +3,7 @@
 #include "wm.h"
 
 #define MAX_WIN_PALETTES 64
-static struct { uint32_t win, palette; } win_palettes[MAX_WIN_PALETTES];
+static struct { uint32_t win, palette; int updates; } win_palettes[MAX_WIN_PALETTES];
 static int n_win_palettes;
 static uint32_t last_palette;
 static uint32_t active_palette;
@@ -106,6 +106,9 @@ static int ctab_get_rgb(uint32_t ctab, int index, uint16_t rgb[3]) {
 #define PM_ANIMATED 0x0004
 #define PM_EXPLICIT 0x0008
 #define PAL_MAX_ENTRIES 256
+/* NSetPalette's update values without pmNoUpdates, the bit that tells them from a Boolean. */
+#define PM_BK_UPDATES 0x2000
+#define PM_FG_UPDATES 0x4000
 
 typedef struct {
     uint32_t pal, ctab;
@@ -199,7 +202,40 @@ static int palette_priority(uint16_t usage) {
     return 4; /* courteous */
 }
 
+/* Windows whose SetPalette asked for it are redrawn when another palette changes the display's
+ * colours: what they drew with a colour that is gone would show the new one. */
+static void update_palette_windows(void) {
+    uint32_t front = wm_front();
+    for (int i = 0; i < n_win_palettes; i++) {
+        uint32_t w = win_palettes[i].win;
+        if (!wm_is_window(w) || !RD8(w + W_VISIBLE)) continue;
+        if (!(win_palettes[i].updates & (w == front ? PM_FG_UPDATES : PM_BK_UPDATES))) continue;
+        HRgn all;
+        hr_init(&all);
+        hr_from_rect(&all, wm_content_global(w));
+        wm_invalidate_global(w, &all);
+        hr_free(&all);
+    }
+}
+
+static void install_entries(uint32_t pal);
+
 static void palette_install(uint32_t pal) {
+    static uint16_t before[PAL_MAX_ENTRIES][3];
+    uint32_t ct = qd_display_ctab();
+    int n = ct ? (int)ctab_entry_count(ct) : 0;
+    for (int i = 0; i < n; i++) ctab_get_rgb(ct, i, before[i]);
+    install_entries(pal);
+    for (int i = 0; i < n; i++) {
+        uint16_t now[3];
+        if (ctab_get_rgb(ct, i, now) && memcmp(now, before[i], sizeof now)) {
+            update_palette_windows();
+            return;
+        }
+    }
+}
+
+static void install_entries(uint32_t pal) {
     uint32_t ct = qd_display_ctab();
     if (!pal || !palette_ptr(pal) || !ct || !palette_ptr(ct)) return;
     int n = palette_count(pal);
@@ -384,12 +420,15 @@ uint32_t palette_for_window(uint32_t win) {
 
 uint32_t palette_get(uint32_t win) { return palette_for_window(win); }
 
+/* SetPalette and NSetPalette are one trap: `update` is a Boolean or one of the pm...Updates values. */
 int palette_set(uint32_t win, uint32_t pal, int update) {
-    (void)update;
+    int updates = update & 0x8000 ? update & (PM_BK_UPDATES | PM_FG_UPDATES)
+                                  : update ? PM_BK_UPDATES | PM_FG_UPDATES : 0;
     if (!pal || !palette_ptr(pal)) return paramErr;
     for (int i = 0; i < n_win_palettes; i++)
         if (win_palettes[i].win == win) {
             win_palettes[i].palette = pal;
+            win_palettes[i].updates = updates;
             last_palette = pal;
             if (win && win == wm_front()) {
                 active_palette = pal;
@@ -398,7 +437,7 @@ int palette_set(uint32_t win, uint32_t pal, int update) {
             return 0;
         }
     if (n_win_palettes < MAX_WIN_PALETTES)
-        win_palettes[n_win_palettes++] = (typeof(win_palettes[0])){win, pal};
+        win_palettes[n_win_palettes++] = (typeof(win_palettes[0])){win, pal, updates};
     last_palette = pal;
     if (win && win == wm_front()) {
         active_palette = pal;
@@ -503,7 +542,7 @@ void t_SetPalette(uint32_t op) {
     (void)op;
     int update = (int)pop_uw();
     uint32_t pal = pop_l(), win = pop_l();
-    palette_set(win, pal, update);
+    palette_set(win, pal, update & 0x8000 ? update : update >> 8);
 }
 void t_GetPalette(uint32_t op) { (void)op; ret_l(palette_get(pop_l())); }
 void t_PmColor(uint32_t op) {

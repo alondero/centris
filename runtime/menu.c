@@ -4,6 +4,9 @@
 #define MAXMENUS 16
 static uint32_t bar[MAXMENUS];
 static int nbar;
+/* Menus inserted with beforeID -1: not in the bar, but opened by an item of another menu. */
+static uint32_t subs[MAXMENUS];
+static int nsubs;
 static int16_t hilited_id;
 
 #define ITEM_H 16
@@ -138,6 +141,26 @@ uint32_t menu_bar_get(int index) { return index >= 0 && index < nbar ? bar[index
 int16_t menu_get_id(uint32_t m) { return menu_id(m); }
 void menu_get_title(uint32_t m, char *out, int max) { pstr_to_c(mp(m) + 14, out, max); }
 
+static int find_bar_index(int16_t id) {
+    for (int i = 0; i < nbar; i++)
+        if (menu_id(bar[i]) == id) return i;
+    return -1;
+}
+
+static int find_sub_index(int16_t id) {
+    for (int i = 0; i < nsubs; i++)
+        if (menu_id(subs[i]) == id) return i;
+    return -1;
+}
+
+/* A key equivalent of $1B marks a hierarchical item, whose mark is then the submenu's ID; $1C..$1F
+ * say something about the item's script or icon. */
+#define HMENU_CMD 0x1B
+static int item_key(uint32_t p) {
+    int key = RD8(p + RD8(p) + 2);
+    return key >= HMENU_CMD && key < 0x20 ? 0 : key;
+}
+
 void menu_item_state(uint32_t m, int item, MenuItemState *out) {
     memset(out, 0, sizeof *out);
     uint32_t p = item_ptr(m, item);
@@ -145,46 +168,50 @@ void menu_item_state(uint32_t m, int item, MenuItemState *out) {
     out->enabled = item_enabled(m, 0) && item_enabled(m, item);
     if (!item) return;
     out->separator = is_separator(m, item);
-    out->key = RD8(p + RD8(p) + 2);
-    out->checked = RD8(p + RD8(p) + 3) != 0;
-}
-
-/* The script command `dumpmenus`: the Mac's own menus, so it works in headless runs too. */
-void menu_debug_dump(FILE *f) {
-    for (int i = 0; i < nbar; i++) {
-        char text[256];
-        int id = menu_id(bar[i]), n = count_items(bar[i]);
-        menu_get_title(bar[i], text, sizeof text);
-        fprintf(f, "menu|id=%d|enabled=%d|title=%s\n", id, item_enabled(bar[i], 0), text);
-        for (int k = 1; k <= n; k++) {
-            MenuItemState st;
-            char key[2] = "";
-            menu_item_state(bar[i], k, &st);
-            if (st.key > ' ' && st.key < 0x7F) key[0] = (char)st.key;
-            item_text(bar[i], k, text, sizeof text);
-            fprintf(f, "item|menu=%d|item=%d|enabled=%d|checked=%d|key=%s|text=%s\n",
-                    id, k, st.enabled ? 1 : 0, st.checked ? 1 : 0, key, text);
-        }
+    out->key = item_key(p);
+    int mark = RD8(p + RD8(p) + 3);
+    if (RD8(p + RD8(p) + 2) == HMENU_CMD) {
+        int i = find_sub_index((int16_t)mark);
+        out->submenu = i >= 0 ? subs[i] : 0;
+    } else {
+        out->checked = mark != 0;
     }
 }
 
-static int find_bar_index(int16_t id) {
-    for (int i = 0; i < nbar; i++)
-        if (menu_id(bar[i]) == id) return i;
-    return -1;
+/* The script command `dumpmenus`: the Mac's own menus, so it works in headless runs too. */
+static void dump_menu(FILE *f, uint32_t m) {
+    char text[256];
+    int id = menu_id(m), n = count_items(m);
+    menu_get_title(m, text, sizeof text);
+    fprintf(f, "menu|id=%d|enabled=%d|title=%s\n", id, item_enabled(m, 0), text);
+    for (int k = 1; k <= n; k++) {
+        MenuItemState st;
+        char key[2] = "";
+        menu_item_state(m, k, &st);
+        if (st.key > ' ' && st.key < 0x7F) key[0] = (char)st.key;
+        item_text(m, k, text, sizeof text);
+        fprintf(f, "item|menu=%d|item=%d|enabled=%d|checked=%d|key=%s|", id, k, st.enabled ? 1 : 0,
+                st.checked ? 1 : 0, key);
+        if (st.submenu) fprintf(f, "submenu=%d|", menu_id(st.submenu));
+        fprintf(f, "text=%s\n", text);
+    }
+}
+void menu_debug_dump(FILE *f) {
+    for (int i = 0; i < nbar; i++) dump_menu(f, bar[i]);
+    for (int i = 0; i < nsubs; i++) dump_menu(f, subs[i]);
 }
 
 static uint32_t menu_key(int ch) {
     if (ch >= 'A' && ch <= 'Z') ch += 32;
-    for (int i = 0; i < nbar; i++) {
-        uint32_t m = bar[i];
+    for (int i = 0; i < nbar + nsubs; i++) {
+        uint32_t m = i < nbar ? bar[i] : subs[i - nbar];
         int n = count_items(m);
         for (int k = 1; k <= n; k++) {
             uint32_t p = item_ptr(m, k);
-            int key = RD8(p + RD8(p) + 2);
+            int key = item_key(p);
             if (key >= 'A' && key <= 'Z') key += 32;
             if (key && key == ch && item_enabled(m, k)) {
-                hilited_id = menu_id(m);
+                if (i < nbar) hilited_id = menu_id(m);
                 return ((uint32_t)(uint16_t)menu_id(m) << 16) | (uint32_t)k;
             }
         }
@@ -195,7 +222,7 @@ static uint32_t menu_key(int ch) {
 /* A choice from the native menu bar reaches the game as a click in the menu bar. */
 static uint32_t menu_select(Point start) {
     uint32_t r = wm_take_menu_choice(start);
-    if (r) hilited_id = (int16_t)(r >> 16);
+    if (r && find_bar_index((int16_t)(r >> 16)) >= 0) hilited_id = (int16_t)(r >> 16);
     return r;
 }
 
@@ -212,13 +239,16 @@ uint32_t menu_load(int16_t id) {
 }
 
 static uint32_t menu_bar_handle(void) {
-    uint32_t h = mm_new_handle((uint32_t)nbar * 4);
+    /* the menus of the bar, then, if there are submenus, a zero and the submenus */
+    uint32_t h = mm_new_handle((uint32_t)(nsubs ? nbar + 1 + nsubs : nbar) * 4);
     uint32_t p = deref(h);
     for (int i = 0; i < nbar; i++) WR32(p + 4 * i, bar[i]);
+    if (nsubs) WR32(p + 4 * nbar, 0);
+    for (int i = 0; i < nsubs; i++) WR32(p + 4 * (nbar + 1 + i), subs[i]);
     return h;
 }
 
-void t_InitMenus(uint32_t op) { (void)op; nbar = 0; hilited_id = 0; plat_menu_changed(); }
+void t_InitMenus(uint32_t op) { (void)op; nbar = nsubs = 0; hilited_id = 0; plat_menu_changed(); }
 void t_GetMenu(uint32_t op) {
     (void)op;
     ret_l(menu_load(pop_w()));
@@ -284,6 +314,11 @@ void t_InsertMenu(uint32_t op) {
     (void)op;
     int16_t before = pop_w();
     uint32_t m = pop_l();
+    if (before == -1) {
+        if (find_sub_index(menu_id(m)) < 0 && nsubs < MAXMENUS) subs[nsubs++] = m;
+        plat_menu_changed();
+        return;
+    }
     if (find_bar_index(menu_id(m)) >= 0 || nbar >= MAXMENUS) return;
     int at = nbar;
     if (before) {
@@ -298,13 +333,19 @@ void t_InsertMenu(uint32_t op) {
 void t_DeleteMenu(uint32_t op) {
     (void)op;
     int16_t id = pop_w();
-    int i = find_bar_index(id);
-    if (i < 0) return;
-    memmove(&bar[i], &bar[i + 1], sizeof(uint32_t) * (nbar - i - 1));
-    nbar--;
+    int i = find_sub_index(id);
+    if (i >= 0) {
+        memmove(&subs[i], &subs[i + 1], sizeof(uint32_t) * (nsubs - i - 1));
+        nsubs--;
+    } else {
+        i = find_bar_index(id);
+        if (i < 0) return;
+        memmove(&bar[i], &bar[i + 1], sizeof(uint32_t) * (nbar - i - 1));
+        nbar--;
+    }
     plat_menu_changed();
 }
-void t_ClearMenuBar(uint32_t op) { (void)op; nbar = 0; plat_menu_changed(); }
+void t_ClearMenuBar(uint32_t op) { (void)op; nbar = nsubs = 0; plat_menu_changed(); }
 void t_DrawMenuBar(uint32_t op) { (void)op; plat_menu_changed(); wm_draw_menu_bar(); }
 /* A Mac redraws the bar at the next event; here it is redrawn at once. */
 void t_InvalMenuBar(uint32_t op) { t_DrawMenuBar(op); }
@@ -320,7 +361,8 @@ void t_GetMenuHandle(uint32_t op) {
     (void)op;
     int16_t id = pop_w();
     int i = find_bar_index(id);
-    ret_l(i >= 0 ? bar[i] : 0);
+    int k = find_sub_index(id);
+    ret_l(i >= 0 ? bar[i] : k >= 0 ? subs[k] : 0);
 }
 static void set_enable(uint32_t m, int item, int on) {
     if (rt_trace_traps) rt_log("  menu %d item %d %s", (int16_t)RD16(mp(m)), item, on ? "on" : "off");
@@ -352,6 +394,13 @@ void t_GetItemMark(uint32_t op) {
     int16_t i = pop_w();
     uint32_t p = item_ptr(pop_l(), i);
     WR16(out, p ? RD8(p + RD8(p) + 3) : 0);
+}
+void t_GetItemCmd(uint32_t op) {
+    (void)op;
+    uint32_t out = pop_l();
+    int16_t i = pop_w();
+    uint32_t p = item_ptr(pop_l(), i);
+    WR16(out, p ? RD8(p + RD8(p) + 2) : 0);
 }
 void t_SetItemStyle(uint32_t op) {
     (void)op;
@@ -400,7 +449,7 @@ void t_GetNewMBar(uint32_t op) {
     if (!d || len < 2) { ret_l(0); return; }
     int count = ((int)d[0] << 8) | d[1];
     if (count < 0 || 2 + 2 * count > (int)len) count = ((int)len - 2) / 2;
-    nbar = 0;
+    nbar = nsubs = 0;
     hilited_id = 0;
     for (int i = 0; i < count && nbar < MAXMENUS; i++) {
         int16_t mid = (int16_t)(((uint16_t)d[2 + 2 * i] << 8) | d[3 + 2 * i]);
@@ -413,14 +462,17 @@ void t_GetNewMBar(uint32_t op) {
 void t_SetMenuBar(uint32_t op) {
     (void)op;
     uint32_t ml = pop_l();
-    nbar = 0;
+    nbar = nsubs = 0;
     hilited_id = 0;
     if (ml && deref(ml)) {
         uint32_t count = mm_handle_size(ml) / 4;
         uint32_t p = deref(ml);
-        for (uint32_t i = 0; i < count && nbar < MAXMENUS; i++) {
+        int in_bar = 1;
+        for (uint32_t i = 0; i < count; i++) {
             uint32_t mh = RD32(p + 4 * i);
-            if (mh) bar[nbar++] = mh;
+            if (!mh) in_bar = 0;
+            else if (in_bar && nbar < MAXMENUS) bar[nbar++] = mh;
+            else if (!in_bar && nsubs < MAXMENUS) subs[nsubs++] = mh;
         }
     }
     plat_menu_changed();
@@ -453,6 +505,7 @@ void menu_register(void) {
     TB(0xA942, t_SetItemStyle);
     TB(0xA946, t_GetMenuItemText);
     TB(0xA947, t_SetMenuItemText);
+    TB(0xA84E, t_GetItemCmd);
     TB(0xA950, t_CountMItems);
     TB(0xA93D, t_MenuSelect);
     TB(0xA93E, t_MenuKey);

@@ -1028,7 +1028,7 @@ static void escape_amp(const WCHAR *src, WCHAR *dst, int cap) {
 }
 
 /* Command ids carry the Mac menu id and item: (id << 8) | item. */
-static void fill_popup(HMENU pm, uint32_t m) {
+static void fill_popup_level(HMENU pm, uint32_t m, int depth) {
     while (GetMenuItemCount(pm) > 0) DeleteMenu(pm, 0, MF_BYPOSITION);
     int n = menu_count_items(m), id = menu_get_id(m) & 0xFF;
     for (int i = 1; i <= n && i < 256; i++) {
@@ -1043,6 +1043,12 @@ static void fill_popup(HMENU pm, uint32_t m) {
         menu_item_text(m, i, t, sizeof t);
         mac_to_wide(t, wt, 256);
         escape_amp(wt, label, 580);
+        if (st.submenu && depth < 8) {
+            HMENU sub = CreatePopupMenu();
+            fill_popup_level(sub, st.submenu, depth + 1);
+            AppendMenuW(pm, MF_POPUP | (st.enabled ? 0 : MF_GRAYED), (UINT_PTR)sub, label);
+            continue;
+        }
         if (st.key) {
             WCHAR k[] = L"\tCtrl+?";
             k[6] = (WCHAR)(st.key >= 'a' && st.key <= 'z' ? st.key - 32 : st.key);
@@ -1051,6 +1057,8 @@ static void fill_popup(HMENU pm, uint32_t m) {
         AppendMenuW(pm, MF_STRING | (st.enabled ? 0 : MF_GRAYED) | (st.checked ? MF_CHECKED : 0), (UINT_PTR)((id << 8) | i), label);
     }
 }
+/* DeleteMenu also destroys the submenus, which are filled again with their parent. */
+static void fill_popup(HMENU pm, uint32_t m) { fill_popup_level(pm, m, 0); }
 
 #define ID_UI_SCALE_2X 0xF001
 #define ID_UI_SCALE_3X 0xF002
