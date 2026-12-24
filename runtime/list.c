@@ -23,6 +23,7 @@
 #define L_CELLS 80
 #define L_MAXINDEX 84
 #define L_CELLARRAY 86
+#define CONTRL_VIS 16
 
 static uint32_t lp(uint32_t h) { return deref(h); }
 static Rect bounds(uint32_t h) { return rd_rect(lp(h) + L_DATABOUNDS); }
@@ -410,7 +411,14 @@ static void l_update(void) {
 
 static void l_dodraw(void) {
     uint32_t h = pop_l();
-    WR8(lp(h) + L_DODRAW, pop_bool());
+    int on = pop_bool();
+    WR8(lp(h) + L_DODRAW, on);
+    /* A list made with drawing off has a hidden scroll bar until drawing is turned on. */
+    uint32_t sb = RD32(lp(h) + L_VSCROLL);
+    if (on && sb && !RD8(deref(sb) + CONTRL_VIS)) {
+        WR8(deref(sb) + CONTRL_VIS, 255);
+        ctl_redraw(sb, 0);
+    }
 }
 
 static void l_activate(void) {
@@ -426,6 +434,171 @@ static void l_scroll(void) {
     scroll_to(h, rd_rect(lp(h) + L_VISIBLE).top + rows);
 }
 
+/* Scrolls so that the first selected cell is at the top. */
+static void l_autoscroll(void) {
+    uint32_t h = pop_l();
+    for (int i = 0; i < ncells(h); i++)
+        if (selected(h, i)) {
+            scroll_to(h, bounds(h).top + i / ncols(h));
+            return;
+        }
+}
+
+static void l_cellsize(void) {
+    uint32_t h = pop_l();
+    Point size = pt_from_l(pop_l());
+    if (size.v > 0) WR16(lp(h) + L_CELLSIZE, (uint16_t)size.v);
+    if (size.h > 0) WR16(lp(h) + L_CELLSIZE + 2, (uint16_t)size.h);
+    calc_visible(h);
+    draw_all(h);
+}
+
+static void l_clrcell(void) {
+    uint32_t h = pop_l();
+    Point c = pt_from_l(pop_l());
+    int i = cell_index(h, c);
+    if (i < 0) return;
+    replace_cell_data(h, i, NULL, 0);
+    draw_cell(h, c);
+}
+
+static void l_addtocell(void) {
+    uint32_t h = pop_l();
+    Point c = pt_from_l(pop_l());
+    int16_t n = pop_w();
+    uint32_t src = pop_l();
+    int i = cell_index(h, c);
+    if (i < 0 || n <= 0) return;
+    int old = (int)(off_of(h, i + 1) - off_of(h, i));
+    uint8_t *tmp = (uint8_t *)malloc((size_t)(old + n));
+    if (!tmp) return;
+    memcpy(tmp, mem + deref(RD32(lp(h) + L_CELLS)) + off_of(h, i), (size_t)old);
+    memcpy(tmp + old, mem + src, (size_t)n);
+    replace_cell_data(h, i, tmp, old + n);
+    free(tmp);
+    draw_cell(h, c);
+}
+
+static void set_columns(uint32_t h, const uint16_t *offs, int cells, int cols) {
+    Rect b = bounds(h);
+    b.right = (int16_t)(b.left + cols);
+    resize_record(h, cells);
+    for (int i = 0; i <= cells; i++) set_off(h, i, offs[i]);
+    wr_rect(lp(h) + L_DATABOUNDS, b);
+    WR16(lp(h) + L_MAXINDEX, (uint16_t)(2 * cells));
+    calc_visible(h);
+    draw_all(h);
+}
+
+static void l_addcolumn(void) {
+    uint32_t h = pop_l();
+    int16_t col = pop_w(), count = pop_w();
+    Rect b = bounds(h);
+    int rows = nrows(h), cols = ncols(h);
+    if (col < b.left || col > b.right) col = b.right;
+    ret_w((uint16_t)col);
+    if (count <= 0) return;
+    int cells = rows * (cols + count), n = 0;
+    uint16_t *offs = (uint16_t *)malloc(sizeof(uint16_t) * (size_t)(cells + 1));
+    if (!offs) return;
+    for (int r = 0; r < rows; r++)
+        for (int k = 0; k <= cols; k++) {
+            /* a new cell is empty: it starts where the next one does */
+            if (k == col - b.left)
+                for (int j = 0; j < count; j++) offs[n++] = (uint16_t)off_of(h, r * cols + k);
+            if (k < cols) offs[n++] = (uint16_t)off_raw(h, r * cols + k);
+        }
+    offs[n] = (uint16_t)off_of(h, rows * cols);
+    set_columns(h, offs, cells, cols + count);
+    free(offs);
+}
+
+static void l_delcolumn(void) {
+    uint32_t h = pop_l();
+    int16_t col = pop_w(), count = pop_w();
+    Rect b = bounds(h);
+    int rows = nrows(h), cols = ncols(h);
+    if (count == 0) {
+        col = b.left;
+        count = (int16_t)cols;
+    }
+    if (count < 0 || col < b.left || col >= b.right) return;
+    if (col + count > b.right) count = (int16_t)(b.right - col);
+    int first = col - b.left, cells = rows * (cols - count), n = 0;
+    for (int r = 0; r < rows; r++)
+        for (int k = first; k < first + count; k++) replace_cell_data(h, r * cols + k, NULL, 0);
+    uint16_t *offs = (uint16_t *)malloc(sizeof(uint16_t) * (size_t)(cells + 1));
+    if (!offs) return;
+    for (int i = 0; i < rows * cols; i++)
+        if (i % cols < first || i % cols >= first + count) offs[n++] = (uint16_t)off_raw(h, i);
+    offs[n] = (uint16_t)off_of(h, rows * cols);
+    set_columns(h, offs, cells, cols - count);
+    free(offs);
+}
+
+/* Moves *cell to the next cell along the row, down the column, or row by row when both are set. */
+static int next_cell(uint32_t h, int hnext, int vnext, Point *cell) {
+    Rect b = bounds(h);
+    Point c = *cell;
+    if (hnext) c.h++;
+    else if (vnext) c.v++;
+    if (hnext && vnext && c.h >= b.right) {
+        c.h = b.left;
+        c.v++;
+    }
+    if (cell_index(h, c) < 0) return 0;
+    *cell = c;
+    return 1;
+}
+
+static void l_nextcell(void) {
+    uint32_t h = pop_l(), cellp = pop_l();
+    int vnext = pop_bool(), hnext = pop_bool();
+    Point c = rd_pt(cellp);
+    int found = next_cell(h, hnext, vnext, &c);
+    if (found) wr_pt(cellp, c);
+    ret_bool(found);
+}
+
+static void l_rect(void) {
+    uint32_t h = pop_l();
+    Point c = pt_from_l(pop_l());
+    uint32_t out = pop_l();
+    wr_rect(out, cell_index(h, c) < 0 ? mkrect(0, 0, 0, 0)
+                                      : rect_sect(cell_rect(h, c), rd_rect(lp(h) + L_RVIEW)));
+}
+
+/* Compares a cell with the text looked for: the program's function (0 for equal), or without one the
+ * International Utilities' comparison, which ignores case. */
+static int cell_matches(uint32_t h, int i, uint32_t text, int16_t len, uint32_t proc) {
+    uint32_t cell = deref(RD32(lp(h) + L_CELLS)) + off_of(h, i);
+    int n = (int)(off_of(h, i + 1) - off_of(h, i));
+    if (proc) return (guest_call(proc, 'W', "LLWW", cell, text, (uint32_t)n, (uint32_t)(uint16_t)len) & 0xFFFF) == 0;
+    if (n != len) return 0;
+    for (int k = 0; k < n; k++) {
+        int a = RD8(cell + k), b = RD8(text + k);
+        if (a >= 'a' && a <= 'z') a -= 32;
+        if (b >= 'a' && b <= 'z') b -= 32;
+        if (a != b) return 0;
+    }
+    return 1;
+}
+
+static void l_search(void) {
+    uint32_t h = pop_l(), cellp = pop_l(), proc = pop_l();
+    int16_t len = pop_w();
+    uint32_t text = pop_l();
+    Rect b = bounds(h);
+    int i = cell_index(h, rd_pt(cellp));
+    for (; i >= 0 && i < ncells(h); i++)
+        if (cell_matches(h, i, text, len, proc)) {
+            wr_pt(cellp, (Point){(int16_t)(b.top + i / ncols(h)), (int16_t)(b.left + i % ncols(h))});
+            ret_bool(1);
+            return;
+        }
+    ret_bool(0);
+}
+
 static void l_lastclick(void) { uint32_t h = pop_l(); ret_l(RD32(lp(h) + L_LASTCLICK)); }
 
 void t_Pack0(uint32_t op) {
@@ -433,8 +606,14 @@ void t_Pack0(uint32_t op) {
     uint16_t sel = (uint16_t)pop_w();
     switch (sel) {
     case 0x00: l_activate(); break;
+    case 0x04: l_addcolumn(); break;
     case 0x08: l_addrow(); break;
+    case 0x0C: l_addtocell(); break;
+    case 0x10: l_autoscroll(); break;
+    case 0x14: l_cellsize(); break;
     case 0x18: l_click(); break;
+    case 0x1C: l_clrcell(); break;
+    case 0x20: l_delcolumn(); break;
     case 0x24: l_delrow(); break;
     case 0x28: l_dispose(); break;
     case 0x2C: l_dodraw(); break;
@@ -444,7 +623,10 @@ void t_Pack0(uint32_t op) {
     case 0x3C: l_getselect(); break;
     case 0x40: l_lastclick(); break;
     case 0x44: l_new(); break;
+    case 0x48: l_nextcell(); break;
+    case 0x4C: l_rect(); break;
     case 0x50: l_scroll(); break;
+    case 0x54: l_search(); break;
     case 0x58: l_setcell(); break;
     case 0x5C: l_setselect(); break;
     case 0x60: l_size(); break;

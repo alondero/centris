@@ -423,7 +423,7 @@ uint32_t palette_get(uint32_t win) { return palette_for_window(win); }
 /* SetPalette and NSetPalette are one trap: `update` is a Boolean or one of the pm...Updates values. */
 int palette_set(uint32_t win, uint32_t pal, int update) {
     int updates = update & 0x8000 ? update & (PM_BK_UPDATES | PM_FG_UPDATES)
-                                  : update ? PM_BK_UPDATES | PM_FG_UPDATES : 0;
+                                  : PM_FG_UPDATES | (update ? PM_BK_UPDATES : 0);
     if (!pal || !palette_ptr(pal)) return paramErr;
     for (int i = 0; i < n_win_palettes; i++)
         if (win_palettes[i].win == win) {
