@@ -167,6 +167,7 @@ int mm_is_handle(uint32_t h) {
 void mm_dispose_handle(uint32_t h) {
     if (!h || !mm_is_handle(h)) { mm_set_err(nilHandleErr); return; }
     uint32_t p = RD32(h);
+    if (mm_is_handle(p)) { mm_set_err(memWZErr); return; } /* already free: it links to the next one */
     if (p) {
         int i = find_block(p);
         if (i >= 0 && blocks[i].used) free_block(i);

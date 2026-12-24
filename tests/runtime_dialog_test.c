@@ -708,6 +708,27 @@ static void test_list_cells(void) {
     call_trap(0xA914, 'V', "L", w);
 }
 
+/* A program opens dialogs and ports all day: closing them gives everything back. */
+static void test_closing_frees(void) {
+    uint32_t port = mm_new_ptr(108), plain_port = qd_port(), before = 0;
+    for (int i = 0; i < 4; i++) {
+        call_trap(0xA983, 'V', "L", new_test_dialog());    /* DisposeDialog */
+        call_trap(0xAA00, 'V', "L", port);                 /* OpenCPort */
+        call_trap(0xA873, 'V', "L", plain_port);           /* SetPort */
+        call_trap(0xAA02, 'V', "L", port);                 /* CloseCPort */
+        if (i == 0) before = mm_free_bytes();              /* the first round may load resources */
+    }
+    CHECK_EQ(mm_free_bytes(), before);
+
+    uint32_t h = mm_new_handle(8);
+    mm_dispose_handle(h);
+    mm_dispose_handle(h);                                  /* no second place in the free list */
+    uint32_t a = mm_new_handle(8), b = mm_new_handle(8);
+    CHECK(a != b);
+    mm_dispose_handle(a);
+    mm_dispose_handle(b);
+}
+
 /* A list made with drawing off shows its scroll bar once LDoDraw turns drawing on. */
 static void test_list_scroll_bar_follows_drawing(void) {
     uint32_t w = plain_window(300), view = mm_new_ptr(8), data = mm_new_ptr(8);
@@ -778,6 +799,7 @@ int main(int argc, char **argv) {
     test_get_menu_shares_the_loaded_menu();
     test_hierarchical_menus();
     test_list_cells();
+    test_closing_frees();
     test_list_scroll_bar_follows_drawing();
     test_activation_skips_windows_never_in_front();
     if (failures)
