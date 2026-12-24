@@ -302,6 +302,18 @@ void t_TEUpdate(uint32_t op) {
     te_redraw_all(h, &r);
 }
 
+/* PROCEDURE TEScroll(dh, dv: INTEGER; hTE: TEHandle): the text moves within the view rectangle, and
+ * what comes into view is drawn. */
+void t_TEScroll(uint32_t op) {
+    (void)op;
+    uint32_t h = pop_l();
+    int16_t dv = pop_w(), dh = pop_w();
+    if (!dh && !dv) return;
+    uint32_t p = tp(h);
+    wr_rect(p + TE_DEST, rect_offset(rd_rect(p + TE_DEST), dh, dv));
+    te_redraw_all(h, NULL);
+}
+
 void t_TEKey(uint32_t op) {
     (void)op;
     uint32_t h = pop_l();
@@ -608,6 +620,7 @@ void te_register(void) {
     TB(0xA9D0, t_TECalText);
     TB(0xA9D1, t_TESetSelect);
     TB(0xA9D3, t_TEUpdate);
+    TB(0xA9DD, t_TEScroll);
     TB(0xA9DC, t_TEKey);
     TB(0xA9D7, t_TEDelete);
     TB(0xA9D5, t_TECopy);

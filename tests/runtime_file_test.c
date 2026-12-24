@@ -26,13 +26,16 @@ const DefEntry rt_defs[] = {{0, 0, 0}};
 const int rt_def_count = 0;
 const uint32_t rt_entry_point = 0;
 
-#define EMPTY_RSRC_FORK_BYTES \
-    0,0,0,16, 0,0,0,16, 0,0,0,0, 0,0,0,30, \
-    0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0, \
-    0,0,0,0, 0,0,0,0, \
-    0,28, 0,30, 0xFF, 0xFF
-const uint8_t rt_rsrc_fork[] = {EMPTY_RSRC_FORK_BYTES};
-const uint8_t rt_rsrc_fork_end[] = {0};
+/* An empty resource map. The end label follows it directly, as in a generated program. */
+#define APP_FORK_SIZE 60
+__asm__(".data\n.global rt_rsrc_fork\n.global rt_rsrc_fork_end\n"
+        "rt_rsrc_fork:\n"
+        ".byte 0,0,0,16, 0,0,0,16, 0,0,0,0, 0,0,0,30\n"
+        ".byte 0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0\n"
+        ".byte 0,0,0,0, 0,0,0,0\n"
+        ".byte 0,28, 0,30, 0xFF, 0xFF\n"
+        ".fill 14, 1, 0xA5\n"
+        "rt_rsrc_fork_end:\n.byte 0\n.text\n");
 
 #if RT_CPU_PPC
 const uint32_t rt_toc_base = 0;
@@ -1233,6 +1236,28 @@ static void test_save_dialog_name(void) {
     CHECK_EQ(D(0) & 0xFFFF, 0);
 }
 
+/* A program can measure and read its own file through the reference number in CurApRefNum. */
+static void test_application_file(void) {
+    uint32_t pb = mm_new_ptr(128), buf = mm_new_ptr(32);
+    uint16_t ref = RD16(0x900);
+    WR16(pb + 24, ref);
+    CHECK_EQ(call_pb(0xA011, pb, 0), 0); /* GetEOF */
+    CHECK_EQ(RD32(pb + 28), APP_FORK_SIZE);
+
+    WR32(pb + 32, buf);
+    WR32(pb + 36, 16);
+    WR16(pb + 44, 2);                    /* from the end */
+    WR32(pb + 46, (uint32_t)-4);
+    CHECK_EQ((int16_t)call_pb(0xA002, pb, 0), -39); /* Read: the last four bytes, then eofErr */
+    CHECK_EQ(RD32(pb + 40), 4);
+    CHECK_EQ(RD32(buf), 0xA5A5A5A5u);
+    CHECK_EQ(RD32(pb + 46), APP_FORK_SIZE);
+
+    CHECK_EQ((int16_t)call_pb(0xA003, pb, 0), -61); /* Write: read-only */
+    CHECK_EQ(call_pb(0xA001, pb, 0), 0);            /* Close leaves it usable */
+    CHECK_EQ(call_pb(0xA011, pb, 0), 0);
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
         fprintf(stderr, "file tests: need a temporary directory\n");
@@ -1242,6 +1267,7 @@ int main(int argc, char **argv) {
     plat_set_data_dir(argv[1]);
     test_headless_clock();
     test_bit9_non_hfs_os_trap_fallback();
+    test_application_file();
     test_old_traps(argv[1]);
     test_save_dialog_name();
     test_hfs_and_fsdispatch(argv[1]);

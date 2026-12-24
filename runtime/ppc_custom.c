@@ -298,7 +298,6 @@ void ppc_custom_TESetAlignment(void) {
 }
 void ppc_custom_TEUseStyleScrap(void) {}
 void ppc_custom_TEStyleInsert(void) {}
-void ppc_custom_TEScroll(void) {}
 void ppc_custom_TETextBox(void) {
     uint32_t text = ppc.r[3], boxp = ppc.r[5];
     int len = (int32_t)ppc.r[4], just = (int16_t)ppc.r[6];

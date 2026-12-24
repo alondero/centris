@@ -103,7 +103,7 @@ int display_init(int native_w_, int native_h_, int initial_depth, uint32_t *err)
     cur_mode = idx;
     uint32_t bytes = (uint32_t)display_pixmap_row_bytes(modes[cur_mode].width, modes[cur_mode].depth) *
                      (uint32_t)modes[cur_mode].height;
-    pages[0] = px_alloc(bytes);
+    pages[0] = px_alloc_screen(bytes);
     if (!pages[0]) {
         if (err) *err = memFullErr;
         nmodes = 0;
@@ -129,11 +129,11 @@ static int switch_mode(int idx) {
     if (idx == cur_mode) return 0;
     uint32_t bytes = (uint32_t)display_pixmap_row_bytes(modes[idx].width, modes[idx].depth) *
                      (uint32_t)modes[idx].height;
-    uint32_t np0 = px_alloc(bytes);
+    uint32_t np0 = px_alloc_screen(bytes);
     if (!np0) return memFullErr;
     uint32_t np1 = 0;
     if (double_buffer) {
-        np1 = px_alloc(bytes);
+        np1 = px_alloc_screen(bytes);
         if (!np1) { px_free(np0); return memFullErr; }
     }
     uint32_t oldp[2] = {pages[0], pages[1]};
@@ -203,7 +203,7 @@ int display_set_double_buffer(int enable) {
     if (enable == double_buffer) return 0;
     if (enable) {
         uint32_t bytes = (uint32_t)display_row_bytes() * (uint32_t)display_height();
-        uint32_t np = px_alloc(bytes);
+        uint32_t np = px_alloc_screen(bytes);
         if (!np) return memFullErr;
         memcpy(mem + np, mem + pages[front_idx], bytes);
         double_buffer = 1;

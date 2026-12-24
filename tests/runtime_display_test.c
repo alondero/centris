@@ -1472,7 +1472,56 @@ static void test_watch_pixel(void) {
     mm_dispose_ptr(rgbp);
 }
 
+/* Display pages go below 16 MB, where 24-bit screen addresses reach, while there is room. */
+static void test_display_pages_in_low_memory(uint32_t filler) {
+    CHECK_EQ(filler, LAYOUT_SCREEN_BASE);
+    uint32_t high = px_alloc_screen(0x1000);
+    CHECK(high >= LAYOUT_PIXELS_START && high < LAYOUT_PIXELS_END);
+    px_free(filler);
+    uint32_t low = px_alloc_screen(0x1000);
+    CHECK_EQ(low, LAYOUT_SCREEN_BASE);
+    uint32_t big = px_alloc_screen(LAYOUT_HEAP_START - LAYOUT_SCREEN_BASE);
+    CHECK(big >= LAYOUT_PIXELS_START && big < LAYOUT_PIXELS_END);
+    px_free(big);
+    px_free(low);
+    px_free(high);
+}
+
+/* GetNewCWindow gives the window the 'pltt' resource with the template's id, and a colour window
+ * with no palette of its own uses the one set for window -1. */
+static void test_window_template_and_default_palettes(void) {
+    static const uint8_t wind[] = { 0, 40, 0, 40, 0, 90, 0, 90, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    rsrc_add_system(FOURCC('p', 'l', 't', 't'), 200, pltt_res, sizeof pltt_res);
+    rsrc_add_system(FOURCC('W', 'I', 'N', 'D'), 200, wind, sizeof wind);
+    rsrc_add_system(FOURCC('W', 'I', 'N', 'D'), 201, wind, sizeof wind);
+    uint32_t own = call_trap(0xAA46, 'L', "WLL", 200, 0, 0xFFFFFFFFu); /* GetNewCWindow */
+    uint32_t bare = call_trap(0xAA46, 'L', "WLL", 201, 0, 0xFFFFFFFFu);
+    uint32_t pal = call_trap(0xAA96, 'L', "L", own); /* GetPalette */
+    CHECK(pal != 0);
+    CHECK_EQ(RD16(deref(pal)), RD16(deref(palette_get_new(200))));
+
+    uint32_t fallback = new_animated_palette(0x336699);
+    call_trap(0xAA95, 'V', "LLB", 0xFFFFFFFFu, fallback, 1); /* SetPalette */
+    CHECK_EQ(call_trap(0xAA96, 'L', "L", 0xFFFFFFFFu), fallback);
+    CHECK_EQ(call_trap(0xAA96, 'L', "L", bare), fallback);
+    CHECK_EQ(call_trap(0xAA96, 'L', "L", own), pal);
+
+    /* No window has colours of its own, so every one answers with the shared default record. */
+    uint32_t out = mm_new_ptr(8);
+    CHECK_EQ(call_trap(0xAA42, 'B', "LL", own, out) & 0xFF, 0); /* GetAuxWin */
+    uint32_t table = deref(RD32(deref(RD32(out)) + 8));
+    CHECK_EQ(RD16(table + 6), 4);
+    CHECK_EQ(rgb_from_mac(table + 10), 0xFFFFFF);
+    CHECK_EQ(rgb_from_mac(table + 18), 0x000000);
+    mm_dispose_ptr(out);
+    call_trap(0xAA93, 'V', "L", fallback); /* DisposePalette */
+    wm_dispose(bare, 1);
+    wm_dispose(own, 1);
+}
+
 int main(void) {
+    /* Occupy the low screen area so that the display pages lie past the 24-bit space. */
+    uint32_t filler = px_alloc_screen(LAYOUT_HEAP_START - LAYOUT_SCREEN_BASE);
     screen_w = 800;
     screen_h = 600;
     screen_fixed = true;
@@ -1491,6 +1540,7 @@ int main(void) {
     test_palette_prepared_before_activation();
     test_palette_front_window_activation();
     test_palettes();
+    test_window_template_and_default_palettes();
     test_watch_pixel();
     test_popup_menu_select();
     test_menu_bar_strip();
@@ -1499,6 +1549,7 @@ int main(void) {
 #if RT_CPU_PPC
     test_ppc();
 #endif
+    test_display_pages_in_low_memory(filler);
     if (failures)
         fprintf(stderr, "display tests: %d failure(s)\n", failures);
     else

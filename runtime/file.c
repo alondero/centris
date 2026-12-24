@@ -88,6 +88,7 @@
 
 #define MAXFILES 32
 #define REF_BASE 10
+#define APP_REF 1            /* the program's own resource file, as CurApRefNum says */
 #define MAXVOLS 8
 #define MAXWD 32
 #define MAXIDS 512
@@ -130,12 +131,14 @@ typedef struct {
     int io_state;          /* 0 = no direction pending, 1 = last read, 2 = last write */
     int16_t vref;
     int16_t ref;
-    long pos;              /* mark for the virtual empty resource fork (fp == NULL) */
+    long pos;              /* mark while there is no host file: an empty resource fork, or image */
     uint32_t file_id;
     char name[256];
     char data_path[RT_PATH_MAX];
     char open_path[RT_PATH_MAX];
     char rsrc_path[RT_PATH_MAX];
+    const uint8_t *image;   /* contents held in memory instead of a host file (see app_file) */
+    long image_len;
 } HostFile;
 
 typedef struct {
@@ -814,7 +817,26 @@ static int err_from_errno(int e) {
 }
 
 /* ---- open files ------------------------------------------------------------------------- */
+/* The Mac opens an application's resource fork before starting it and leaves the reference number
+ * in CurApRefNum. Programs measure or read their own file through it, to check that nothing altered
+ * them, so it answers as an open, read-only file holding the embedded fork. */
+static HostFile *app_file(void) {
+    static HostFile f;
+    if (!f.used) {
+        f.used = 1;
+        f.perm = 1;
+        f.is_rsrc = 1;
+        f.ref = APP_REF;
+        f.vref = volumes[0].ref;
+        f.image = rt_rsrc_fork;
+        f.image_len = (long)(rt_rsrc_fork_end - rt_rsrc_fork);
+        snprintf(f.name, sizeof f.name, "%.60s", rt_game.name);
+    }
+    return &f;
+}
+
 static HostFile *file_of(int16_t ref) {
+    if (ref == APP_REF) return app_file();
     int i = ref - REF_BASE;
     if (i < 0 || i >= MAXFILES || !files[i].used) return NULL;
     return &files[i];
@@ -911,7 +933,7 @@ static HostFile *open_fork(int16_t vref, int32_t dirID, const char *name, int pe
 }
 
 static void close_fork(HostFile *f) {
-    if (!f) return;
+    if (!f || f->image) return;
     if (f->fp) fclose(f->fp);
     f->fp = NULL;
     f->used = 0;
@@ -930,7 +952,7 @@ static int do_seek(HostFile *f, int mode, int32_t off) {
     if (!f) return rfNumErr;
     if (mode == 0) return noErr;
     if (!f->fp) {
-        long np = mode == 1 ? off : mode == 3 ? f->pos + off : off;
+        long np = mode == 1 ? off : mode == 3 ? f->pos + off : f->image_len + off;
         if (np < 0) return posErr;
         f->pos = np;
         return noErr;
@@ -980,8 +1002,13 @@ static int16_t do_read(HostFile *f, uint32_t want, uint32_t buf, uint16_t mode, 
     int nl_mode = (mode & 0x80) != 0;
     uint8_t nl = (uint8_t)(mode >> 8);
     if (!f->fp) {
-        *got_out = 0;
-        return want ? eofErr : noErr;
+        while (got < want && f->pos < f->image_len) {
+            uint8_t b = f->image[f->pos++];
+            mem[buf + got++] = b;
+            if (nl_mode && b == nl) { *got_out = got; return noErr; }
+        }
+        *got_out = got;
+        return got < want ? eofErr : noErr;
     }
     if (nl_mode) {
         while (got < want) {
@@ -1024,7 +1051,7 @@ static int16_t do_write(HostFile *f, uint32_t want, uint32_t buf, uint32_t *put_
 
 static int16_t do_get_eof(HostFile *f, int32_t *eofp) {
     if (!f) return rfNumErr;
-    if (!f->fp) { *eofp = 0; return noErr; }
+    if (!f->fp) { *eofp = (int32_t)f->image_len; return noErr; }
     long cur = ftell(f->fp);
     if (fseek(f->fp, 0, SEEK_END) != 0) return ioErr;
     long end = ftell(f->fp);
@@ -2450,7 +2477,7 @@ static void pb_get_fcb_info(uint32_t pb) {
         for (int i = 0; i < MAXFILES; i++)
             if (files[i].used && ++seen == index) { f = &files[i]; actual_ref = files[i].ref; break; }
     }
-    if (!f) { finish_pb(pb, fnfErr); return; }
+    if (!f || f->image) { finish_pb(pb, fnfErr); return; }
     PlatFsInfo st;
     if (plat_fs_stat(f->data_path, &st) != noErr) { finish_pb(pb, ioErr); return; }
     int32_t eof = 0, pos = 0;

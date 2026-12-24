@@ -61,6 +61,8 @@ static void palette_write_entry_rgb(uint32_t pal, int index, const uint16_t rgb[
     WR16(e + 4, rgb[2]);
 }
 
+#define DEFAULT_PALETTE_WINDOW 0xFFFFFFFFu
+
 static uint32_t ctab_entry_count(uint32_t ctab) {
     uint32_t p = palette_ptr(ctab);
     if (!p) return 0;
@@ -410,9 +412,23 @@ void palette_dispose(uint32_t pal) {
     /* also drop any window mappings to this palette that were cleaned above */
 }
 
+/* The default palette is that of "window" -1: one the program has set, else its 'pltt' 0 resource.
+ * Colour windows with no palette of their own use it. */
+static uint32_t default_palette(void) {
+    static uint32_t from_resource;
+    for (int i = n_win_palettes - 1; i >= 0; i--)
+        if (win_palettes[i].win == DEFAULT_PALETTE_WINDOW) return win_palettes[i].palette;
+    if (!from_resource || !palette_ptr(from_resource)) from_resource = palette_get_new(0);
+    return from_resource;
+}
+
 uint32_t palette_for_window(uint32_t win) {
     for (int i = n_win_palettes - 1; i >= 0; i--)
         if (win_palettes[i].win == win) return win_palettes[i].palette;
+    if (win == DEFAULT_PALETTE_WINDOW || (wm_is_window(win) && port_is_color(win))) {
+        uint32_t pal = default_palette();
+        if (pal) return pal;
+    }
     if (active_palette && palette_ptr(active_palette)) return active_palette;
     if (last_palette && palette_ptr(last_palette)) return last_palette;
     return 0;

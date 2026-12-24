@@ -180,31 +180,37 @@ static Strike *strike_from_system(int family, int size, int face) {
 
 #else
 /* ---- FreeType-rasterised fonts ----------------------------------------------------------- */
-#define FT_FONT_SLOTS 12
+#define FT_FONT_SLOTS 16
 static char ft_font_file[FT_FONT_SLOTS][RT_PATH_MAX];
 static int ft_font_state[FT_FONT_SLOTS];
 static FT_Library ft_lib;
 static int ft_lib_state;
 
 static int ft_style_slot(int family, int face) {
-    int cls = (family == 2 || family == 20) ? 1 : (family == 4 || family == 22) ? 2 : 0;
+    int cls = (family == 2 || family == 20) ? 1 : (family == 4 || family == 22) ? 2 : family == 21 ? 3 : 0;
     int style = ((face & 1) ? 1 : 0) | ((face & 2) ? 2 : 0);
     return cls * 4 + style;
 }
 
-/* Let fontconfig resolve the generic family and style; fall back to common font paths. */
+/* Let fontconfig resolve the family and style; fall back to common font paths. Times, Courier and
+ * Helvetica ask for the fonts the Windows host uses. Most systems answer with metric-compatible
+ * ones (Liberation), so text laid out for the Mac's fonts keeps its width. */
 static int ft_locate_font(int slot) {
-    static const char *const generic[3] = {"sans-serif", "serif", "monospace"};
-    static const char *const fallback[3][3] = {
+    static const char *const generic[4] = {"sans-serif", "Times New Roman,serif", "Courier New,monospace",
+                                          "Arial,sans-serif"};
+    static const char *const fallback[4][3] = {
         {"/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
          "/usr/share/fonts/TTF/DejaVuSans.ttf",
          "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"},
-        {"/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
-         "/usr/share/fonts/TTF/DejaVuSerif.ttf",
-         "/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf"},
-        {"/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
-         "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
-         "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf"},
+        {"/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf",
+         "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
+         "/usr/share/fonts/TTF/DejaVuSerif.ttf"},
+        {"/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+         "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+         "/usr/share/fonts/TTF/DejaVuSansMono.ttf"},
+        {"/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+         "/usr/share/fonts/TTF/DejaVuSans.ttf"},
     };
     int cls = slot / 4, style = slot % 4;
     const char *attrs = style == 0 ? "" : style == 1 ? ":weight=bold" : style == 2 ? ":slant=italic" : ":weight=bold:slant=italic";

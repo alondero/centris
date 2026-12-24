@@ -1503,8 +1503,9 @@ static void choose_screen_size(void) {
             screen_h = (wa.bottom - wa.top) / scale;
         }
     }
-    if (screen_w < 640) screen_w = 640;
-    if (screen_h < 480) screen_h = 480;
+    int least_w = screen_fixed ? 512 : 640, least_h = screen_fixed ? 342 : 480;
+    if (screen_w < least_w) screen_w = least_w;
+    if (screen_h < least_h) screen_h = least_h;
     if (screen_w > 4095) screen_w = 4095;
     if (screen_h > 4095) screen_h = 4095;
 }
@@ -1700,10 +1701,17 @@ int plat_alert(int type, const char *title, const char *text,
 
 static char **script_lines;
 
+/* The answer when nobody can be asked: the suggested or default name in the data folder. As in
+ * the dialog, only a file that exists can be opened; otherwise it counts as cancelled. */
+static int scripted_file(int save, const char *defname, char *out, int outlen) {
+    snprintf(out, outlen, "%s\\%s", data_dir, defname && *defname ? defname : rt_game.default_save);
+    PlatFsInfo info;
+    return save || plat_fs_stat(out, &info) == noErr;
+}
+
 int plat_file_dialog(int save, const char *prompt, const char *defname, char *out, int outlen) {
     if (plat_headless || script_lines) {
-        snprintf(out, outlen, "%s\\%s", data_dir, defname && *defname ? defname : rt_game.default_save);
-        return 1;
+        return scripted_file(save, defname, out, outlen);
     }
     OPENFILENAMEA ofn;
     memset(&ofn, 0, sizeof ofn);

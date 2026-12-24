@@ -810,17 +810,23 @@ static void qd_init_lowmem_colors(void) {
     if (!RD8(LM_HiliteMode)) WR8(LM_HiliteMode, 0xFF);
 }
 
+/* The main GDevice's pixel map and the ScrnBase global: the display page that is drawn to. */
+static void write_screen_pixmap(void) {
+    write_pixmap(deref(g_screen_pixmap_h), display_draw_page(), display_row_bytes(), display_bounds(),
+                 display_depth(), g_device_ctab_h);
+    WR32(LM_ScrnBase, display_draw_page());
+}
+
 static void qd_init_screen(void) {
     if (g_screen_pixmap_h) return;
     qd_init_lowmem_colors();
-    int depth = rt_game.screen_depth == 8 ? 8 : 32;
+    int depth = rt_game.screen_depth ? rt_game.screen_depth : 32;
     uint32_t err = 0;
     if (display_init(SCREEN_W, SCREEN_H, depth, &err) != 0)
         rt_fatal("no room for the display buffer");
     g_screen_pixmap_h = mm_new_handle(50);
     g_device_ctab_h = host_ctab_for_depth(display_depth());
-    write_pixmap(deref(g_screen_pixmap_h), display_draw_page(), display_row_bytes(), display_bounds(),
-                 display_depth(), g_device_ctab_h);
+    write_screen_pixmap();
     g_main_gdevice_h = mm_new_handle(62);
     uint32_t gd = deref(g_main_gdevice_h);
     memset(mem + gd, 0, 62);
@@ -832,7 +838,6 @@ static void qd_init_screen(void) {
     wr_rect(gd + 34, display_bounds());
     WR32(gd + 42, display_current_mode_id());
     g_cur_gdevice_h = g_main_gdevice_h;
-    WR32(LM_ScrnBase, display_draw_page());
     WR32(LM_MainDevice, g_main_gdevice_h);
     WR32(LM_DeviceList, g_main_gdevice_h);
     WR32(LM_TheGDevice, g_main_gdevice_h);
@@ -865,8 +870,7 @@ void qd_on_display_mode_changed(void) {
     if (g_device_ctab_h && g_device_ctab_h != nct && mm_is_handle(g_device_ctab_h))
         g_retired_ctab_h = g_device_ctab_h;
     g_device_ctab_h = nct;
-    write_pixmap(deref(g_screen_pixmap_h), display_draw_page(), display_row_bytes(), display_bounds(), depth,
-                 g_device_ctab_h);
+    write_screen_pixmap();
     uint32_t gd = deref(g_main_gdevice_h);
     if (gd) {
         short flags = (short)RD16(gd + 20);
@@ -882,16 +886,13 @@ void qd_on_display_mode_changed(void) {
         gdevices[0].pm = g_screen_pixmap_h;
         gdevices[0].ctab_owned = g_device_ctab_h;
     }
-    WR32(LM_ScrnBase, display_draw_page());
     qd_write_screen_bits(qd_globals());
     fill_display_pages(0x808080);
 }
 
 void qd_on_display_page_changed(void) {
     if (!g_screen_pixmap_h) return;
-    write_pixmap(deref(g_screen_pixmap_h), display_draw_page(), display_row_bytes(), display_bounds(), display_depth(),
-                 g_device_ctab_h);
-    WR32(LM_ScrnBase, display_draw_page());
+    write_screen_pixmap();
     qd_write_screen_bits(qd_globals());
 }
 
@@ -2261,6 +2262,8 @@ void qd_draw_picture(uint32_t pich, Rect dst) {
     uint32_t p = base + 10, end = base + size;
     DrawCtx c;
     ctx_from_port(&c, qd_port());
+    c.fg = 0;               /* a picture starts in black on white, whatever the port's colours are */
+    c.bk = 0xFFFFFF;
     int v1 = RD16(p) == 0x1101;
     int v2 = RD16(p) == 0x0011;
     if (!v1 && !v2) { rt_warn_once("pictv", "PICT has unknown version %04X", RD16(p)); ctx_free(&c); return; }
@@ -5937,6 +5940,11 @@ void t_Color2Index(uint32_t op) {
     uint32_t rgb = cp ? rgb_from_mac(cp) : 0;
     ret_l(rgb_to_raw(&s, rgb));
 }
+/* Colours are always matched to the nearest table entry, so a program's own search procedures are
+ * not called and no entry is ever kept out of the match. */
+void t_AddSearch(uint32_t op) { (void)op; pop_l(); }
+void t_DelSearch(uint32_t op) { (void)op; pop_l(); }
+void t_ReserveEntry(uint32_t op) { (void)op; pop_w(); pop_w(); }
 void t_Index2Color(uint32_t op) {
     (void)op;
     uint32_t cp = pop_l();
@@ -7772,6 +7780,9 @@ void qd_register(void) {
     TB(0xAA37, t_GetSubTable);
     TB(0xAA39, t_MakeITable);
     TB(0xAA38, t_UpdatePixMap);
+    TB(0xAA3A, t_AddSearch);
+    TB(0xAA4C, t_DelSearch);
+    TB(0xAA3E, t_ReserveEntry);
     TB(0xAA3F, t_SetEntries);
     TB(0xAA40, t_QDError);
     TB(0xAA4E, t_SetStdCProcs);

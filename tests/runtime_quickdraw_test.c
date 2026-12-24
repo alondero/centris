@@ -8,6 +8,7 @@
 #include "qd.h"
 #include "wm.h"
 #include "palette.h"
+#include "pixels.h"
 
 static int failures;
 #define CHECK(cond) do { \
@@ -4718,7 +4719,35 @@ static void test_font_without_a_space(void) {
     CHECK_EQ(s->gw[' '], 0);
 }
 
+/* A picture that sets no colours draws in black on white, whatever the port's colours are. */
+static void test_picture_starts_in_black(void) {
+    uint32_t out = mm_new_ptr(4), rp = mm_new_ptr(8);
+    Rect frame = mkrect(0, 0, 8, 8);
+    put_rect(rp, frame);
+    CHECK_EQ(new_gworld(out, 32, rp, 0, 0, 0), 0);
+    uint32_t port = RD32(out), rgb = mm_new_ptr(8);
+    set_gworld(port, qd_get_device_list());
+    fill_port_rgb(port, 0xFFFFFF);
+    uint8_t store[256];
+    Buf b;
+    buf_init(&b, store, sizeof store);
+    buf_pict_begin(&b, frame, 1, 0x00480000u, 0x00480000u, frame);
+    buf_op(&b, 0x0031); /* paintRect */
+    buf_rect(&b, mkrect(2, 2, 6, 6));
+    uint32_t pic = buf_finish_pict(&b);
+    rgb_to_mac(0xFF0000, rgb);
+    call_trap(0xAA14, 'V', "L", rgb); /* RGBForeColor */
+    call_trap(0xA8F6, 'V', "LL", pic, rp); /* DrawPicture */
+    CHECK_EQ(get_rgb_pixel(port, 3, 3), 0x000000);
+    CHECK_EQ(get_rgb_pixel(port, 0, 0), 0xFFFFFF);
+    call_trap(0xA8F5, 'V', "L", pic); /* KillPicture */
+    dispose_gworld(port);
+    mm_dispose_ptr(rgb); mm_dispose_ptr(out); mm_dispose_ptr(rp);
+}
+
 int main(void) {
+    /* Occupy the low screen area so that the display pages lie past the 24-bit space. */
+    px_alloc_screen(LAYOUT_HEAP_START - LAYOUT_SCREEN_BASE);
     screen_w = 800;
     screen_h = 600;
     screen_fixed = true;
@@ -4734,6 +4763,7 @@ int main(void) {
     test_pict_playback();
     test_pict_indexed_packbits_default();
     test_pict_pixpat_packbits_default();
+    test_picture_starts_in_black();
     test_seed_bitmaps();
     test_seed_colour();
     test_std_traps();
