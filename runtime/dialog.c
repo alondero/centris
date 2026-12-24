@@ -14,6 +14,7 @@ enum { userItem = 0, btnCtrl = 4, chkCtrl = 5, radCtrl = 6, resCtrl = 7, statTex
 
 typedef struct {
     uint32_t w;
+    int owns_storage;
 } DlgInfo;
 
 #define MAXDLG 16
@@ -269,6 +270,7 @@ static uint32_t new_dialog(uint32_t storage, Rect bounds, const char *title, int
     DlgInfo *di = &dlgs[ndlgs++];
     memset(di, 0, sizeof *di);
     di->w = d;
+    di->owns_storage = owns;
     int n = item_count(d), first_edit = 0;
     for (int i = 1; i <= n; i++) {
         uint32_t q = item_at(d, i);
@@ -333,8 +335,10 @@ static void dispose_dialog(uint32_t d, int free_storage) {
     }
     if (RD32(d + D_TEXTH)) mm_dispose_handle(RD32(d + D_TEXTH));
     mm_dispose_handle(RD32(d + D_ITEMS));
+    int owns = di->owns_storage;
     *di = dlgs[--ndlgs];
     wm_dispose(d, free_storage);
+    if (free_storage && owns) mm_dispose_ptr(d);
 }
 
 /* A hidden item keeps its place in the list with a rectangle far off to the right. */

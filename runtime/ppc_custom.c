@@ -601,13 +601,7 @@ void ppc_custom_CustomPutFile(void) {
     if (defname) pstr_to_c(defname, def, sizeof def);
     if (!def[0]) snprintf(def, sizeof def, "%s", rt_game.default_save);
     char out[RT_PATH_MAX] = "";
-    int ok = 0;
-    if (plat_headless) {
-        snprintf(out, sizeof out, "%s%c%s", plat_data_dir(), RT_PATH_SEP, def);
-        ok = 1;
-    } else {
-        ok = plat_file_dialog(1, pr, def, out, sizeof out);
-    }
+    int ok = file_save_dialog(pr, def, out, sizeof out);
     int replacing = ok && file_exists(out);
     ppc_fill_std_reply(reply, ok ? out : NULL, replacing);
     ppc.r[3] = 0;

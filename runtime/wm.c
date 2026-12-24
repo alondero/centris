@@ -952,8 +952,7 @@ void wm_dispose(uint32_t w, int free_storage) {
     rgn_dispose(RD32(w + W_STRUC));
     rgn_dispose(RD32(w + W_CONT));
     rgn_dispose(RD32(w + W_UPDATE));
-    rgn_dispose(RD32(w + PORT_VIS));
-    rgn_dispose(RD32(w + PORT_CLIP));
+    port_close(w);
     mm_dispose_handle(RD32(w + W_TITLE));
     if (qd_port() == w) qd_set_port(wmgr_port);
     if (free_storage && owns) mm_dispose_ptr(w);

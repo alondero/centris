@@ -109,6 +109,7 @@ Surface port_surface(uint32_t port);
 Rect port_rect(uint32_t port);
 Point port_origin(uint32_t port);
 void port_init(uint32_t port, int color);
+void port_close(uint32_t port); /* frees what port_init allocated, not the record */
 void port_set_rgb_fg(uint32_t port, uint32_t rgb);
 void port_set_rgb_bk(uint32_t port, uint32_t rgb);
 uint32_t port_fg(uint32_t port);

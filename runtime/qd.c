@@ -1518,6 +1518,26 @@ static void dispose_pixpat(uint32_t pp) {
     mm_dispose_handle(pp);
 }
 
+/* A pattern the port made for itself, unlike one the program set with PenPixPat or BackPixPat. */
+static void dispose_own_pixpat(uint32_t pp) {
+    if (!mm_is_handle(pp) || !deref(pp) || RD16(deref(pp)) != 0) return;
+    if (rsrc_info_by_handle(pp, NULL, NULL)) return;
+    dispose_pixpat(pp);
+}
+
+/* Frees what port_init allocated: everything but the port record and the pixels. */
+void port_close(uint32_t p) {
+    rgn_dispose(RD32(p + PORT_VIS));
+    rgn_dispose(RD32(p + PORT_CLIP));
+    if (!port_is_color(p)) return;
+    uint32_t pm = RD32(p + CPORT_PIXMAP), vars = RD32(p + 8);
+    dispose_own_pixpat(RD32(p + CPORT_BKPIXPAT));
+    dispose_own_pixpat(RD32(p + CPORT_PNPIXPAT));
+    dispose_own_pixpat(RD32(p + CPORT_FILLPIXPAT));
+    if (mm_is_handle(vars)) mm_dispose_handle(vars);
+    if (mm_is_handle(pm)) mm_dispose_handle(pm);
+}
+
 static int unpack_bits_lim(uint32_t *src, uint32_t limit, uint8_t *dst, int n) {
     int o = 0;
     while (o < n && *src < limit) {
@@ -3414,8 +3434,7 @@ void t_OpenCPort(uint32_t op) {
 void t_ClosePort(uint32_t op) {
     (void)op;
     uint32_t p = pop_l();
-    rgn_dispose(RD32(p + PORT_VIS));
-    rgn_dispose(RD32(p + PORT_CLIP));
+    if (p) port_close(p);
 }
 void t_SetPort(uint32_t op) { (void)op; qd_set_port(pop_l()); }
 void t_GetPort(uint32_t op) { (void)op; WR32(pop_l(), qd_port()); }
@@ -5674,9 +5693,7 @@ void t_InitCPort(uint32_t op) {
 void t_CloseCPort(uint32_t op) {
     (void)op;
     uint32_t p = pop_l();
-    if (!p) return;
-    rgn_dispose(RD32(p + PORT_VIS));
-    rgn_dispose(RD32(p + PORT_CLIP));
+    if (p) port_close(p);
 }
 void t_NewPixMap(uint32_t op) {
     (void)op;

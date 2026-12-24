@@ -1205,6 +1205,34 @@ static void test_bit9_non_hfs_os_trap_fallback(void) {
     D(0) = saved_d0;
 }
 
+/* A suggested name may hold "/", which is no folder on a Mac. */
+static void test_save_dialog_name(void) {
+    uint32_t reply = mm_new_ptr(96), name = mm_new_ptr(32), pb = mm_new_ptr(128);
+    c_to_pstr("Game/3940 BC", name);
+    call_trap(0xA9EA, 'V', "LLLLLW", 0, 0, name, 0, reply, 1); /* SFPutFile */
+    CHECK_EQ(RD8(reply), 1);
+    CHECK_EQ((int16_t)RD16(reply + 6), -1);
+    char got[256];
+    pstr_to_c(reply + 10, got, sizeof got);
+    CHECK(!strcmp(got, "Game_3940 BC"));
+
+    memset(mem + pb, 0, 128);
+    WR32(pb + 18, reply + 10);
+    WR16(pb + 22, RD16(reply + 6));
+    A(0) = pb;
+    TRAP(0xA008);                                              /* Create */
+    CHECK_EQ(D(0) & 0xFFFF, 0);
+
+    call_trap(0xA9EA, 'V', "LLLW", 0, name, reply, 5);         /* StandardPutFile */
+    CHECK_EQ(RD8(reply), 1);
+    CHECK_EQ(RD8(reply + 1), 1);                               /* sfReplacing */
+    CHECK_EQ(RD32(reply + 8), 2);
+    WR32(pb + 18, reply + 12);
+    A(0) = pb;
+    TRAP(0xA009);                                              /* Delete */
+    CHECK_EQ(D(0) & 0xFFFF, 0);
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
         fprintf(stderr, "file tests: need a temporary directory\n");
@@ -1215,6 +1243,7 @@ int main(int argc, char **argv) {
     test_headless_clock();
     test_bit9_non_hfs_os_trap_fallback();
     test_old_traps(argv[1]);
+    test_save_dialog_name();
     test_hfs_and_fsdispatch(argv[1]);
     test_highlevel_dispatch(argv[1]);
 #if RT_CPU_PPC
