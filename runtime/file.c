@@ -2920,6 +2920,14 @@ static void fill_reply(uint32_t reply, int good, const char *path) {
     c_to_pstr(nm, reply + 10);
 }
 
+/* Asks the host where to save. The suggested name may hold characters the host does not allow, "/"
+ * above all, which would name a folder. */
+int file_save_dialog(const char *prompt, const char *defname, char *out, int outlen) {
+    char clean[256];
+    clean_component(defname, clean, sizeof clean);
+    return plat_file_dialog(1, prompt, clean, out, outlen);
+}
+
 void t_Pack3(uint32_t op) {
     (void)op;
     sync_env();
@@ -2932,6 +2940,7 @@ void t_Pack3(uint32_t op) {
         pop_w();
         sel -= 2;
     }
+    PlatFsInfo st;
     if (sel == 1) { /* SFPutFile(where, prompt, origName, dlgHook, reply) */
         uint32_t reply = pop_l();
         pop_l();
@@ -2939,7 +2948,7 @@ void t_Pack3(uint32_t op) {
         pop_l();
         if (pr) pstr_to_c(pr, prompt, sizeof prompt);
         if (orig) pstr_to_c(orig, def, sizeof def);
-        int ok = plat_file_dialog(1, prompt, def, out, sizeof out);
+        int ok = file_save_dialog(prompt, def, out, sizeof out);
         fill_reply(reply, ok, out);
     } else if (sel == 2) { /* SFGetFile(where, prompt, fileFilter, numTypes, typeList, dlgHook, reply) */
         uint32_t reply = pop_l();
@@ -2952,6 +2961,19 @@ void t_Pack3(uint32_t op) {
         if (pr) pstr_to_c(pr, prompt, sizeof prompt);
         int ok = plat_file_dialog(0, prompt, "", out, sizeof out);
         fill_reply(reply, ok, out);
+    } else if (sel == 5) { /* StandardPutFile(prompt, defaultName, reply) */
+        uint32_t reply = pop_l(), orig = pop_l(), pr = pop_l();
+        if (pr) pstr_to_c(pr, prompt, sizeof prompt);
+        if (orig) pstr_to_c(orig, def, sizeof def);
+        int ok = file_save_dialog(prompt, def, out, sizeof out);
+        ppc_fill_std_reply(reply, ok ? out : NULL, ok && plat_fs_stat(out, &st) == noErr);
+    } else if (sel == 6) { /* StandardGetFile(fileFilter, numTypes, typeList, reply) */
+        uint32_t reply = pop_l();
+        pop_l();
+        pop_w();
+        pop_l();
+        int ok = plat_file_dialog(0, "Open", "", out, sizeof out);
+        ppc_fill_std_reply(reply, ok ? out : NULL, 0);
     } else {
         rt_fatal("Standard File selector %u not implemented", sel);
     }
