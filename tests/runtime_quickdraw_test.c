@@ -4688,6 +4688,36 @@ static void test_hilite_mode_bit(void) {
     WR8(LM_HiliteMode, old);
 }
 
+static void add_resource(uint32_t type, int id, const uint16_t *words, int n) {
+    uint32_t h = mm_new_handle((uint32_t)n * 2), name = mm_new_ptr(2);
+    for (int i = 0; i < n; i++) WR16(deref(h) + (uint32_t)i * 2, words[i]);
+    WR8(name, 0);
+    call_trap(0xA9AB, 'V', "LLWL", h, type, (uint32_t)id, name); /* AddResource */
+}
+
+/* A font that has no space, as many display fonts do: the space is as wide as the missing symbol
+ * but shows nothing, while any other missing character shows the symbol. */
+static void test_font_without_a_space(void) {
+    enum { family = 500, fontID = 900 };
+    /* first ' ', last '"', 5 wide, 4 high, ascent 3, one word a row; '!' and the symbol have ink */
+    static const uint16_t font[] = {0x9000, 32, 34, 5, 0, 0, 5, 4, 14, 3, 1, 0, 1,
+                                    0xF800, 0xF800, 0xF800, 0xF800,
+                                    0, 0, 2, 2, 5,
+                                    0xFFFF, 0x0003, 0xFFFF, 0x0104};
+    uint16_t fond[30] = {0, family, 32, 34};
+    fond[27] = 12;
+    fond[29] = fontID;
+    add_resource(FOURCC('F', 'O', 'N', 'T'), fontID, font, (int)(sizeof font / sizeof font[0]));
+    add_resource(FOURCC('F', 'O', 'N', 'D'), family, fond, 30);
+    const Strike *s = font_strike(family, 12, 0);
+    CHECK_EQ(s->width['!'], 3);
+    CHECK_EQ(s->gw['!'], 2);
+    CHECK_EQ(s->width['"'], 4);
+    CHECK_EQ(s->gw['"'], 3);
+    CHECK_EQ(s->width[' '], 4);
+    CHECK_EQ(s->gw[' '], 0);
+}
+
 int main(void) {
     screen_w = 800;
     screen_h = 600;
@@ -4695,6 +4725,7 @@ int main(void) {
     rt_init(true, 1, NULL);
     uint32_t globals = mm_new_ptr(512) + 256;
     call_trap(0xA86E, 'V', "L", globals);
+    test_font_without_a_space();
     test_1bit_transparent();
     test_depths();
     test_update_gworld();

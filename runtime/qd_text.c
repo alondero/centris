@@ -64,6 +64,7 @@ static Strike *strike_from_nfnt(const uint8_t *f) {
             gi = nglyph - 1;
             owv = be16(ow + gi * 2);
             if (c < 32) { s->width[c] = 0; continue; }
+            if (c == ' ') { s->width[c] = (int16_t)(owv & 0xFF); continue; } /* a gap, not the missing symbol */
         }
         int x0 = be16(loc + gi * 2), x1 = be16(loc + gi * 2 + 2);
         int w = x1 - x0;
