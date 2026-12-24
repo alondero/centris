@@ -612,6 +612,117 @@ static void test_get_menu_shares_the_loaded_menu(void) {
     CHECK_EQ(RD32(deref(menu) + 10) & 1, 1);
 }
 
+/* InsertMenu with beforeID -1 adds a submenu: it is not in the bar, the item whose key is $1B and
+ * whose mark is its ID opens it, and its own items and keys work as any others. */
+static void test_hierarchical_menus(void) {
+    call_trap(0xA934, 'V', "");                                        /* ClearMenuBar */
+    uint32_t file = call_trap(0xA931, 'L', "WL", 140u, pstring("File")); /* NewMenu */
+    call_trap(0xA933, 'V', "LL", file, pstring("Open/O;Options"));     /* AppendMenu */
+    call_trap(0xA84F, 'V', "LWW", file, 2u, 0x1Bu);                    /* SetItemCmd */
+    call_trap(0xA944, 'V', "LWW", file, 2u, 5u);                       /* SetItemMark */
+    uint32_t sub = call_trap(0xA931, 'L', "WL", 5u, pstring("Options"));
+    call_trap(0xA933, 'V', "LL", sub, pstring("Sound/S"));
+    call_trap(0xA935, 'V', "LW", file, 0u);                            /* InsertMenu */
+    call_trap(0xA935, 'V', "LW", sub, 0xFFFFu);
+    CHECK_EQ(menu_bar_count(), 1);
+    CHECK_EQ(call_trap(0xA949, 'L', "W", 5u), sub);                    /* GetMenuHandle */
+    MenuItemState st;
+    menu_item_state(file, 2, &st);
+    CHECK_EQ(st.submenu, sub);
+    CHECK_EQ(st.checked, 0);
+    CHECK_EQ(st.key, 0);
+    uint32_t out = mm_new_ptr(2);
+    call_trap(0xA84E, 'V', "LWL", file, 2u, out);                      /* GetItemCmd */
+    CHECK_EQ(RD16(out), 0x1B);
+    CHECK_EQ(call_trap(0xA93E, 'L', "W", 's'), 5u << 16 | 1);          /* MenuKey */
+    uint32_t saved = call_trap(0xA93B, 'L', "");                       /* GetMenuBar */
+    call_trap(0xA934, 'V', "");
+    CHECK_EQ(call_trap(0xA949, 'L', "W", 5u), 0);
+    call_trap(0xA93C, 'V', "L", saved);                                /* SetMenuBar */
+    CHECK_EQ(menu_bar_count(), 1);
+    CHECK_EQ(call_trap(0xA949, 'L', "W", 5u), sub);
+    call_trap(0xA936, 'V', "W", 5u);                                   /* DeleteMenu */
+    CHECK_EQ(call_trap(0xA949, 'L', "W", 5u), 0);
+    call_trap(0xA934, 'V', "");
+}
+
+static uint32_t list_data(const char *s) {
+    uint32_t p = mm_new_ptr((uint32_t)strlen(s) + 1);
+    memcpy(mem + p, s, strlen(s) + 1);
+    return p;
+}
+static void set_cell(uint32_t list, int v, int h, const char *s) {
+    call_trap(0xA9E7, 'V', "LWLLW", list_data(s), (uint32_t)strlen(s), (uint32_t)v << 16 | (uint32_t)h, list, 0x58u); /* LSetCell */
+}
+static void check_cell(uint32_t list, int v, int h, const char *want) {
+    uint32_t buf = mm_new_ptr(32), len = mm_new_ptr(2);
+    WR16(len, 31);
+    memset(mem + buf, 0, 32);
+    call_trap(0xA9E7, 'V', "LLLLW", buf, len, (uint32_t)v << 16 | (uint32_t)h, list, 0x38u); /* LGetCell */
+    CHECK_EQ(RD16(len), strlen(want));
+    CHECK(!memcmp(mem + buf, want, strlen(want)));
+}
+
+static uint32_t plain_window(int left);
+static void test_list_cells(void) {
+    uint32_t w = plain_window(300), view = mm_new_ptr(8), data = mm_new_ptr(8), cell = mm_new_ptr(4), r = mm_new_ptr(8);
+    wr_rect(view, mkrect(0, 0, 40, 60));
+    wr_rect(data, mkrect(0, 0, 10, 2));
+    uint32_t list = call_trap(0xA9E7, 'L', "LLLWLBBBBW", view, data, 10u << 16 | 30, 0, w, 1, 0, 0, 1, 0x44u); /* LNew */
+    set_cell(list, 0, 0, "ab");
+    set_cell(list, 0, 1, "cd");
+    set_cell(list, 8, 1, "Efg");
+    call_trap(0xA9E7, 'V', "LWLLW", list_data("X"), 1, 0, list, 0x0Cu);        /* LAddToCell */
+    check_cell(list, 0, 0, "abX");
+    check_cell(list, 0, 1, "cd");
+
+    CHECK_EQ(call_trap(0xA9E7, 'W', "WWLW", 1, 1, list, 0x04u), 1);            /* LAddColumn */
+    check_cell(list, 0, 0, "abX");
+    check_cell(list, 0, 1, "");
+    check_cell(list, 0, 2, "cd");
+    check_cell(list, 8, 2, "Efg");
+    set_cell(list, 8, 1, "gone");
+    call_trap(0xA9E7, 'V', "WWLW", 1, 1, list, 0x20u);                         /* LDelColumn */
+    check_cell(list, 0, 1, "cd");
+    check_cell(list, 8, 1, "Efg");
+
+    WR32(cell, 0);
+    CHECK_EQ(call_trap(0xA9E7, 'B', "LWLLLW", list_data("eFG"), 3, 0, cell, list, 0x54u), 1); /* LSearch */
+    CHECK_EQ(RD32(cell), 8u << 16 | 1);
+    CHECK_EQ(call_trap(0xA9E7, 'B', "BBLLW", 1, 1, cell, list, 0x48u), 1);     /* LNextCell */
+    CHECK_EQ(RD32(cell), 9u << 16);
+    CHECK_EQ(call_trap(0xA9E7, 'B', "BBLLW", 0, 1, cell, list, 0x48u), 0);
+
+    call_trap(0xA9E7, 'V', "BLLW", 1, 5u << 16, list, 0x5Cu);                  /* LSetSelect */
+    call_trap(0xA9E7, 'V', "LW", list, 0x10u);                                 /* LAutoScroll */
+    CHECK_EQ(RD16(deref(list) + 20), 5);                                       /* visible.top */
+    call_trap(0xA9E7, 'V', "LLLW", r, 6u << 16 | 1, list, 0x4Cu);              /* LRect */
+    CHECK_EQ(rd_rect(r).top, 10);
+    CHECK_EQ(rd_rect(r).left, 30);
+    call_trap(0xA9E7, 'V', "LLW", 20u << 16 | 30, list, 0x14u);                /* LCellSize */
+    call_trap(0xA9E7, 'V', "LLLW", r, 6u << 16 | 1, list, 0x4Cu);
+    CHECK_EQ(rd_rect(r).top, 20);
+    call_trap(0xA9E7, 'V', "LLW", 0, list, 0x1Cu);                             /* LClrCell */
+    check_cell(list, 0, 0, "");
+    check_cell(list, 0, 1, "cd");
+    call_trap(0xA914, 'V', "L", w);
+}
+
+/* A list made with drawing off shows its scroll bar once LDoDraw turns drawing on. */
+static void test_list_scroll_bar_follows_drawing(void) {
+    uint32_t w = plain_window(300), view = mm_new_ptr(8), data = mm_new_ptr(8);
+    wr_rect(view, mkrect(5, 5, 85, 60));
+    wr_rect(data, mkrect(0, 0, 3, 1));
+    uint32_t list = call_trap(0xA9E7, 'L', "LLLWLBBBBW", view, data, 0, 0, w, 0, 0, 0, 1, 0x44u); /* LNew */
+    CHECK(list != 0);
+    uint32_t bar = RD32(deref(list) + 28);
+    CHECK(bar != 0);
+    CHECK_EQ(RD8(deref(bar) + 16), 0);
+    call_trap(0xA9E7, 'V', "BLW", 1, list, 0x2Cu);                     /* LDoDraw */
+    CHECK_EQ(RD8(deref(bar) + 16), 255);
+    call_trap(0xA914, 'V', "L", w);
+}
+
 /* A window that is front only until the program next asks for an event gets no activate event. */
 static uint32_t plain_window(int left) {
     uint32_t r = mm_new_ptr(8);
@@ -622,6 +733,14 @@ static void test_activation_skips_windows_never_in_front(void) {
     uint32_t ev = mm_new_ptr(16), a = plain_window(20);
     for (int i = 0; i < 40; i++) call_trap(0xA970, 'B', "WL", 1u << evActivate, ev); /* GetNextEvent */
     uint32_t b = plain_window(120), c = plain_window(220);
+    /* the low-level routines leave the stack balanced and the windows as they were */
+    uint32_t stack = cpu.a[7];
+    PUSH32(b); TRAP(0xA909);                                   /* CalcVis */
+    PUSH32(b); PUSH32(0); TRAP(0xA90A);                        /* CalcVisBehind */
+    PUSH32(b); PUSH32(0); TRAP(0xA90C);                        /* PaintOne */
+    PUSH32(b); PUSH32(0); TRAP(0xA90D);                        /* PaintBehind */
+    CHECK_EQ(cpu.a[7], stack);
+    CHECK_EQ(call_trap(0xA924, 'L', ""), c);                   /* FrontWindow */
     uint32_t seen[8];
     int n = 0;
     for (int i = 0; i < 40; i++)
@@ -657,6 +776,9 @@ int main(int argc, char **argv) {
     test_dump_menus(menu_dump);
     test_standard_traps();
     test_get_menu_shares_the_loaded_menu();
+    test_hierarchical_menus();
+    test_list_cells();
+    test_list_scroll_bar_follows_drawing();
     test_activation_skips_windows_never_in_front();
     if (failures)
         fprintf(stderr, "dialog tests: %d failure(s)\n", failures);

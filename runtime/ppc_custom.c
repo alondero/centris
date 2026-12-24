@@ -156,7 +156,7 @@ void ppc_custom_GetPalette(void) {
 }
 void ppc_custom_SetPalette(void) {
     /* SetPalette(WindowPtr w, PaletteHandle pal, Boolean update) */
-    palette_set(ppc.r[3], ppc.r[4], ppc.r[5] != 0);
+    palette_set(ppc.r[3], ppc.r[4], (int)(ppc.r[5] & 0xFFFF));
 }
 void ppc_custom_ActivatePalette(void) { palette_activate(ppc.r[3]); }
 void ppc_custom_AnimateEntry(void) {

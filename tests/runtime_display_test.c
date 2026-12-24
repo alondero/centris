@@ -864,6 +864,20 @@ static void test_palette_front_window_activation(void) {
     CHECK_EQ(ctab_color_count(ctab, front_rgb), 1);
     CHECK_EQ(ctab_color_count(ctab, hidden_rgb), 0);
 
+    /* When another window's palette changes the colours, a window that asked for updates gets one. */
+    static const struct { uint32_t update; int redrawn; } cases[] = {{0, 0}, {0x0100, 1}, {0x8000, 0}, {0xA000, 1}, {0xC000, 0}};
+    for (int i = 0; i < (int)(sizeof cases / sizeof cases[0]); i++) {
+        call_trap(0xAA95, 'V', "LLW", front, front_pal, cases[i].update);
+        call_trap(0xA922, 'V', "L", front);         /* BeginUpdate */
+        call_trap(0xA923, 'V', "L", front);         /* EndUpdate */
+        uint32_t other = wm_new_window(0, mkrect(60, 300, 220, 420), "other palette", 0, 0,
+                                       0xFFFFFFFFu, 0, 0, 1);
+        call_trap(0xAA95, 'V', "LLB", other, hidden_pal, 0);
+        wm_show(other, 1);
+        CHECK_EQ(!rect_empty(rgn_bbox(RD32(front + W_UPDATE))), cases[i].redrawn);
+        wm_dispose(other, 1);
+    }
+
     call_trap(0xAA93, 'V', "L", front_pal);
     call_trap(0xAA93, 'V', "L", hidden_pal);
     wm_dispose(front, 1);

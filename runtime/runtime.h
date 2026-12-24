@@ -440,7 +440,8 @@ uint32_t wm_screen_pixel_raw(int h, int v, uint32_t *raw);
 void wm_note_draw(uint32_t port);
 
 /* Menu Manager data for the native menu bar */
-typedef struct { int enabled, separator, checked, key; } MenuItemState;
+/* submenu is the menu a hierarchical item opens, 0 for an ordinary item. */
+typedef struct { int enabled, separator, checked, key; uint32_t submenu; } MenuItemState;
 int menu_bar_count(void);
 uint32_t menu_bar_get(int index);
 int16_t menu_get_id(uint32_t m);

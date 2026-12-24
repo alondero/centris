@@ -849,7 +849,7 @@ static void t_PopUpMenuSelect(uint32_t op) {
     ret_l(((uint32_t)(uint16_t)id << 16) | (uint32_t)(uint16_t)chosen);
 }
 
-static void t_SetItemCmd(uint32_t op) {
+void t_SetItemCmd(uint32_t op) {
     (void)op;
     int key = pop_char();
     int16_t item = pop_w();

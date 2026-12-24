@@ -1220,6 +1220,12 @@ void t_SendBehind(uint32_t op) {
     rehilite();
     layout();
 }
+/* The routines a program calls after changing the window order itself. Windows here never cover one
+ * another's pixels, so there is no newly exposed content: only frames are drawn again. */
+void t_CalcVis(uint32_t op) { (void)op; pop_l(); }                                 /* (window) */
+void t_CalcVisBehind(uint32_t op) { (void)op; pop_l(); pop_l(); }                  /* (startWindow, clobberedRgn) */
+void t_PaintOne(uint32_t op) { (void)op; pop_l(); pop_l(); layout(); }             /* (window, clobberedRgn) */
+void t_PaintBehind(uint32_t op) { (void)op; pop_l(); pop_l(); layout(); }          /* (startWindow, clobberedRgn) */
 void t_HiliteWindow(uint32_t op) {
     (void)op;
     int f = pop_bool();
@@ -1518,6 +1524,10 @@ void wm_register(void) {
     TB(0xA920, t_BringToFront);
     TB(0xA921, t_SendBehind);
     TB(0xA91C, t_HiliteWindow);
+    TB(0xA909, t_CalcVis);
+    TB(0xA90A, t_CalcVisBehind);
+    TB(0xA90C, t_PaintOne);
+    TB(0xA90D, t_PaintBehind);
     TB(0xA924, t_FrontWindow);
     TB(0xA91A, t_SetWTitle);
     TB(0xA919, t_GetWTitle);
