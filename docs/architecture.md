@@ -125,7 +125,9 @@ scale. A visible frontmost window whose content fills the display, or fills it b
 20-pixel Macintosh menu bar, is presented full-screen: it shares the display draw page rather
 than owning a separate buffer, and the host shows it borderless, scaled to fit the work area,
 keeping the native menu bar reachable. The whole page is shown, so a window that starts below the
-menu bar has the page's top rows above its content.
+menu bar has the page's top rows above its content. Before each present the host compares
+the page with what it last showed (`wm_screen_written`), so a program that writes to screen memory
+without calling QuickDraw is seen too.
 
 The menus themselves are native, so the Mac menu bar's strip on the page carries no titles.
 `DrawMenuBar` and `InvalMenuBar` paint it white with a black line along the bottom, over anything

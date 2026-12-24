@@ -1478,6 +1478,26 @@ static void test_display_pages_in_low_memory(uint32_t filler) {
     uint32_t high = px_alloc_screen(0x1000);
     CHECK(high >= LAYOUT_PIXELS_START && high < LAYOUT_PIXELS_END);
     px_free(filler);
+    /* Back in low memory, the page shared by a full-screen window is watched for direct writes. */
+    CHECK_EQ(display_set_double_buffer(1), 0);
+    display_flip_now();
+    CHECK_EQ(display_set_double_buffer(0), 0);
+    CHECK(display_front_page() >= LAYOUT_SCREEN_BASE && display_front_page() < LAYOUT_HEAP_START);
+    uint32_t shown = display_front_page(), bytes = (uint32_t)(display_row_bytes() * display_height());
+    CHECK(px_span(shown, bytes) == mem + shown); /* what the host draws a full-screen window from */
+    CHECK(px_span(shown, LAYOUT_HEAP_START - shown + 1) == NULL);
+    CHECK(px_span(high, 0x1000) == mem + high);
+    CHECK(px_span(LAYOUT_HEAP_START, 1) == NULL);
+    uint32_t win = wm_new_window(0, display_bounds(), "direct", 1, 0, 0xFFFFFFFFu, 0, 0, 1);
+    wm_screen_written();
+    CHECK_EQ(wm_screen_written(), 0);
+    WR8(display_front_page() + 100, RD8(display_front_page() + 100) ^ 1);
+    CHECK_EQ(wm_screen_written(), 1);
+    CHECK_EQ(wm_screen_written(), 0);
+    wm_dispose(win, 1);
+    CHECK_EQ(display_set_double_buffer(1), 0);
+    display_flip_now();
+    CHECK_EQ(display_set_double_buffer(0), 0);
     uint32_t low = px_alloc_screen(0x1000);
     CHECK_EQ(low, LAYOUT_SCREEN_BASE);
     uint32_t big = px_alloc_screen(LAYOUT_HEAP_START - LAYOUT_SCREEN_BASE);

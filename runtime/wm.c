@@ -659,6 +659,26 @@ void wm_note_draw(uint32_t port) {
     if (wi && wi->host) plat_win_dirty(wi->host);
 }
 
+/* Whether the page a full-screen window shares has changed since the last call. A program that
+ * writes to screen memory makes no call that would mark the window as drawn. Only pages below
+ * 16 MB are compared: those are the ones such programs can write to with 24-bit addresses. */
+int wm_screen_written(void) {
+    static uint8_t *shown;
+    static size_t shown_size;
+    if (!pick_fullscreen()) return 0;
+    uint32_t page = display_front_page();
+    size_t size = (size_t)display_row_bytes() * (size_t)display_height();
+    if (page >= LAYOUT_PIXELS_START) return 0;
+    if (size == shown_size && memcmp(shown, mem + page, size) == 0) return 0;
+    if (size != shown_size) {
+        shown = (uint8_t *)realloc(shown, size);
+        if (!shown) rt_fatal("out of memory for the screen");
+        shown_size = size;
+    }
+    memcpy(shown, mem + page, size);
+    return 1;
+}
+
 static void host_sync(void) {
     if (plat_headless) return;
     uint32_t f = native_front();

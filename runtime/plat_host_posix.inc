@@ -18,6 +18,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "wm.h"
+#include "pixels.h"
 
 bool plat_headless;
 static int scale = 2;
@@ -647,15 +648,11 @@ static int ensure_texture(HostWin *hw, int tw, int th) {
     return 1;
 }
 
-/* Window and display pixels live in the pixel arena past the 24-bit Mac address space; address
- * them directly instead of masking with ADDR_MASK. Returns NULL when the span is out of range. */
+/* The rows of a window's own buffer or display page, NULL when the span is out of range. */
 static const uint8_t *host_pixel_base(HostWin *hw, int depth, int *row_bytes) {
     int rb = display_pixmap_row_bytes(hw->pw, depth);
-    if (!hw->pixels || hw->pixels < LAYOUT_PIXELS_START || hw->pixels >= LAYOUT_PIXELS_END) return NULL;
-    uint64_t len = (uint64_t)(uint32_t)rb * (uint64_t)hw->ph;
-    if (len > (uint64_t)(LAYOUT_PIXELS_END - hw->pixels)) return NULL;
     *row_bytes = rb;
-    return mem + hw->pixels;
+    return px_span(hw->pixels, (uint64_t)(uint32_t)rb * (uint64_t)hw->ph);
 }
 
 /* Fit a tw x th image into cw x ch keeping its aspect ratio (borderless full-screen view). */
@@ -1759,8 +1756,20 @@ void plat_shutdown(void) {
     if (SDL_WasInit(SDL_INIT_VIDEO)) SDL_Quit();
 }
 
+/* Look for drawing done straight into screen memory, at most once a frame. */
+static void note_screen_writes(void) {
+    static uint32_t last;
+    uint32_t now = plat_uptime_ms();
+    if (now - last < 15) return;
+    last = now;
+    if (!wm_screen_written()) return;
+    for (int i = 0; i < MAXHOST; i++)
+        if (hosts[i].window && hosts[i].fullscreen) hosts[i].dirty = 1;
+}
+
 void plat_present(void) {
     if (plat_headless) return;
+    note_screen_writes();
     int presented = 0;
     for (int i = 0; i < MAXHOST; i++) {
         HostWin *hw = &hosts[i];

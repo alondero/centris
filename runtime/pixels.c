@@ -33,6 +33,14 @@ uint32_t px_alloc_screen(uint32_t size) {
     return at ? at : px_alloc(size);
 }
 
+const uint8_t *px_span(uint32_t addr, uint64_t size) {
+    int in_screen = addr >= LAYOUT_SCREEN_BASE && addr < LAYOUT_HEAP_START;
+    int in_arena = addr >= LAYOUT_PIXELS_START && addr < LAYOUT_PIXELS_END;
+    if (!in_screen && !in_arena) return NULL;
+    /* These addresses are used as they are: masking one with ADDR_MASK would move it into low memory. */
+    return size <= (in_screen ? LAYOUT_HEAP_START : LAYOUT_PIXELS_END) - addr ? mem + addr : NULL;
+}
+
 void px_free(uint32_t addr) {
     for (int i = 0; i < npx_used; i++)
         if (px_used[i].addr == addr) { px_used[i] = px_used[--npx_used]; return; }

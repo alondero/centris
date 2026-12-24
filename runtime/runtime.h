@@ -440,6 +440,7 @@ uint32_t wm_find_by_title(const char *title);
 uint32_t wm_screen_pixel(int h, int v);
 uint32_t wm_screen_pixel_raw(int h, int v, uint32_t *raw);
 void wm_note_draw(uint32_t port);
+int wm_screen_written(void);
 
 /* Menu Manager data for the native menu bar */
 /* submenu is the menu a hierarchical item opens, 0 for an ordinary item. */
