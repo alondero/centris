@@ -593,9 +593,78 @@ static void scriptutil_styled_line_break(void) {
     WR8(A(7), (uint8_t)code);
 }
 
+/* ---- Script Manager: a machine with only the Roman script installed ---- */
+enum { smVersion = 0, smEnabled = 4, smFontForce = 8, smIntlForce = 10, smVariables = 44 };
+static uint32_t script_manager_vars[smVariables / 2] = {
+    [smVersion / 2] = 0x0710, [smEnabled / 2] = 1, [smFontForce / 2] = 0, [smIntlForce / 2] = 0xFF
+};
+
+/* FUNCTION GetScript(script: ScriptCode; verb: INTEGER): LONGINT; the font verbs hold a family number
+ * in the high word and a size in the low one. */
+static uint32_t script_variable(int script, int verb) {
+    if (script != 0 && script != -1 && script != -2) return 0;      /* smRoman, smSystemScript, smCurrentScript */
+    switch (verb) {
+    case 0: return 0x0710;                      /* smScriptVersion */
+    case 4: return 1;                           /* smScriptEnabled */
+    case 12: return 0;                          /* smScriptSysFond: Chicago */
+    case 14: return 3;                          /* smScriptAppFond: Geneva */
+    case 78: return 4u << 16 | 9;               /* smScriptMonoFondSize: Monaco */
+    case 80: return 3u << 16 | 12;              /* smScriptPrefFondSize */
+    case 82: return 3u << 16 | 9;               /* smScriptSmallFondSize */
+    case 84: return 12;                         /* smScriptSysFondSize */
+    case 86: return 3u << 16 | 12;              /* smScriptAppFondSize */
+    case 88: return 3u << 16 | 9;               /* smScriptHelpFondSize */
+    }
+    return 0;
+}
+
+static bool script_manager_dispatch(uint32_t sel) {
+    int verb;
+    uint32_t v;
+    switch (sel) {
+    case 0x82000000u:                           /* FontScript: INTEGER */
+    case 0x82000002u:                           /* IntlScript: INTEGER */
+        ret_w(0);
+        return true;
+    case 0x80020004u:                           /* KeyScript(code: INTEGER) */
+        pop_w();
+        return true;
+    case 0x82020006u:                           /* Font2Script(fontNumber: INTEGER): INTEGER */
+        pop_w();
+        ret_w(0);
+        return true;
+    case 0x84020008u:                           /* GetEnvirons(verb: INTEGER): LONGINT */
+        verb = pop_w();
+        ret_l(verb >= 0 && verb < smVariables ? script_manager_vars[verb / 2] : 0);
+        return true;
+    case 0x8206000Au:                           /* SetEnvirons(verb: INTEGER; param: LONGINT): OSErr */
+        v = pop_l();
+        verb = pop_w();
+        if (verb == smFontForce || verb == smIntlForce) script_manager_vars[verb / 2] = v;
+        ret_w(0);
+        return true;
+    case 0x8404000Cu:                           /* GetScript(script, verb: INTEGER): LONGINT */
+        verb = pop_w();
+        ret_l(script_variable(pop_w(), verb));
+        return true;
+    case 0x8208000Eu:                           /* SetScript(script, verb: INTEGER; param: LONGINT): OSErr */
+        pop_l();
+        pop_l();
+        ret_w(0);
+        return true;
+    case 0x82060010u:                           /* CharByte(textBuf: Ptr; textOffset: INTEGER): INTEGER */
+        pop_w();
+        pop_l();
+        ret_w(0);                               /* smSingleByte */
+        return true;
+    }
+    return false;
+}
+
 static void t_TextDispatch(uint32_t op) {
     (void)op;
     uint32_t sel = pop_l();
+    if (script_manager_dispatch(sel)) return;
     if (sel == 0x820CFFECu) scriptutil_string_to_format_rec();
     else if (sel == 0x8210FFE8u) scriptutil_extended_to_string();
     else if (sel == 0x821CFFFEu) scriptutil_styled_line_break();
@@ -634,18 +703,6 @@ static uint32_t mono_item_at(uint32_t d, int item) {
         q += 14 + len + (len & 1);
     }
     return q;
-}
-static void t_HideDialogItem(uint32_t op) {
-    (void)op;
-    int16_t item = pop_w();
-    uint32_t d = pop_l();
-    if (item > 0) WR8(mono_item_at(d, item) + 12, RD8(mono_item_at(d, item) + 12) | 0x80);
-}
-static void t_ShowDialogItem(uint32_t op) {
-    (void)op;
-    int16_t item = pop_w();
-    uint32_t d = pop_l();
-    if (item > 0) WR8(mono_item_at(d, item) + 12, RD8(mono_item_at(d, item) + 12) & 0x7F);
 }
 static void t_FindDialogItem(uint32_t op) {
     (void)op;
@@ -843,8 +900,6 @@ void extras_register(void) {
     TB(0xA8CF, t_PackBits);
     TB(0xA8D0, t_UnpackBits);
     TB(0xA8B5, t_TextDispatch);
-    TB(0xA827, t_HideDialogItem);
-    TB(0xA828, t_ShowDialogItem);
     TB(0xA984, t_FindDialogItem);
     TB(0xA9DD, t_TEScroll);
     TB(0xA83E, t_TEStylNew);

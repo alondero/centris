@@ -18,7 +18,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from centris import config, extract, gen, scaffold, survey, traps  # noqa: E402
+from centris import build, config, extract, gen, scaffold, survey, traps  # noqa: E402
 from centris.formats import archive, rsrc  # noqa: E402
 from centris.layout import Layout  # noqa: E402
 from centris.m68k import decode as m68k  # noqa: E402
@@ -480,13 +480,18 @@ class FormatTest(unittest.TestCase):
         doc.rsrc = resource_fork([(b"STR ", 128, b"\x02hi")])
         volume["Game"] = app
         volume["doc"] = doc
+        art = machfs.File()
+        art.type, art.creator = b"3<>4", b"TEST"
+        art.rsrc = resource_fork([(b"PICT", 128, b"\x00" * 10)])
+        volume["art"] = art                      # no data fork: a document that only holds resources
         image = volume.write(size=400 * 1024, desktopdb=False, bootable=False)
 
         with tempfile.TemporaryDirectory() as tmp:
             with open(os.path.join(tmp, "game.img"), "wb") as f:
                 f.write(image)
             text = (MINIMAL + '[source]\narchive = "game.img"\napp = "Game"\n'
-                    '[[source.files]]\nfrom = "doc"\n')
+                    '[[source.files]]\nfrom = "doc"\n'
+                    '[[source.files]]\nfrom = "art"\n')
             game = config.load(game_dir(tmp, text))
             extract.ensure_inputs(game, force=True)
 
@@ -497,6 +502,9 @@ class FormatTest(unittest.TestCase):
                 self.assertEqual(f.read(), bytes(doc.rsrc))
             with open(os.path.join(files, ".doc.macfinder"), "rb") as f:
                 self.assertEqual(f.read()[:8], b"3<>3TEST")
+            self.assertEqual(os.path.getsize(os.path.join(files, "art")), 0)
+            with open(os.path.join(files, ".art.rsrc"), "rb") as f:
+                self.assertEqual(f.read(), bytes(art.rsrc))
 
 
 class LayoutTest(unittest.TestCase):
@@ -2872,6 +2880,28 @@ int main(void) {
 
     def test_returning_from_the_main_program_is_a_normal_end(self):
         compile_and_run_c(self.HARNESS % {"fatal": 1, "ended": 0, "body": "cpu.pc = POP32();"})
+
+
+class DependencyFileTest(unittest.TestCase):
+    def test_object_is_rebuilt_only_when_a_file_it_includes_changes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src, obj, used, unused = (os.path.join(tmp, n) for n in ("a.c", "a.o", "my used.h", "unused.h"))
+            for p in (src, obj, used, unused):
+                with open(p, "w") as f:
+                    f.write("")
+                os.utime(p, (1000, 1000))
+            self.assertFalse(build._up_to_date(src, obj, []))       # nothing recorded yet
+            with open(os.path.join(tmp, "a.d"), "w") as f:
+                f.write("{}: {} \\\n {}\n".format(obj, src, used.replace(" ", "\\ ")))
+            self.assertEqual(build._included_files(os.path.join(tmp, "a.d")), [src, used])
+            self.assertTrue(build._up_to_date(src, obj, []))
+            os.utime(unused, (2000, 2000))
+            self.assertTrue(build._up_to_date(src, obj, []))
+            self.assertFalse(build._up_to_date(src, obj, [unused]))
+            os.utime(used, (2000, 2000))
+            self.assertFalse(build._up_to_date(src, obj, []))
+            os.remove(used)
+            self.assertFalse(build._up_to_date(src, obj, []))
 
 
 class BuildBackendTest(unittest.TestCase):

@@ -187,7 +187,17 @@ static int track_custom_box(uint32_t w, int find_part) {
 
 static void calc_regions(uint32_t w) {
     if (custom_wdef_value(w)) {
+        /* A definition written for black-and-white ports finds the window through portBits.bounds. A
+         * colour port has grafVars, chExtra and pnLocHFrac there; the call only computes regions, so
+         * they can lend their place to the pixel map's bounds, where newer definitions look. */
+        uint8_t saved[8];
+        int lend = port_is_color(w) && deref(RD32(w + CPORT_PIXMAP));
+        if (lend) {
+            memcpy(saved, mem + w + 8, sizeof saved);
+            memcpy(mem + w + 8, mem + deref(RD32(w + CPORT_PIXMAP)) + 6, sizeof saved);
+        }
         wdef_call(w, wCalcRgns, 0);
+        if (lend) memcpy(mem + w + 8, saved, sizeof saved);
         return;
     }
     Rect c = wm_content_global(w);
@@ -691,6 +701,21 @@ static void set_port_vis(uint32_t w, const HRgn *vc) {
     hr_free(&local);
 }
 
+/* The Mac keeps one window to activate and one to deactivate, not a queue. A window that loses the
+ * front before the program asked for events never gets an activate event, and so no deactivate. */
+static void queue_activation(uint32_t old, uint32_t front) {
+    int seen = 1;
+    for (int i = 0; i < npending; i++)
+        if (pending[i].activate) {
+            if (pending[i].w == old) seen = 0;
+            memmove(&pending[i], &pending[i + 1], sizeof(PendingAct) * (size_t)(npending - i - 1));
+            npending--;
+            i--;
+        }
+    if (old && seen && npending < 16) pending[npending++] = (PendingAct){old, 0};
+    if (front && npending < 16) pending[npending++] = (PendingAct){front, 1};
+}
+
 /* Windows never hide one another's pixels: a window sees its whole content while it is shown.
  * Content that becomes visible (shown, or grown) is erased and added to the update region. */
 static void layout(void) {
@@ -723,8 +748,7 @@ static void layout(void) {
 
     uint32_t f = wm_front();
     if (f != last_front) {
-        if (last_front && info(last_front) && npending < 16) pending[npending++] = (PendingAct){last_front, 0};
-        if (f && npending < 16) pending[npending++] = (PendingAct){f, 1};
+        queue_activation(last_front && info(last_front) ? last_front : 0, f);
         last_front = f;
         if (f) palette_activate(f);
     }
@@ -1199,7 +1223,9 @@ void t_SendBehind(uint32_t op) {
 void t_HiliteWindow(uint32_t op) {
     (void)op;
     int f = pop_bool();
-    WR8(pop_l() + W_HILITED, f);
+    uint32_t w = pop_l();
+    if (rt_trace_traps) rt_log("  window %08X hilite %d", w, f);
+    WR8(w + W_HILITED, f);
 }
 void t_FrontWindow(uint32_t op) { (void)op; ret_l(wm_front()); }
 void t_SetWTitle(uint32_t op) {

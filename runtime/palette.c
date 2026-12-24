@@ -85,8 +85,7 @@ static int ctab_set_rgb(uint32_t ctab, int index, const uint16_t rgb[3]) {
 static void ctab_bump_seed(uint32_t ctab) {
     uint32_t p = palette_ptr(ctab);
     if (!p) return;
-    uint32_t seed = RD32(p);
-    WR32(p, seed + 1);
+    WR32(p, qd_new_ctab_seed());
 }
 
 static int ctab_get_rgb(uint32_t ctab, int index, uint16_t rgb[3]) {
@@ -436,6 +435,8 @@ void palette_animate_palette(uint32_t win, uint32_t src_ctab, int src_index, int
     uint32_t sp = palette_ptr(src_ctab);
     if (!sp || dst_len <= 0) return;
     int sn = (int)((int16_t)RD16(sp + 6) + 1);
+    if (rt_trace_traps)
+        rt_log("  window %08X colours %d..%d of %d to entry %d", win, src_index, src_index + dst_len - 1, sn, dst_entry);
     if (sn < 0) sn = 0;
     if (sn > 256) sn = 256;
     uint32_t pal = palette_for_window(win);
@@ -469,6 +470,7 @@ void palette_get_entry_color(uint32_t pal, int index, uint32_t rgb_ptr) {
 void palette_set_entry_color(uint32_t pal, int index, uint32_t rgb_ptr) {
     if (!rgb_ptr) return;
     uint16_t rgb[3] = {(uint16_t)RD16(rgb_ptr), (uint16_t)RD16(rgb_ptr + 2), (uint16_t)RD16(rgb_ptr + 4)};
+    if (rt_trace_traps) rt_log("  entry %d colour %04X %04X %04X", index, rgb[0], rgb[1], rgb[2]);
     if (pal && palette_ptr(pal)) palette_write_entry_rgb(pal, index, rgb);
 }
 
@@ -491,6 +493,7 @@ void t_NewPalette(uint32_t op) {
     int usage = pop_w();
     uint32_t src = pop_l();
     int entries = pop_w();
+    if (rt_trace_traps) rt_log("  %d entries usage %04X tolerance %04X", entries, (uint16_t)usage, (uint16_t)tolerance);
     ret_l(palette_new(entries, src, usage, tolerance));
 }
 void t_GetNewPalette(uint32_t op) { (void)op; int16_t id = pop_w(); ret_l(palette_get_new(id)); }
@@ -555,6 +558,7 @@ void t_SetEntryUsage(uint32_t op) {
     int tolerance = pop_w(), usage = pop_w(), index = pop_w();
     uint32_t e = palette_entry_ptr(pop_l(), index);
     if (!e) return;
+    if (rt_trace_traps) rt_log("  entry %d usage %04X tolerance %04X", index, (uint16_t)usage, (uint16_t)tolerance);
     if (usage != -1) WR16(e + 6, (uint16_t)usage);
     if (tolerance != -1) WR16(e + 8, (uint16_t)tolerance);
 }

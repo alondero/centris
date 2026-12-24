@@ -302,6 +302,7 @@ uint32_t rsrc_get(uint32_t type, int16_t id);
 uint32_t rsrc_get_named(uint32_t type, uint32_t pname);
 const uint8_t *rsrc_raw(uint32_t type, int16_t id, uint32_t *len);
 uint32_t rsrc_loaded_data(uint32_t type, int16_t id);  /* its address in memory, 0 if not loaded */
+int rsrc_release(uint32_t h);  /* disposes of a resource's handle; 0 if h is not a resource */
 int rsrc_info_by_handle(uint32_t h, uint32_t *type, int16_t *id);
 void rsrc_add_system(uint32_t type, int16_t id, const uint8_t *data, uint32_t len);
 /* Open a resource file at a host path, returning its resource reference number (> 0) or an

@@ -477,6 +477,23 @@ static void test_custom_wdef(void) {
     call_trap(0xA914, 'V', "L", rear);
 }
 
+/* A definition written for black-and-white ports reads portBits.bounds, which a colour port lacks. */
+static void test_custom_wdef_in_colour_window(void) {
+    uint32_t bounds = mm_new_ptr(8), title = new_string("colour wdef");
+    wr_rect(bounds, mkrect(100, 120, 200, 300));
+    uint32_t w = call_trap(0xAA45, 'L', "LLLBWLBL", 0, bounds, title, 1, 128u << 4, 0xFFFFFFFFu, 0, 0); /* NewCWindow */
+    CHECK(w != 0);
+    CHECK(port_is_color(w));
+    CHECK_RECT(rgn_bbox(RD32(w + W_STRUC)), mkrect(80, 116, 204, 304));
+    uint32_t vars = RD32(w + 8);
+    call_trap(0xA91B, 'V', "LWWB", w, 140u, 110u, 1);          /* MoveWindow */
+    CHECK_RECT(rgn_bbox(RD32(w + W_STRUC)), mkrect(87, 133, 211, 321));
+    CHECK_EQ(RD32(w + 8), vars);
+    call_trap(0xA914, 'V', "L", w);
+    mm_dispose_ptr(bounds);
+    mm_dispose_ptr(title);
+}
+
 static void test_custom_wdef_draw_order(void) {
     uint32_t bounds = mm_new_ptr(8), title = new_string("draw order");
     int proc = (128 << 4) | 5;
@@ -838,6 +855,7 @@ int main(void) {
 #if RT_CPU_PPC
     (void)test_custom_wdef;
     (void)test_custom_wdef_draw_order;
+    (void)test_custom_wdef_in_colour_window;
     (void)test_custom_cdef_init_resize;
     (void)test_custom_cdef;
     (void)test_high_definition_ids;
@@ -848,6 +866,7 @@ int main(void) {
     test_custom_cdef_init_resize();
     test_custom_wdef();
     test_custom_wdef_draw_order();
+    test_custom_wdef_in_colour_window();
     test_custom_cdef();
     test_high_definition_ids();
     test_missing_definitions_fall_back();

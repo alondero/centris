@@ -648,15 +648,18 @@ void t_Get1NamedResource(uint32_t op) {
     uint32_t type = pop_l();
     ret_l(rsrc_get1_named(type, name));
 }
-void t_ReleaseResource(uint32_t op) {
-    (void)op;
-    uint32_t h = pop_l();
+/* Disposes of a resource's handle; 0 if the handle is not a resource. */
+int rsrc_release(uint32_t h) {
     RsrcEntry *e = find_handle(h);
-    if (!e) { set_res_err(-192); return; }
+    if (!e) return 0;
     sync_entry_from_handle(e);
     mm_dispose_handle(h);
     e->handle = 0;
-    set_res_err(noErr);
+    return 1;
+}
+void t_ReleaseResource(uint32_t op) {
+    (void)op;
+    set_res_err(rsrc_release(pop_l()) ? noErr : -192);
 }
 void t_DetachResource(uint32_t op) {
     (void)op;

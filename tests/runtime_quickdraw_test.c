@@ -1998,14 +1998,15 @@ static void test_devices_and_gray(void) {
     CHECK_EQ(new_gworld(out, 32, rp, 0, 0, 0), 0);
     uint32_t active_port = RD32(out);
     set_gworld(active_port, main_gd);
-    CHECK_EQ(call_trap(0xAA28, 'L', ""), 0xFFFF0000u); /* 32-bit empty ctab seed */
+    uint32_t seed32 = call_trap(0xAA28, 'L', "");   /* each call gives a new seed no other table has */
+    CHECK(seed32 >= 1024);
     dispose_gworld(active_port);
 
     put_rect(rp, mkrect(0, 0, 16, 16));
     CHECK_EQ(new_gworld(out, 8, rp, 0, 0, 0), 0);
     uint32_t port8 = RD32(out);
     set_gworld(port8, main_gd);
-    CHECK_EQ(call_trap(0xAA28, 'L', ""), 0x00FF0010u);
+    CHECK(call_trap(0xAA28, 'L', "") > seed32);
     dispose_gworld(port8);
 
     uint32_t ct_rgbs[16];
@@ -2016,7 +2017,7 @@ static void test_devices_and_gray(void) {
     CHECK_EQ(new_gworld(out, 4, rp, ctcustom, 0, 0), 0);
     uint32_t port4 = RD32(out);
     set_gworld(port4, main_gd);
-    CHECK_EQ(call_trap(0xAA28, 'L', ""), 0x000F0008u);
+    CHECK(call_trap(0xAA28, 'L', "") > seed32 + 1);
     dispose_gworld(port4);
 
     put_rect(rp, mkrect(0, 0, 16, 16));
@@ -2230,12 +2231,12 @@ static void test_devices_and_gray(void) {
     CHECK(mm_handle_size(main_gd) > 0);
     CHECK_EQ(call_trap(0xAA2A, 'L', ""), main_gd);
 
-    /* A basic (non-colour) port reports the main device's colour table seed. */
+    /* A basic (non-colour) port gets a new colour table seed too. */
     uint32_t saved_port = qd_port();
     uint32_t bport = mm_new_ptr(PORT_SIZE + 16);
     call_trap(0xA86D, 'V', "L", bport);
     call_trap(0xA873, 'V', "L", bport);
-    CHECK_EQ(call_trap(0xAA28, 'L', ""), 0x00FF0010u);
+    CHECK(call_trap(0xAA28, 'L', "") >= 1024);
     call_trap(0xA873, 'V', "L", saved_port);
     call_trap(0xA87D, 'V', "L", bport);
     mm_dispose_ptr(bport);
@@ -4255,14 +4256,15 @@ static void ppc_test_devices(void) {
     CHECK_EQ((int16_t)import_call("NewGWorld", 'W', "LWLLLL", out, 8, rp, 0, 0, 0), 0);
     uint32_t port8 = RD32(out);
     import_call("SetGWorld", 'V', "LL", port8, main_gd);
-    CHECK_EQ(import_call("GetCTSeed", 'L', ""), 0x00FF0010u);
+    uint32_t seed1 = import_call("GetCTSeed", 'L', "");      /* unique, and above the system's own */
+    CHECK(seed1 >= 1024);
+    CHECK(import_call("GetCTSeed", 'L', "") > seed1);
     import_call("DisposeGWorld", 'V', "L", port8);
     put_rect(rp, mkrect(0, 0, 16, 16));
     WR32(out, 0);
     CHECK_EQ((int16_t)import_call("NewGWorld", 'W', "LWLLLL", out, 32, rp, 0, 0, 0), 0);
     uint32_t port32 = RD32(out);
     import_call("SetGWorld", 'V', "LL", port32, main_gd);
-    CHECK_EQ(import_call("GetCTSeed", 'L', ""), 0xFFFF0000u);
 
     uint32_t ct = import_call("GetCTable", 'L', "W", 4);
     CHECK(ct != 0 && deref(ct) != 0);
@@ -4614,6 +4616,78 @@ static void test_1bit_transparent(void) {
     mm_dispose_ptr(pix);
 }
 
+/* Two pixel maps whose colour tables have the same seed hold the same colours, whatever the tables
+ * say: CopyBits copies their values as they are. Otherwise it looks each colour up. */
+static void test_copybits_between_matching_seeds(void) {
+    static const uint32_t rgbs_a[4] = {0xFFFFFF, 0x102030, 0x102030, 0}, rgbs_b[4] = {0xFFFFFF, 0x102030, 0xFF0000, 0};
+    uint32_t r = put_rect(mm_new_ptr(8), mkrect(0, 0, 4, 4)), out = mm_new_ptr(4), saved = qd_port();
+    uint32_t cta = make_ctab_rgbs(rgbs_a, 4), ctb = make_ctab_rgbs(rgbs_b, 4);
+    for (int same = 0; same < 2; same++) {
+        CHECK_EQ(new_gworld(out, 2, r, cta, 0, 0), 0);
+        uint32_t src = RD32(out);
+        CHECK_EQ(new_gworld(out, 2, r, ctb, 0, 0), 0);
+        uint32_t dst = RD32(out);
+        uint32_t spm = RD32(src + CPORT_PIXMAP), dpm = RD32(dst + CPORT_PIXMAP);
+        WR32(deref(RD32(deref(spm) + 42)), 5000);
+        WR32(deref(RD32(deref(dpm) + 42)), same ? 5000 : 5001);
+        Surface s = port_surface(src);
+        qd_surface_put_raw(&s, 1, 1, 2);
+        set_gworld(dst, 0);
+        call_trap(0xA8EC, 'V', "LLLLWL", src + 2, dst + 2, r, r, 0u, 0);     /* CopyBits */
+        CHECK_EQ(surface_raw(dst, 1, 1), same ? 2 : 1);
+        set_gworld(saved, 0);
+        dispose_gworld(src);
+        dispose_gworld(dst);
+    }
+}
+
+/* GetCTable finds the program's own 'clut' before the standard tables, and nothing for other IDs. */
+static void test_get_ctable(void) {
+    static uint8_t clut[24];
+    clut[7] = 1;
+    clut[17] = 1;
+    clut[18] = 0x12;
+    rsrc_add_system(FOURCC('c', 'l', 'u', 't'), 200, clut, sizeof clut);
+    uint32_t h = call_trap(0xAA18, 'L', "W", 200u);
+    CHECK(h != 0);
+    CHECK_EQ(RD32(deref(h)), 200);
+    CHECK_EQ(RD16(deref(h) + 18), 0x1200);
+    CHECK_EQ(call_trap(0xAA18, 'L', "W", 201u), 0);
+    h = call_trap(0xAA18, 'L', "W", 34u);                      /* four greys */
+    CHECK_EQ(RD32(deref(h)), 34);
+    CHECK_EQ(RD16(deref(h) + 8 + 8 + 2), 0xAAAA);
+}
+
+/* Black is the last entry of a table that ends in black, even when an earlier entry is black too, so
+ * that inverting black text gives the background and not some other colour. */
+static void test_black_is_the_last_entry(void) {
+    static const uint32_t rgbs[4] = {0xFFFFFF, 0, 0xFFFF00, 0};
+    uint32_t ct = make_ctab_rgbs(rgbs, 4);
+    WR32(deref(ct), 5002);
+    CHECK_EQ(qd_rgb_to_raw(2, ct, 0), 3);
+    CHECK_EQ(qd_rgb_to_raw(2, ct, 0xFFFF00), 2);
+}
+
+/* Bit 7 of HiliteMode makes the next inversion a highlight; the other bits do not matter. */
+static void test_hilite_mode_bit(void) {
+    uint8_t old = RD8(LM_HiliteMode);
+    uint32_t out = mm_new_ptr(4), saved = qd_port(), r = put_rect(mm_new_ptr(8), mkrect(0, 0, 4, 4));
+    CHECK_EQ(new_gworld(out, 32, r, 0, 0, 0), 0);
+    uint32_t port = RD32(out);
+    set_gworld(port, 0);
+    fill_port_rgb(port, 0xFFFFFF);
+    WR8(LM_HiliteMode, 0x7F);
+    call_trap(0xA8A4, 'V', "L", r);                            /* InvertRect */
+    CHECK(get_rgb_pixel(port, 1, 1) != 0);
+    CHECK_EQ(RD8(LM_HiliteMode), 0xFF);
+    fill_port_rgb(port, 0xFFFFFF);
+    call_trap(0xA8A4, 'V', "L", r);
+    CHECK_EQ(get_rgb_pixel(port, 1, 1), 0);
+    set_gworld(saved, 0);
+    dispose_gworld(port);
+    WR8(LM_HiliteMode, old);
+}
+
 int main(void) {
     screen_w = 800;
     screen_h = 600;
@@ -4643,6 +4717,10 @@ int main(void) {
     test_pict_colour_roundtrip();
     test_picture_utilities();
     test_tetextbox();
+    test_copybits_between_matching_seeds();
+    test_get_ctable();
+    test_black_is_the_last_entry();
+    test_hilite_mode_bit();
 #if RT_CPU_PPC
     test_ppc_imports();
 #endif

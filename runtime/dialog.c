@@ -337,13 +337,73 @@ static void dispose_dialog(uint32_t d, int free_storage) {
     wm_dispose(d, free_storage);
 }
 
+/* A hidden item keeps its place in the list with a rectangle far off to the right. */
+enum { hiddenBeyond = 8192, hiddenShift = 16384 };
+
+/* What an item covers: the frame around editable text lies outside its rectangle. */
+static Rect item_extent(uint32_t d, int i) {
+    Rect r = item_rect(d, i);
+    if ((item_type(d, i) & 0x7F) == editText) r = mkrect(r.top - 3, r.left - 3, r.bottom + 3, r.right + 3);
+    return r;
+}
+
+static void move_item(uint32_t d, int i, int dh) {
+    Rect r = item_rect(d, i);
+    wr_rect(item_at(d, i) + 4, mkrect(r.top, r.left + dh, r.bottom, r.right + dh));
+}
+
+static void invalidate_local(uint32_t d, Rect r) {
+    Rect c = wm_content_global(d), port = port_rect(d);
+    int dv = c.top - port.top, dh = c.left - port.left;
+    HRgn rgn;
+    hr_init(&rgn);
+    hr_from_rect(&rgn, mkrect(r.top + dv, r.left + dh, r.bottom + dv, r.right + dh));
+    wm_invalidate_global(d, &rgn);
+    hr_free(&rgn);
+}
+
+/* PROCEDURE HideDialogItem(theDialog: DialogRef; itemNo: INTEGER); */
+void t_HideDialogItem(uint32_t op) {
+    (void)op;
+    int i = pop_w();
+    uint32_t d = pop_l();
+    if (i < 1 || i > item_count(d) || item_rect(d, i).left >= hiddenBeyond) return;
+    Rect r = item_extent(d, i);
+    int type = item_type(d, i) & 0x7F;
+    if ((type & ~3) == btnCtrl && item_handle(d, i)) {
+        PUSH32(item_handle(d, i));
+        TRAP(0xA958);                               /* HideControl */
+    }
+    move_item(d, i, hiddenShift);
+    if (type == editText && (int16_t)RD16(d + D_EDITFIELD) == i - 1) edit_attach(d, i);
+    DrawCtx c;
+    ctx_from_port(&c, d);
+    erase_rect(d, &c, r);
+    ctx_free(&c);
+    invalidate_local(d, r);
+}
+
+/* PROCEDURE ShowDialogItem(theDialog: DialogRef; itemNo: INTEGER); */
+void t_ShowDialogItem(uint32_t op) {
+    (void)op;
+    int i = pop_w();
+    uint32_t d = pop_l();
+    if (i < 1 || i > item_count(d) || item_rect(d, i).left < hiddenBeyond) return;
+    move_item(d, i, -hiddenShift);
+    int type = item_type(d, i) & 0x7F;
+    if ((type & ~3) == btnCtrl && item_handle(d, i)) {
+        PUSH32(item_handle(d, i));
+        TRAP(0xA957);                               /* ShowControl */
+    }
+    if (type == editText && (int16_t)RD16(d + D_EDITFIELD) == i - 1) edit_attach(d, i);
+    invalidate_local(d, item_extent(d, i));
+}
+
 /* ---- modal loop ---------------------------------------------------------------------------- */
 static int find_item(uint32_t d, Point local) {
     int n = item_count(d);
     for (int i = 1; i <= n; i++) {
-        Rect r = item_rect(d, i);
-        if ((item_type(d, i) & 0x7F) == editText) r = mkrect(r.top - 3, r.left - 3, r.bottom + 3, r.right + 3);
-        if (pt_in_rect(local, r)) return i;
+        if (pt_in_rect(local, item_extent(d, i))) return i;
     }
     return 0;
 }
@@ -859,6 +919,8 @@ void dialog_register(void) {
     TB(0xA98B, t_ParamText);
     TB(0xA98D, t_GetDItem);
     TB(0xA98E, t_SetDItem);
+    TB(0xA827, t_HideDialogItem);
+    TB(0xA828, t_ShowDialogItem);
     TB(0xA98F, t_SetIText);
     TB(0xA990, t_GetIText);
     TB(0xA97E, t_SelIText);
