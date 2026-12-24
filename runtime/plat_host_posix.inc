@@ -856,7 +856,7 @@ static void apply_style(HostWin *hw) {
 }
 
 /* ---- menu list interaction ----------------------------------------------------------------- */
-typedef struct {
+typedef struct MenuTrack {
     HostWin *hw;
     const MenuList *ml;
     int bar_idx;      /* menu bar entry index, or -1 for a control pop-up */
@@ -865,7 +865,9 @@ typedef struct {
     int bar;          /* MBAR_H for the main window, 0 otherwise */
     int offx, offy;   /* destination of the texture in window pixels */
     double sx, sy;    /* window pixels per texture pixel */
-    int skip_release; /* the button that opened this list is still down */
+    int submenus;     /* a hierarchical item is reported as soon as the pointer is on it */
+    int open;         /* the item whose submenu is showing, or 0 */
+    const struct MenuTrack *parent; /* the list this submenu was opened from, or NULL */
 } MenuTrack;
 
 /* Window pixels to texture (Mac) pixels, through the integer scale or full-screen fit. */
@@ -874,12 +876,18 @@ static void window_to_texture_pixels(const MenuTrack *mt, int mpx, int mpy, int 
     *ty = floor_d((mpy - mt->offy) / mt->sy);
 }
 
-static int item_at_window_pixels(const MenuTrack *mt, int mpx, int mpy) {
+static int in_menu_list(const MenuTrack *mt, int mpx, int mpy) {
     int tx = 0, ty = 0;
     window_to_texture_pixels(mt, mpx, mpy, &tx, &ty);
     int cx = tx, cy = ty - mt->bar;
-    if (cx < mt->list_x || cx >= mt->list_x + mt->list_w) return 0;
-    if (cy < mt->list_y || cy >= mt->list_y + mt->list_h) return 0;
+    return cx >= mt->list_x && cx < mt->list_x + mt->list_w && cy >= mt->list_y && cy < mt->list_y + mt->list_h;
+}
+
+static int item_at_window_pixels(const MenuTrack *mt, int mpx, int mpy) {
+    int tx = 0, ty = 0;
+    window_to_texture_pixels(mt, mpx, mpy, &tx, &ty);
+    int cy = ty - mt->bar;
+    if (!in_menu_list(mt, mpx, mpy)) return 0;
     if (cy < mt->list_y + 1) return 0;
     int row = (cy - (mt->list_y + 1)) / 16;
     if (row < 0 || row >= mt->ml->n) return 0;
@@ -895,7 +903,16 @@ static int bar_hit_window_pixels(const MenuTrack *mt, int mpx, int mpy) {
     return menu_bar_entry_at_x(tx);
 }
 
+/* The nearest list under the pointer that this submenu was opened from. */
+static const MenuTrack *ancestor_at(const MenuTrack *mt, int mpx, int mpy) {
+    if (in_menu_list(mt, mpx, mpy)) return NULL;
+    const MenuTrack *a = mt->parent;
+    while (a && !in_menu_list(a, mpx, mpy)) a = a->parent;
+    return a;
+}
+
 static void draw_menu_overlay(const MenuTrack *mt, int hover) {
+    if (mt->parent) draw_menu_overlay(mt->parent, mt->parent->open);
     int w = mt->list_w, h = mt->list_h;
     uint32_t *buf = (uint32_t *)malloc(sizeof(uint32_t) * (size_t)w * (size_t)h);
     if (!buf) return;
@@ -927,15 +944,42 @@ static void request_close(HostWin *hw) {
     }
 }
 
+/* While the button is down SDL reports the mouse relative to the window with the keyboard focus,
+ * which need not be the one with the menu. */
+static void menu_mouse(const HostWin *hw, Uint32 from, int x, int y, int *mpx, int *mpy) {
+    SDL_Window *w = SDL_GetWindowFromID(from);
+    int fx = 0, fy = 0, tx = 0, ty = 0;
+    if (w && w != hw->window) {
+        SDL_GetWindowPosition(w, &fx, &fy);
+        SDL_GetWindowPosition(hw->window, &tx, &ty);
+    }
+    *mpx = x + fx - tx;
+    *mpy = y + fy - ty;
+}
+
 /* Returns the chosen item (1-based), 0 for cancel, -2 to switch to another bar menu (in
- * *switch_to), or -3 when the window was asked to close. */
+ * *switch_to), -3 when the window was asked to close, or -4 to go back from a submenu to the list
+ * it was opened from. */
+#define SUBMENU_LEAVE_MS 200 /* long enough to cross a corner of the parent on the way to the submenu */
 static int show_menu_list(MenuTrack *mt, int *mouse_px, int *mouse_py, int *switch_to) {
     HostWin *hw = mt->hw;
     Uint32 wid = SDL_GetWindowID(hw->window);
     int hover = -1, last_hover = -2, last_hover_bar = -2, dirty = 1, first_release = 1;
+    int leaving = 0;
+    Uint32 left_at = 0;
     for (;;) {
         int hover_bar = mt->bar_idx >= 0 ? bar_hit_window_pixels(mt, *mouse_px, *mouse_py) : -1;
         hover = item_at_window_pixels(mt, *mouse_px, *mouse_py);
+        if (mt->submenus && hover > 0 && mt->ml->enabled[hover - 1] && mt->ml->submenu[hover - 1]) return hover;
+        const MenuTrack *over = ancestor_at(mt, *mouse_px, *mouse_py);
+        int other = over ? item_at_window_pixels(over, *mouse_px, *mouse_py) : 0;
+        if (other > 0 && other != over->open) {
+            if (!leaving) left_at = SDL_GetTicks();
+            leaving = 1;
+            if (SDL_GetTicks() - left_at >= SUBMENU_LEAVE_MS) return -4;
+        } else {
+            leaving = 0;
+        }
         if (hover != last_hover || hover_bar != last_hover_bar) {
             if (hover_bar >= 0 && hover_bar != mt->bar_idx) highlight_bar = hover_bar;
             else highlight_bar = mt->bar_idx;
@@ -954,10 +998,8 @@ static int show_menu_list(MenuTrack *mt, int *mouse_px, int *mouse_py, int *swit
         do {
             switch (ev.type) {
             case SDL_MOUSEMOTION:
-                if (ev.motion.windowID == wid) {
-                    *mouse_px = ev.motion.x;
-                    *mouse_py = ev.motion.y;
-                }
+                if (ev.motion.windowID == wid || (ev.motion.state & SDL_BUTTON_LMASK))
+                    menu_mouse(hw, ev.motion.windowID, ev.motion.x, ev.motion.y, mouse_px, mouse_py);
                 break;
             case SDL_MOUSEBUTTONDOWN:
                 if (ev.button.button != SDL_BUTTON_LEFT) break;
@@ -979,16 +1021,23 @@ static int show_menu_list(MenuTrack *mt, int *mouse_px, int *mouse_py, int *swit
                         break;
                     }
                 }
+                if (ancestor_at(mt, *mouse_px, *mouse_py)) break; /* its release decides */
                 return 0;
             case SDL_MOUSEBUTTONUP:
                 if (ev.button.button != SDL_BUTTON_LEFT) break;
-                if (ev.button.windowID != wid) break;
-                if (mt->skip_release) { mt->skip_release = 0; break; }
-                *mouse_px = ev.button.x;
-                *mouse_py = ev.button.y;
+                menu_mouse(hw, ev.button.windowID, ev.button.x, ev.button.y, mouse_px, mouse_py);
                 {
                     int it = item_at_window_pixels(mt, *mouse_px, *mouse_py);
                     if (it > 0 && mt->ml->enabled[it - 1]) return it;
+                    const MenuTrack *up = ancestor_at(mt, *mouse_px, *mouse_py);
+                    if (up) {
+                        it = item_at_window_pixels(up, *mouse_px, *mouse_py);
+                        if (it > 0 && it != up->open && up->ml->enabled[it - 1]) {
+                            SDL_PushEvent(&ev); /* the list it belongs to takes the choice */
+                            return -4;
+                        }
+                        break;
+                    }
                     if (first_release) {
                         first_release = 0;
                         if (mt->bar_idx >= 0) {
@@ -1022,33 +1071,41 @@ static int show_menu_list(MenuTrack *mt, int *mouse_px, int *mouse_py, int *swit
             default:
                 break;
             }
+            if (ev.type == SDL_MOUSEMOTION) break; /* a quick move must not skip a submenu item */
         } while (SDL_PollEvent(&ev));
     }
 }
 
-/* The list a hierarchical item opens takes its parent's place, beside the item that opened it.
- * Returns as show_menu_list does; *menu becomes the menu the chosen item belongs to. */
-static int show_submenus(MenuTrack mt, int result, uint32_t *menu, int *mpx, int *mpy, int *switch_to) {
-    static MenuList lists[2];
-    const MenuList *ml = mt.ml;
-    for (int depth = 0; result > 0 && ml->submenu[result - 1] && depth < 8; depth++) {
-        MenuList *sub = &lists[depth & 1];
-        *menu = ml->submenu[result - 1];
-        build_menu_list(*menu, 0, 0, sub);
-        if (sub->n <= 0) return 0;
+/* A list with the submenus it opens. Returns as show_menu_list does; *menu becomes the menu the
+ * chosen item belongs to. */
+static int show_menu_tree(MenuTrack *mt, uint32_t mac, int depth, uint32_t *menu, int *mpx, int *mpy, int *switch_to) {
+    mt->submenus = depth < 8;
+    for (;;) {
+        int result = show_menu_list(mt, mpx, mpy, switch_to);
+        *menu = mac;
+        uint32_t child = result > 0 ? mt->ml->submenu[result - 1] : 0;
+        if (!child) return result;
+        MenuList *sub = (MenuList *)malloc(sizeof *sub);
+        if (!sub) return 0;
+        build_menu_list(child, 0, 0, sub);
         int lw = menu_list_width(sub), lh = sub->n * 16 + 2;
-        mt.list_y += (result - 1) * 16;
-        mt.list_x = mt.list_x + mt.list_w + lw <= mt.hw->pw ? mt.list_x + mt.list_w : mt.list_x - lw;
-        if (mt.list_x < 0) mt.list_x = 0;
-        if (mt.list_y + lh > mt.hw->ph) mt.list_y = mt.hw->ph - lh;
-        if (mt.list_y < 0) mt.list_y = 0;
-        mt.list_w = lw;
-        mt.list_h = lh;
-        mt.ml = ml = sub;
-        mt.skip_release = (SDL_GetMouseState(NULL, NULL) & SDL_BUTTON(SDL_BUTTON_LEFT)) != 0;
-        result = show_menu_list(&mt, mpx, mpy, switch_to);
+        MenuTrack st = *mt;
+        st.ml = sub;
+        st.list_y = mt->list_y + (result - 1) * 16;
+        st.list_x = mt->list_x + mt->list_w + lw <= mt->hw->pw ? mt->list_x + mt->list_w : mt->list_x - lw;
+        if (st.list_x < 0) st.list_x = 0;
+        if (st.list_y + lh > mt->hw->ph) st.list_y = mt->hw->ph - lh;
+        if (st.list_y < 0) st.list_y = 0;
+        st.list_w = lw;
+        st.list_h = lh;
+        st.open = 0;
+        st.parent = mt;
+        mt->open = result;
+        result = depth < 8 ? show_menu_tree(&st, child, depth + 1, menu, mpx, mpy, switch_to) : 0;
+        mt->open = 0;
+        free(sub);
+        if (result != -4) return result;
     }
-    return result;
 }
 
 static void menu_bar_track(HostWin *hw, int entry_idx, int start_px, int start_py) {
@@ -1071,12 +1128,11 @@ static void menu_bar_track(HostWin *hw, int entry_idx, int start_px, int start_p
         if (ly < 0) ly = 0;
         WindowMetrics wm;
         if (!window_metrics(hw, &wm)) break;
-        MenuTrack mt = {hw, &ml, idx, lx, ly, lw, lh, wm.bar, wm.offx, wm.offy, wm.sx, wm.sy, 0};
+        MenuTrack mt = {hw, &ml, idx, lx, ly, lw, lh, wm.bar, wm.offx, wm.offy, wm.sx, wm.sy, 0, 0, NULL};
         highlight_bar = idx;
         int switch_to = -1;
-        int result = show_menu_list(&mt, &mpx, &mpy, &switch_to);
         uint32_t menu = e->mac;
-        if (!e->special) result = show_submenus(mt, result, &menu, &mpx, &mpy, &switch_to);
+        int result = show_menu_tree(&mt, e->mac, 0, &menu, &mpx, &mpy, &switch_to);
         highlight_bar = -1;
         hw->dirty = 1;
         if (result == -2 && switch_to >= 0 && switch_to < nbar_entries) {
@@ -1338,7 +1394,7 @@ int plat_popup_menu(uint32_t m, Rect control, int cur) {
     if (!window_metrics(hw, &wm)) return 0;
     int mpx = wm.offx + (int)((mouse.h - hw->content.left) * wm.sx + 0.5);
     int mpy = wm.offy + (int)((mouse.v - hw->content.top + wm.bar) * wm.sy + 0.5);
-    MenuTrack mt = {hw, &ml, -1, lx, ly, lw, lh, wm.bar, wm.offx, wm.offy, wm.sx, wm.sy, 0};
+    MenuTrack mt = {hw, &ml, -1, lx, ly, lw, lh, wm.bar, wm.offx, wm.offy, wm.sx, wm.sy, 0, 0, NULL};
     int switch_to = -1;
     int result = show_menu_list(&mt, &mpx, &mpy, &switch_to);
     if (result == -3) {
