@@ -659,6 +659,26 @@ void wm_note_draw(uint32_t port) {
     if (wi && wi->host) plat_win_dirty(wi->host);
 }
 
+/* Whether the page a full-screen window shares has changed since the last call. A program that
+ * writes to screen memory makes no call that would mark the window as drawn. Only pages below
+ * 16 MB are compared: those are the ones such programs can write to with 24-bit addresses. */
+int wm_screen_written(void) {
+    static uint8_t *shown;
+    static size_t shown_size;
+    if (!pick_fullscreen()) return 0;
+    uint32_t page = display_front_page();
+    size_t size = (size_t)display_row_bytes() * (size_t)display_height();
+    if (page >= LAYOUT_PIXELS_START) return 0;
+    if (size == shown_size && memcmp(shown, mem + page, size) == 0) return 0;
+    if (size != shown_size) {
+        shown = (uint8_t *)realloc(shown, size);
+        if (!shown) rt_fatal("out of memory for the screen");
+        shown_size = size;
+    }
+    memcpy(shown, mem + page, size);
+    return 1;
+}
+
 static void host_sync(void) {
     if (plat_headless) return;
     uint32_t f = native_front();
@@ -1199,7 +1219,12 @@ static void get_new_window_common(int color) {
     int n = d[18];
     memcpy(t, d + 19, n);
     t[n] = 0;
-    ret_l(wm_new_window(storage, b, t, vis, proc, behind, goaway, refcon, color));
+    uint32_t w = wm_new_window(storage, b, t, vis, proc, behind, goaway, refcon, color);
+    if (color) {                /* a palette with the template's id belongs to the window */
+        uint32_t pal = palette_get_new(id);
+        if (pal) palette_set(w, pal, 1);
+    }
+    ret_l(w);
 }
 void t_GetNewWindow(uint32_t op) { (void)op; get_new_window_common(0); }
 void t_GetNewCWindow(uint32_t op) { (void)op; get_new_window_common(1); }
@@ -1253,6 +1278,33 @@ void t_GetWTitle(uint32_t op) {
 }
 void t_SetWRefCon(uint32_t op) { (void)op; uint32_t v = pop_l(), w = pop_l(); WR32(w + W_REFCON, v); }
 void t_GetWRefCon(uint32_t op) { (void)op; uint32_t w = pop_l(); ret_l(RD32(w + W_REFCON)); }
+/* The auxiliary window record every window shares while it has no colours of its own: the standard
+ * content, frame, text, hilite and title bar colours. */
+static uint32_t default_aux_win(void) {
+    static uint32_t aux;
+    if (!aux) {
+        static const uint32_t colors[] = { 0xFFFFFF, 0, 0, 0, 0xFFFFFF };
+        enum { PARTS = sizeof colors / sizeof *colors };
+        uint32_t table = mm_new_handle(8 + 8 * PARTS), p = deref(table);
+        WR32(p, 0); WR16(p + 4, 0); WR16(p + 6, PARTS - 1);
+        for (int i = 0; i < PARTS; i++) {
+            WR16(p + 8 + i * 8, i);
+            rgb_to_mac(colors[i], p + 10 + i * 8);
+        }
+        aux = mm_new_handle(28);
+        memset(mem + deref(aux), 0, 28);
+        WR32(deref(aux) + 8, table);                                    /* awCTable */
+    }
+    return aux;
+}
+
+void t_GetAuxWin(uint32_t op) {
+    (void)op;
+    uint32_t out = pop_l();
+    pop_l();
+    if (out) WR32(out, default_aux_win());
+    ret_bool(0);                                                         /* no record of its own */
+}
 void t_GetWVariant(uint32_t op) {
     (void)op;
     uint32_t w = pop_l();
@@ -1533,6 +1585,7 @@ void wm_register(void) {
     TB(0xA918, t_SetWRefCon);
     TB(0xA917, t_GetWRefCon);
     TB(0xA80A, t_GetWVariant);
+    TB(0xAA42, t_GetAuxWin);
     TB(0xA92E, t_SetWindowPic);
     TB(0xA92F, t_GetWindowPic);
     TB(0xA91B, t_MoveWindow);

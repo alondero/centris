@@ -744,6 +744,34 @@ static void test_list_scroll_bar_follows_drawing(void) {
     call_trap(0xA914, 'V', "L", w);
 }
 
+/* TEScroll moves the text on the screen at once: programs with a scroll bar or rolling credits rely
+ * on it and do not call TEUpdate afterwards. */
+static int dark_pixels(int left, int top, int right, int bottom) {
+    int n = 0;
+    for (int y = top; y < bottom; y++)
+        for (int x = left; x < right; x++) n += wm_screen_pixel(x, y) == 0;
+    return n;
+}
+
+static void test_text_scrolls(void) {
+    uint32_t w = plain_window(300), r = mm_new_ptr(8);
+    call_trap(0xA873, 'V', "L", w);                                    /* SetPort */
+    wr_rect(r, mkrect(0, 0, 40, 80));
+    uint32_t te = call_trap(0xA9D2, 'L', "LL", r, r);                  /* TENew */
+    call_trap(0xA9CF, 'V', "LLL", pstring("\rMMMM") + 1, 5, te);       /* TESetText: a blank line first */
+    call_trap(0xA9D3, 'V', "LL", r, te);                               /* TEUpdate */
+    int line = (int16_t)RD16(deref(te) + 24);
+    CHECK_EQ(dark_pixels(300, 300, 380, 300 + line), 0);
+    int text = dark_pixels(300, 300 + line, 380, 340);
+    CHECK(text > 0);
+    call_trap(0xA9DD, 'V', "WWL", 0, (uint32_t)-line, te);             /* TEScroll */
+    CHECK_EQ((int16_t)RD16(deref(te)), -line);                         /* destRect.top */
+    CHECK_EQ(dark_pixels(300, 300, 380, 300 + line), text);
+    CHECK_EQ(dark_pixels(300, 300 + line, 380, 340), 0);
+    call_trap(0xA9CD, 'V', "L", te);
+    call_trap(0xA914, 'V', "L", w);
+}
+
 /* A window that is front only until the program next asks for an event gets no activate event. */
 static uint32_t plain_window(int left) {
     uint32_t r = mm_new_ptr(8);
@@ -801,6 +829,7 @@ int main(int argc, char **argv) {
     test_list_cells();
     test_closing_frees();
     test_list_scroll_bar_follows_drawing();
+    test_text_scrolls();
     test_activation_skips_windows_never_in_front();
     if (failures)
         fprintf(stderr, "dialog tests: %d failure(s)\n", failures);

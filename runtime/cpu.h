@@ -344,6 +344,59 @@ static inline uint32_t muls16(uint32_t s, uint32_t d) {
 }
 
 void rt_fatal_at(uint32_t pc, const char *msg);
+/* 68020 DIVx.L and MULx.L. The extension word names the quotient or low register (bits 14-12) and the
+ * remainder or high register (bits 2-0); bit 11 is set for signed, bit 10 for a 64-bit dividend or
+ * product. On overflow the registers keep their values. */
+static inline void div_long(uint32_t pc, uint32_t ext, uint32_t s) {
+    int q = (int)(ext >> 12 & 7), r = (int)(ext & 7);
+    if (!s) rt_fatal_at(pc, "division by zero");
+    uint32_t quot, rem;
+    int fits;
+    uint64_t wide = (uint64_t)D(r) << 32 | D(q);
+    if (ext & 0x800) {
+        int64_t a = ext & 0x400 ? (int64_t)wide : (int32_t)D(q);
+        int32_t b = (int32_t)s;
+        if (b == -1) {
+            fits = a > INT32_MIN && a <= (int64_t)INT32_MAX + 1;
+            quot = (uint32_t)-(uint64_t)a;
+            rem = 0;
+        } else {
+            int64_t v = a / b;
+            fits = v == (int32_t)v;
+            quot = (uint32_t)v;
+            rem = (uint32_t)(a % b);
+        }
+    } else {
+        uint64_t a = ext & 0x400 ? wide : D(q), v = a / s;
+        fits = v <= 0xFFFFFFFFu;
+        quot = (uint32_t)v;
+        rem = (uint32_t)(a % s);
+    }
+    cpu.c = 0;
+    cpu.v = !fits;
+    if (!fits) return;
+    D(r) = rem;
+    D(q) = quot;
+    cpu.n = quot >> 31;
+    cpu.z = quot == 0;
+}
+static inline void mul_long(uint32_t ext, uint32_t s) {
+    int l = (int)(ext >> 12 & 7), h = (int)(ext & 7), is_signed = (ext & 0x800) != 0;
+    uint64_t m = is_signed ? (uint64_t)((int64_t)(int32_t)D(l) * (int32_t)s) : (uint64_t)D(l) * s;
+    if (ext & 0x400) {
+        D(h) = (uint32_t)(m >> 32);
+        D(l) = (uint32_t)m;
+        cpu.n = (int)(m >> 63);
+        cpu.z = m == 0;
+        cpu.v = 0;
+    } else {
+        D(l) = (uint32_t)m;
+        cpu.n = D(l) >> 31;
+        cpu.z = D(l) == 0;
+        cpu.v = is_signed ? (int64_t)m != (int32_t)m : m > 0xFFFFFFFFu;
+    }
+    cpu.c = 0;
+}
 
 static inline uint32_t divu16(uint32_t s, uint32_t d, uint32_t pc) {
     s &= 0xFFFFu;

@@ -63,7 +63,7 @@ typedef struct RtGame {
     int default_scale;         /* screen pixels per Mac pixel; 0 picks one that fits the desktop */
     int modern_controls;       /* 1: flat desktop-style buttons and fields, 0: classic Mac look */
     int enhancements_menu;     /* 1: add the runtime's own Enhancements menu (UI scale) */
-    int screen_depth;          /* depth of the screen the game is told about: 8 (indexed) or 32 */
+    int screen_depth;          /* depth the screen starts at: 1, 2, 4, 8, 16 or 32 bits */
     int null_event_ms;         /* least time from one null event to the next */
     int screen_w, screen_h;    /* fixed screen geometry, or 0 to fill the desktop work area */
     const RtIcon *icons;       /* application icon images, smallest first; NULL if none was extracted */
@@ -218,6 +218,7 @@ int pstr_eq_ci(uint32_t p, const char *s);
 #define LM_CurrentA5 0x904
 #define LM_CurStackBase 0x908
 #define LM_CurApName 0x910
+#define LM_CurJTOffset 0x934
 #define LM_CurApRefNum 0x900
 #define LM_CurMap 0xA5A
 #define LM_TopMapHndl 0xA50
@@ -439,6 +440,7 @@ uint32_t wm_find_by_title(const char *title);
 uint32_t wm_screen_pixel(int h, int v);
 uint32_t wm_screen_pixel_raw(int h, int v, uint32_t *raw);
 void wm_note_draw(uint32_t port);
+int wm_screen_written(void);
 
 /* Menu Manager data for the native menu bar */
 /* submenu is the menu a hierarchical item opens, 0 for an ordinary item. */

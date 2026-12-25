@@ -18,6 +18,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "wm.h"
+#include "pixels.h"
 
 bool plat_headless;
 static int scale = 2;
@@ -647,15 +648,11 @@ static int ensure_texture(HostWin *hw, int tw, int th) {
     return 1;
 }
 
-/* Window and display pixels live in the pixel arena past the 24-bit Mac address space; address
- * them directly instead of masking with ADDR_MASK. Returns NULL when the span is out of range. */
+/* The rows of a window's own buffer or display page, NULL when the span is out of range. */
 static const uint8_t *host_pixel_base(HostWin *hw, int depth, int *row_bytes) {
     int rb = display_pixmap_row_bytes(hw->pw, depth);
-    if (!hw->pixels || hw->pixels < LAYOUT_PIXELS_START || hw->pixels >= LAYOUT_PIXELS_END) return NULL;
-    uint64_t len = (uint64_t)(uint32_t)rb * (uint64_t)hw->ph;
-    if (len > (uint64_t)(LAYOUT_PIXELS_END - hw->pixels)) return NULL;
     *row_bytes = rb;
-    return mem + hw->pixels;
+    return px_span(hw->pixels, (uint64_t)(uint32_t)rb * (uint64_t)hw->ph);
 }
 
 /* Fit a tw x th image into cw x ch keeping its aspect ratio (borderless full-screen view). */
@@ -1654,8 +1651,9 @@ static void choose_screen_size(void) {
     }
     screen_x = desk_x;
     screen_y = desk_y;
-    if (screen_w < 640) screen_w = 640;
-    if (screen_h < 480) screen_h = 480;
+    int least_w = screen_fixed ? 512 : 640, least_h = screen_fixed ? 342 : 480;
+    if (screen_w < least_w) screen_w = least_w;
+    if (screen_h < least_h) screen_h = least_h;
     if (screen_w > 4095) screen_w = 4095;
     if (screen_h > 4095) screen_h = 4095;
 }
@@ -1758,8 +1756,20 @@ void plat_shutdown(void) {
     if (SDL_WasInit(SDL_INIT_VIDEO)) SDL_Quit();
 }
 
+/* Look for drawing done straight into screen memory, at most once a frame. */
+static void note_screen_writes(void) {
+    static uint32_t last;
+    uint32_t now = plat_uptime_ms();
+    if (now - last < 15) return;
+    last = now;
+    if (!wm_screen_written()) return;
+    for (int i = 0; i < MAXHOST; i++)
+        if (hosts[i].window && hosts[i].fullscreen) hosts[i].dirty = 1;
+}
+
 void plat_present(void) {
     if (plat_headless) return;
+    note_screen_writes();
     int presented = 0;
     for (int i = 0; i < MAXHOST; i++) {
         HostWin *hw = &hosts[i];
@@ -1884,10 +1894,17 @@ static int run_tool(char *const argv[], char *out, int outlen) {
 
 static char **script_lines;
 
+/* The answer when nobody can be asked: the suggested or default name in the data folder. As in
+ * the dialog, only a file that exists can be opened; otherwise it counts as cancelled. */
+static int scripted_file(int save, const char *defname, char *out, int outlen) {
+    snprintf(out, outlen, "%s%c%s", data_dir, RT_PATH_SEP, defname && *defname ? defname : rt_game.default_save);
+    PlatFsInfo info;
+    return save || plat_fs_stat(out, &info) == noErr;
+}
+
 int plat_file_dialog(int save, const char *prompt, const char *defname, char *out, int outlen) {
     if (plat_headless || script_lines) {
-        snprintf(out, outlen, "%s%c%s", data_dir, RT_PATH_SEP, defname && *defname ? defname : rt_game.default_save);
-        return 1;
+        return scripted_file(save, defname, out, outlen);
     }
     char utf_prompt[1024], def_utf[1024], initfile[RT_PATH_MAX + 32], title[1024], filearg[RT_PATH_MAX + 32];
     mac_to_utf8(prompt ? prompt : "", utf_prompt, sizeof utf_prompt);
@@ -1937,9 +1954,8 @@ int plat_file_dialog(int save, const char *prompt, const char *defname, char *ou
         }
     }
     /* No dialog tool available: behave like a scripted/headless save in the data folder. */
-    snprintf(out, outlen, "%s%c%s", data_dir, RT_PATH_SEP, defname && *defname ? defname : rt_game.default_save);
     button = 0;
-    return 1;
+    return scripted_file(save, defname, out, outlen);
 }
 
 /* ---- input scripts ------------------------------------------------------------------------- */

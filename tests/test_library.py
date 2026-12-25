@@ -23,9 +23,10 @@ from centris.formats import archive, rsrc  # noqa: E402
 from centris.layout import Layout  # noqa: E402
 from centris.m68k import decode as m68k  # noqa: E402
 from centris.m68k import gen as m68k_gen  # noqa: E402
-from centris.m68k.analyze import Analysis, Function  # noqa: E402
+from centris.m68k.analyze import THINK_SWITCH_HELPERS, Analysis, Function  # noqa: E402
 from centris.m68k.emit import emit_function  # noqa: E402
 from centris.m68k.program import Program  # noqa: E402
+from centris.m68k.unpack import ciphered_lzss  # noqa: E402
 from centris.ppc.decode import decode as ppc_decode  # noqa: E402
 from centris.ppc.emit import emit_function as ppc_emit_function  # noqa: E402
 from centris.ppc.emit import fname as ppc_fname  # noqa: E402
@@ -100,9 +101,23 @@ class ConfigTest(unittest.TestCase):
             by_type, by_file = g.m68k.modules
             self.assertEqual((by_type.resource, by_type.ids, by_type.entries), ("DRVR", [5], [0, 8]))
             self.assertEqual((by_file.file, by_file.entries), (os.path.join(tmp, "driver.bin"), [0]))
-        for bad in ('entries = [0]', 'file = "a"\nresource = "DRVR"', 'file = "a"\nids = [1]', 'resource = "DRIVER"'):
+        for bad in ('entries = [0]', 'file = "a"\nresource = "DRVR"', 'file = "a"\nids = [1]', 'resource = "DRIVER"',
+                    'resource = "DRVR"\npacking = "zip"', 'file = "a"\npacking = "ciphered-lzss"'):
             with self.subTest(bad), tempfile.TemporaryDirectory() as tmp, self.assertRaises(config.ConfigError):
                 config.load(game_dir(tmp, MINIMAL + f"[[m68k.module]]\n{bad}\n"))
+
+    def test_packed_code_module(self):
+        code = b"\x4e\x71\x4e\x71" * 5 + b"\x4e\x75"
+        # four literals, a run of 16 from four bytes back, two literals
+        plain = bytes([0b01101111]) + code[:4] + struct.pack(">H", 13 << 12 | 0xFFC) + b"\x4e\x75"
+        packed, key = bytearray(plain[:3]), 56549
+        for p in plain[3:]:
+            packed.append(p ^ key >> 8)
+            key = (key + packed[-1]) * 52845 + 22719 & 0xFFFF
+        packed = struct.pack(">I", len(code)) + packed
+        self.assertEqual(ciphered_lzss(packed), code)
+        with self.assertRaises(ValueError):
+            ciphered_lzss(packed[:-1])
 
     def test_null_event_interval(self):
         for value in (0, 33, 1000):
@@ -166,7 +181,7 @@ class ConfigTest(unittest.TestCase):
 
     def test_screen_depth_is_validated(self):
         with tempfile.TemporaryDirectory() as tmp, self.assertRaises(config.ConfigError):
-            config.load(game_dir(tmp, MINIMAL + '[runtime]\nscreen_depth = 16\n'))
+            config.load(game_dir(tmp, MINIMAL + '[runtime]\nscreen_depth = 5\n'))
 
     def test_fixed_screen_size_is_parsed(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -2396,8 +2411,8 @@ class FarModelProgramTest(unittest.TestCase):
         struct.pack_into(">I", seg, 0x14, 0x58)
         struct.pack_into(">I", seg, 0x1C, 0x5E)
         seg[0x28:0x2A] = b"\x4e\x75"  # rts at the first byte after the far header
-        struct.pack_into(">I", seg, 0x30, 0x24)  # A5-relative reference
-        struct.pack_into(">I", seg, 0x34, 0x28)  # offset of the first routine from the segment start
+        struct.pack_into(">i", seg, 0x30, -0x24)  # A5-relative reference
+        struct.pack_into(">I", seg, 0x34, 0)  # the first routine, counted from the end of the header
         seg[0x58:0x5B] = bytes((0x18, 0, 0))     # first relocated longword at 0x30
         seg[0x5E:0x61] = bytes((0x1A, 0, 0))     # first relocated longword at 0x34
 
@@ -2424,11 +2439,11 @@ class FarModelProgramTest(unittest.TestCase):
         struct.pack_into(">I", seg, 0x14, 0x10030)
         struct.pack_into(">I", seg, 0x1C, 0x10040)
         # A5 stream: relocate 0x40, then use the two-byte form for the 0x1C0-byte gap to 0x200.
-        struct.pack_into(">I", seg, 0x40, 4)
-        struct.pack_into(">I", seg, 0x200, 8)
+        struct.pack_into(">i", seg, 0x40, -4)
+        struct.pack_into(">i", seg, 0x200, -8)
         seg[0x10030:0x10035] = bytes((0x20, 0x80, 0xE0, 0, 0))
         # PC stream: use the five-byte form for a first relocation at 0x10000.
-        struct.pack_into(">I", seg, 0x10000, 0x28)
+        struct.pack_into(">I", seg, 0x10000, 0)
         seg[0x10040:0x10047] = bytes((0, 0x80, 0x00, 0x80, 0x00, 0, 0))
         code0 = struct.pack(">IIII", 0, 0, 8, 0x20) + struct.pack(">HHI", 1, 0xA9F0, 0x28)
         fork = resource_fork([(b"CODE", 0, code0), (b"CODE", 1, bytes(seg))])
@@ -2437,7 +2452,7 @@ class FarModelProgramTest(unittest.TestCase):
         self.assertEqual(struct.unpack(">I", prog.segments[1].data[0x200:0x204])[0], layout.A5 - 8)
         self.assertEqual(struct.unpack(">I", prog.segments[1].data[0x10000:0x10004])[0], layout.CODE_BASE + 0x28)
 
-    def test_far_model_a5_relocations_distinguish_code_and_data_references(self):
+    def test_far_model_a5_relocations_add_a5_to_code_and_data_references(self):
         layout = Layout()
         seg = bytearray(0x100)
         seg[:2] = b"\xff\xff"
@@ -2446,8 +2461,8 @@ class FarModelProgramTest(unittest.TestCase):
         # A far intersegment call is JSR absolute-long. Its operand is relocated by adding A5.
         seg[0x28:0x2A] = b"\x4e\xb9"
         struct.pack_into(">I", seg, 0x2A, 0x2A)
-        # A far global-data operand is relocated by subtracting its positive offset from A5.
-        struct.pack_into(">I", seg, 0x34, 4)
+        # Global data lies below A5: the operand is a negative offset, relocated the same way.
+        struct.pack_into(">i", seg, 0x34, -4)
         seg[0x80:0x84] = bytes((0x15, 0x05, 0, 0))  # relocate 0x2A, then 0x34
         seg[0x90:0x92] = b"\0\0"
         code0 = struct.pack(">IIII", 0, 0, 16, 0x20)
@@ -2457,6 +2472,33 @@ class FarModelProgramTest(unittest.TestCase):
         prog = Program(fork, layout)
         self.assertEqual(struct.unpack(">I", prog.segments[1].data[0x2A:0x2E])[0], layout.A5 + 0x2A)
         self.assertEqual(struct.unpack(">I", prog.segments[1].data[0x34:0x38])[0], layout.A5 - 4)
+
+    def test_far_model_relocated_callback_address_is_recompiled(self):
+        layout = Layout()
+        seg = bytearray(0x60)
+        seg[:2] = b"\xff\xff"
+        struct.pack_into(">I", seg, 0x1C, 0x50)
+        seg[0x28:0x30] = bytes.fromhex("41f900000008 4e75")      # lea callback,a0; rts
+        seg[0x30:0x38] = bytes.fromhex("4e560000 4e5e 4e75")     # link a6,#0; unlk a6; rts
+        seg[0x50:0x53] = bytes((0x15, 0, 0))                     # relocate 0x2A
+        code0 = struct.pack(">IIII", 0, 0, 8, 0x20) + struct.pack(">HHI", 1, 0xA9F0, 0x28)
+        prog = Program(resource_fork([(b"CODE", 0, code0), (b"CODE", 1, bytes(seg))]), layout)
+        functions = Analysis(prog, switch_helpers={}).run()
+        self.assertIn(prog.segments[1].base + 0x30, functions)
+
+    def test_far_model_bootstrap_segment_is_skipped(self):
+        layout = Layout()
+        far = bytearray(0x30)
+        far[:2] = b"\xff\xff"
+        far[0x28:0x2A] = b"\x4e\x75"
+        near = b"\0\0\0\1" + bytes.fromhex("d0f809344ea800124e75")
+        code0 = struct.pack(">IIII", 0, 0, 24, 0x20)
+        code0 += struct.pack(">HHHH", 0, 0x3F3C, 2, 0xA9F0)
+        code0 += bytes.fromhex("0000ffff00000000")
+        code0 += struct.pack(">HHI", 1, 0xA9F0, 0x28)
+        fork = resource_fork([(b"CODE", 0, code0), (b"CODE", 1, bytes(far)), (b"CODE", 2, near)])
+        prog = Program(fork, layout)
+        self.assertEqual(prog.entry_point, prog.segments[1].base + 0x28)
 
     def test_far_model_a5_relocations_treat_jmp_tail_calls_as_code_references(self):
         layout = Layout()
@@ -2529,8 +2571,8 @@ class FarModelProgramTest(unittest.TestCase):
         seg[:2] = b"\xff\xff"
         struct.pack_into(">I", seg, 0x14, 0x100)
         struct.pack_into(">I", seg, 0x1C, 0x110)
-        struct.pack_into(">I", seg, 0x80, 4)
-        struct.pack_into(">I", seg, 0x40, 8)
+        struct.pack_into(">i", seg, 0x80, -4)
+        struct.pack_into(">i", seg, 0x40, -8)
         # First relocation at 0x80, then a five-byte delta of -0x40 back to 0x40.
         seg[0x100:0x108] = bytes((0x40, 0, 0xFF, 0xFF, 0xFF, 0xE0, 0, 0))
         seg[0x110:0x112] = b"\0\0"
@@ -2621,6 +2663,50 @@ int main(void) {
     }
     puts("generated far model ok");
     return 0;
+}
+'''
+        compile_and_run_c(source)
+
+
+class LongDivideTest(unittest.TestCase):
+    def test_long_divides_and_multiplies(self):
+        source = r'''
+#include <stdio.h>
+#include <stdint.h>
+#include "cpu.h"
+
+CPU cpu;
+static uint8_t backing[64];
+uint8_t *mem = backing;
+#if !RT_CPU_PPC
+uint32_t rt_addr_mask = ADDR_MASK_24;
+#endif
+void rt_fatal_at(uint32_t pc, const char *msg) { printf("%X %s", pc, msg); }
+
+static int failures;
+static void check(int line, uint32_t d0, uint32_t d1, int n, int z, int v) {
+    if (cpu.d[0] == d0 && cpu.d[1] == d1 && !!cpu.n == n && !!cpu.z == z && !!cpu.v == v && !cpu.c) return;
+    printf("line %d: d0 %X d1 %X n%d z%d v%d", line, cpu.d[0], cpu.d[1], cpu.n, cpu.z, cpu.v);
+    failures++;
+}
+#define SET(a, b) (cpu.d[0] = (uint32_t)(a), cpu.d[1] = (uint32_t)(b), cpu.c = 1)
+
+int main(void) {
+    /* divsl.l #10,d1:d0 leaves the remainder in d1 */
+    SET(-57, 9);          div_long(0, 0x0801, 10);      check(__LINE__, (uint32_t)-5, (uint32_t)-7, 1, 0, 0);
+    /* divu.l #10,d0 */
+    SET(0xFFFFFFFF, 9);   div_long(0, 0x0000, 10);      check(__LINE__, 0x19999999, 9, 0, 0, 0);
+    /* divu.l #16,d1:d0 divides 64 bits, and leaves both registers alone when the quotient does not fit */
+    SET(0x23, 1);         div_long(0, 0x0401, 16);      check(__LINE__, 0x10000002, 3, 0, 0, 0);
+    SET(0x23, 16);        div_long(0, 0x0401, 16);      check(__LINE__, 0x23, 16, 0, 0, 1);
+    SET(0x80000000, 5);   div_long(0, 0x0800, 0xFFFFFFFF); check(__LINE__, 0x80000000, 5, 0, 0, 1);
+    SET(0, 5);            div_long(0, 0x0801, 0xFFFFFFFF); check(__LINE__, 0, 0, 0, 1, 0);
+    /* muls.l #-2,d0 and mulu.l #-2,d1:d0 */
+    SET(3, 9);            mul_long(0x0800, 0xFFFFFFFE); check(__LINE__, (uint32_t)-6, 9, 1, 0, 0);
+    SET(0x10000, 9);      mul_long(0x0000, 0x10000);    check(__LINE__, 0, 9, 0, 1, 1);
+    SET(3, 9);            mul_long(0x0401, 0xFFFFFFFE); check(__LINE__, 0xFFFFFFFA, 2, 0, 0, 0);
+    SET(3, 9);            mul_long(0x0C01, 0xFFFFFFFE); check(__LINE__, 0xFFFFFFFA, 0xFFFFFFFF, 1, 0, 0);
+    return failures;
 }
 '''
         compile_and_run_c(source)
@@ -3397,6 +3483,38 @@ class M68kAnalysisTest(unittest.TestCase):
         code[0x0A:0x0A + 2 * len(words)] = b"".join(struct.pack(">H", w) for w in words)
         functions = Analysis(self.FlatProgram(base, code), switch_helpers={}).run()
         return functions[base].jump_tables.get(base + 0x06), base + 0x0A, functions[base]
+
+    def test_long_jump_table_placed_after_the_jump(self):
+        # cmpi.l #2,d0; bgt default; add.l d0,d0; move.w table(pc,d0.l),d0; jmp base(pc,d0.w)
+        # with the entries counted from base, two bytes before the table.
+        base = 0x20000
+        code = bytearray(b"\x4e\x75" * 0x40)
+        code[0x00:0x12] = bytes.fromhex("0c8000000002 6e20 d080 303b0806 4efb0000")
+        code[0x12:0x18] = struct.pack(">HHH", 0x08, 0x10, 0x18)
+        functions = Analysis(self.FlatProgram(base, code), switch_helpers={}).run()
+        targets = [base + 0x10 + n for n in (0x08, 0x10, 0x18)]
+        self.assertEqual(functions[base].jump_tables, {base + 0x0E: targets})
+
+    def test_switch_helpers_are_found_by_their_code(self):
+        # move.w 4(a7),d0; jsr stub(pc); count 1: case 7, default.  stub: jmp helper(pc)
+        helper = THINK_SWITCH_HELPERS["swtw"]
+        code = bytes.fromhex("302f0004 4eba0016 0001 0008 0007 0006 0000 4e75 4e75 4e75 4e71 4e71")
+        code += bytes.fromhex("4efa0004 4e71") + helper
+        code0 = struct.pack(">IIII", 0, 0, 8, 0x20) + struct.pack(">HHHH", 0, 0x3F3C, 1, 0xA9F0)
+        prog = Program(resource_fork([(b"CODE", 0, code0), (b"CODE", 1, b"\0\0\0\1" + code)]), Layout())
+        an = Analysis(prog)
+        base = prog.segments[1].base + 4
+        self.assertEqual(an.switch_helpers, {base + 28: "swtw", base + 34: "swtw"})
+        f = an.run()[base]
+        self.assertEqual(f.switches[base + 4], ("swtw", [(7, base + 18)], base + 20, None))
+
+    def test_jump_with_a_constant_scaled_index_tells_the_processor(self):
+        # lea table(pc),a0; movea.w #2,a1; jmp -2(a0,a1.w*2): a 68020 lands on table + 2.
+        base = 0x20000
+        code = bytearray(b"\x4e\x75" * 0x20)
+        code[0x00:0x0C] = bytes.fromhex("41fa000a 327c0002 4ef092fe")
+        functions = Analysis(self.FlatProgram(base, code), switch_helpers={}).run()
+        self.assertEqual(functions[base].jump_tables, {base + 0x08: [base + 0x0E]})
 
     def test_pc_indexed_jump_table_without_a_bound_ends_at_its_first_case(self):
         targets, table, f = self.unbounded_jump_table([0x0C, 0x0C, 0, 0, 0x1E, 0x2E])

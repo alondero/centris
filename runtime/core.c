@@ -341,8 +341,8 @@ int rt_main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--scale") && i + 1 < argc) scale = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--data-dir") && i + 1 < argc) plat_set_data_dir(argv[++i]);
         else if (!strcmp(argv[i], "--screen") && i + 1 < argc) {
-            if (sscanf(argv[++i], "%dx%d", &screen_w, &screen_h) != 2 || screen_w < 640 || screen_h < 480) {
-                fprintf(stderr, "--screen needs WIDTHxHEIGHT, at least 640x480\n");
+            if (sscanf(argv[++i], "%dx%d", &screen_w, &screen_h) != 2 || screen_w < 512 || screen_h < 342) {
+                fprintf(stderr, "--screen needs WIDTHxHEIGHT, at least 512x342\n");
                 return 2;
             }
             screen_fixed = true;

@@ -716,15 +716,7 @@ static void t_FindDialogItem(uint32_t op) {
     }
     ret_w((uint16_t)found);
 }
-#define TE_DEST 0
 #define TE_VIEW 8
-static void t_TEScroll(uint32_t op) {
-    (void)op;
-    uint32_t h = pop_l();
-    int16_t dv = pop_w(), dh = pop_w();
-    uint32_t p = deref(h);
-    wr_rect(p + TE_DEST, rect_offset(rd_rect(p + TE_DEST), dh, dv));
-}
 extern void t_TENew(uint32_t op);
 static void t_TEStylNew(uint32_t op) { t_TENew(op); }
 
@@ -901,7 +893,6 @@ void extras_register(void) {
     TB(0xA8D0, t_UnpackBits);
     TB(0xA8B5, t_TextDispatch);
     TB(0xA984, t_FindDialogItem);
-    TB(0xA9DD, t_TEScroll);
     TB(0xA83E, t_TEStylNew);
     TB(0xA96E, t_Dequeue);
     TB(0xA96F, t_Enqueue);

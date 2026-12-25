@@ -99,7 +99,7 @@ everything is. `centris/layout.py` is the single source; it writes `layout.h`.
 | screen | `0x100000` | the default 640×480 32-bit screen pixels |
 | heap | `0x240000` | the application heap (`NewHandle`, `NewPtr`) |
 | stack, A5 world | `0xEFFF00`, `0xF00000` | the stack; 68k globals below A5 and the jump table above it |
-| pixel arena | `0x1000000`+ | display pages and per-window pixel buffers, sized by mode, depth and window rect, outside the 24-bit space |
+| pixel arena | `0x1000000`+ | per-window pixel buffers, and display pages too large for the screen area, outside the 24-bit space |
 
 A program with more code than fits before SYS gets the later areas moved up automatically
 (`Layout.fit_code`).
@@ -115,8 +115,9 @@ monochrome attribute respected), and the QuickDraw GDevice list exposes the mode
 or depth reallocates the display pages and resamples existing windows' buffers into the new
 depth.
 
-Display pages live in the pixel arena (`pixels.c`); double buffering keeps a front page and a
-draw page. `display_flip()` queues a swap that runs on the next 60 Hz tick while vblank locking
+Display pages live in the screen area below 16 MB while they fit there, since programs that draw on
+the screen themselves often use 24-bit addresses, and otherwise in the pixel arena (`pixels.c`).
+Double buffering keeps a front page and a draw page. `display_flip()` queues a swap that runs on the next 60 Hz tick while vblank locking
 is on (the default); `display_flip_now()` swaps immediately, and disabling double buffering
 copies the draw page to the front. A game can fix the simulated Mac screen size with
 `[runtime] screen = "640x480"`; otherwise the screen fills the desktop work area at the chosen
@@ -124,7 +125,9 @@ scale. A visible frontmost window whose content fills the display, or fills it b
 20-pixel Macintosh menu bar, is presented full-screen: it shares the display draw page rather
 than owning a separate buffer, and the host shows it borderless, scaled to fit the work area,
 keeping the native menu bar reachable. The whole page is shown, so a window that starts below the
-menu bar has the page's top rows above its content.
+menu bar has the page's top rows above its content. Before each present the host compares
+the page with what it last showed (`wm_screen_written`), so a program that writes to screen memory
+without calling QuickDraw is seen too.
 
 The menus themselves are native, so the Mac menu bar's strip on the page carries no titles.
 `DrawMenuBar` and `InvalMenuBar` paint it white with a black line along the bottom, over anything
@@ -135,7 +138,8 @@ Indexed surfaces decode through the device colour table, so installing or animat
 changes the displayed colours without a redraw. The Palette Manager (`palette.c`) implements
 `NewPalette`, `SetPalette`, `GetPalette`, `ActivatePalette`, `AnimateEntry`, `AnimatePalette`,
 entry colours and the 68k Palette Manager traps; `PaletteDispatch` covers `SetDepth` and
-`HasDepth`.
+`HasDepth`. `GetNewCWindow` attaches the `'pltt'` resource with the template's id, and colour
+windows without a palette use the default one: that of window -1, else `'pltt'` 0.
 
 The host layer shows each Mac window as a real native window, scaled by an integer factor, and
 the Mac menu bar as a real native menu bar (in-window on Linux), kept reachable while the main

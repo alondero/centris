@@ -19,6 +19,7 @@
 #include <SDL_syswm.h>
 #endif
 #include "wm.h"
+#include "pixels.h"
 
 bool plat_headless;
 static int scale = 2;
@@ -658,15 +659,11 @@ static void restyle(HostWin *hw) {
     place(hw);
 }
 
-/* Window and display pixels live in the pixel arena past the 24-bit Mac address space; address
- * them directly instead of masking with ADDR_MASK. Returns NULL when the span is out of range. */
+/* The rows of a window's own buffer or display page, NULL when the span is out of range. */
 static const uint8_t *host_pixel_base(HostWin *hw, int depth, int *row_bytes) {
     int rb = display_pixmap_row_bytes(hw->pw, depth);
-    if (!hw->pixels || hw->pixels < LAYOUT_PIXELS_START || hw->pixels >= LAYOUT_PIXELS_END) return NULL;
-    uint64_t len = (uint64_t)(uint32_t)rb * (uint64_t)hw->ph;
-    if (len > (uint64_t)(LAYOUT_PIXELS_END - hw->pixels)) return NULL;
     *row_bytes = rb;
-    return mem + hw->pixels;
+    return px_span(hw->pixels, (uint64_t)(uint32_t)rb * (uint64_t)hw->ph);
 }
 
 #if HOST_BACKEND_SDL
@@ -1503,8 +1500,9 @@ static void choose_screen_size(void) {
             screen_h = (wa.bottom - wa.top) / scale;
         }
     }
-    if (screen_w < 640) screen_w = 640;
-    if (screen_h < 480) screen_h = 480;
+    int least_w = screen_fixed ? 512 : 640, least_h = screen_fixed ? 342 : 480;
+    if (screen_w < least_w) screen_w = least_w;
+    if (screen_h < least_h) screen_h = least_h;
     if (screen_w > 4095) screen_w = 4095;
     if (screen_h > 4095) screen_h = 4095;
 }
@@ -1573,8 +1571,20 @@ void plat_shutdown(void) {
 #endif
 }
 
+/* Look for drawing done straight into screen memory, at most once a frame. */
+static void note_screen_writes(void) {
+    static DWORD last;
+    DWORD now = GetTickCount();
+    if (now - last < 15) return;
+    last = now;
+    if (!wm_screen_written()) return;
+    for (int i = 0; i < MAXHOST; i++)
+        if (hosts[i].hwnd && hosts[i].fullscreen) hosts[i].dirty = 1;
+}
+
 void plat_present(void) {
     if (plat_headless) return;
+    note_screen_writes();
     int presented = 0;
     for (int i = 0; i < MAXHOST; i++) {
         HostWin *hw = &hosts[i];
@@ -1700,10 +1710,17 @@ int plat_alert(int type, const char *title, const char *text,
 
 static char **script_lines;
 
+/* The answer when nobody can be asked: the suggested or default name in the data folder. As in
+ * the dialog, only a file that exists can be opened; otherwise it counts as cancelled. */
+static int scripted_file(int save, const char *defname, char *out, int outlen) {
+    snprintf(out, outlen, "%s\\%s", data_dir, defname && *defname ? defname : rt_game.default_save);
+    PlatFsInfo info;
+    return save || plat_fs_stat(out, &info) == noErr;
+}
+
 int plat_file_dialog(int save, const char *prompt, const char *defname, char *out, int outlen) {
     if (plat_headless || script_lines) {
-        snprintf(out, outlen, "%s\\%s", data_dir, defname && *defname ? defname : rt_game.default_save);
-        return 1;
+        return scripted_file(save, defname, out, outlen);
     }
     OPENFILENAMEA ofn;
     memset(&ofn, 0, sizeof ofn);

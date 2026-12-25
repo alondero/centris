@@ -620,30 +620,10 @@ class FuncEmitter:
             v = self.read(s, sz, out)
             ty = "int16_t" if sz == 2 else "int32_t"
             out.append(f"if (({ty})D({d.reg}) < 0 || ({ty})D({d.reg}) > ({ty}){v}) rt_fatal_at({self.ax(ins.addr)}, \"CHK\");")
-        elif op in ("divl", "mull"):
-            ext = ins.extra
-            divisor = self.read(s, 4, out)
-            # 32-bit-result MULx.L/DIVx.L: the destination register is the Dq field (bits 14-12).
-            rd = (ext >> 12) & 7
-            is_signed = (ext & 0x800) != 0
-            if op == "divl":
-                if is_signed:
-                    out.append(f"if (!{divisor}) rt_fatal_at({self.ax(ins.addr)}, \"division by zero\");")
-                    out.append(f"{{ int64_t dv = (int64_t)(int32_t)D({rd}) / (int32_t){divisor}; "
-                               f"D({rd}) = (uint32_t)dv; cpu.n = (int32_t)D({rd}) < 0; cpu.z = D({rd}) == 0; cpu.v = 0; cpu.c = 0; }}")
-                else:
-                    out.append(f"if (!{divisor}) rt_fatal_at({self.ax(ins.addr)}, \"division by zero\");")
-                    out.append(f"{{ uint64_t dv = (uint64_t)D({rd}) / {divisor}; "
-                               f"D({rd}) = (uint32_t)dv; cpu.n = (int32_t)D({rd}) < 0; cpu.z = D({rd}) == 0; cpu.v = dv > 0xFFFFFFFFu; cpu.c = 0; }}")
-                out.append(f"log32(D({rd}));")
-            else:
-                if is_signed:
-                    out.append(f"{{ int64_t m = (int64_t)(int32_t)D({rd}) * (int32_t){divisor}; "
-                               f"D({rd}) = (uint32_t)m; cpu.n = (int32_t)D({rd}) < 0; cpu.z = D({rd}) == 0; cpu.v = m != (int64_t)(int32_t)D({rd}); cpu.c = 0; }}")
-                else:
-                    out.append(f"{{ uint64_t m = (uint64_t)D({rd}) * {divisor}; "
-                               f"D({rd}) = (uint32_t)m; cpu.n = (int32_t)D({rd}) < 0; cpu.z = D({rd}) == 0; cpu.v = m > 0xFFFFFFFFu; cpu.c = 0; }}")
-                out.append(f"log32(D({rd}));")
+        elif op == "divl":
+            out.append(f"div_long({self.ax(ins.addr)}, 0x{ins.extra:X}u, {self.read(s, 4, out)});")
+        elif op == "mull":
+            out.append(f"mul_long(0x{ins.extra:X}u, {self.read(s, 4, out)});")
         elif op in tuple(FPU_MONADIC.values()) + tuple(FPU_DYADIC.values()) + ("fsincos", "ftst"):
             self.fpu_general(ins, out)
         elif op == "fmovecr":

@@ -26,6 +26,17 @@ class Function:
         return {self.entry} | self.branch_targets | self.return_points
 
 
+THINK_SWITCH_HELPERS = {
+    # movea.l (a7)+,a0; move.w (a0)+,d1; loop: move.w (a0)+,d2; cmp (a0)+,d0; dbeq d1,loop;
+    # tst.w d2; beq *; jmp d(a0,d2.w)
+    "swtw": bytes.fromhex("205f 3218 3418 b058 57c9fffa 4a42 67fe 4ef020fc"),
+    "swtl": bytes.fromhex("205f 3218 3418 b098 57c9fffa 4a42 67fe 4ef020fa"),
+    # movea.l (a7)+,a0; move.w (a0)+,d1; move.w (a0)+,d2; cmp.w d2,d0; bgt default; sub.w d1,d0;
+    # blt default; add.w d0,d0; lea 2(a0,d0.w),a0; default: move.w (a0),d0; beq *; jmp 0(a0,d0.w)
+    "swtr": bytes.fromhex("205f 3218 3418 b042 6e0a 9041 6d06 d040 41f00002 3010 67fe 4ef00000"),
+}
+
+
 class Analysis:
     def __init__(self, prog, switch_helpers=None, extra_entries=()):
         self.prog = prog
@@ -33,11 +44,35 @@ class Analysis:
         if switch_helpers is None:
             switch_helpers = AZTEC_SWITCH_HELPERS if prog.aztec else {}
         c1 = prog.segments[1].base if 1 in prog.segments else 0
-        self.switch_helpers = {c1 + off: kind for off, kind in switch_helpers.items()}
+        self.switch_helpers = self.find_switch_helpers()
+        self.switch_helpers.update({c1 + off: kind for off, kind in switch_helpers.items()})
         self.extra_entries = tuple(extra_entries)
         self.functions = {}
-        self.weak_candidates = set()
+        # Relocated references include callbacks whose address the code only stores.
+        self.weak_candidates = set(getattr(prog, "code_references", ()))
         self.nonreturning = set()
+
+    def find_switch_helpers(self):
+        """The switch helpers THINK C links into every program and definition function it builds,
+        found by their code. Calls reach them directly or through a table of jumps."""
+        found = {}
+        for seg in getattr(self.prog, "_all_segments", ()):
+            data = bytes(seg.data)
+            for kind, code in THINK_SWITCH_HELPERS.items():
+                at = data.find(code)
+                while at >= 0:
+                    found[seg.base + at] = kind
+                    at = data.find(code, at + 2)
+            if not found:
+                continue
+            at = data.find(b"\x4e\xfa")                      # jmp helper(pc)
+            while at >= 0:
+                if not at & 1 and at + 4 <= len(data):
+                    kind = found.get(seg.base + at + 2 + s16(data[at + 2] << 8 | data[at + 3]))
+                    if kind:
+                        found[seg.base + at] = kind
+                at = data.find(b"\x4e\xfa", at + 1)
+        return found
 
     def module_at(self, addr):
         """The code module holding `addr`, or None for the program's own code."""
@@ -195,7 +230,10 @@ class Analysis:
 
     def pc_index_jump_table(self, jmp_addr, ea):
         """Recognise cmp.w #N,Dn ; bhi default ; add.w Dn,Dn ;
-        move.w table(pc,Dn),Dn ; jmp table(pc,Dn), with or without the bounds check."""
+        move.w table(pc,Dn),Dn ; jmp table(pc,Dn), with or without the bounds check.
+
+        MPW C places the table two bytes further on, right after the jump, while its entries
+        still count from the jump's own base, and it may check and double the index as a long."""
         if ea.mode != "pci" or ea.xscale != 1 or not ea.xreg or not ea.xreg.startswith("d"):
             return None
 
@@ -209,13 +247,13 @@ class Analysis:
         load = dec(jmp_addr - 4)
         if not (load and load.addr + load.length == jmp_addr
                 and load.op == "move" and load.sz == 2
-                and load.src.mode == "pci" and load.src.addr == ea.addr
+                and load.src.mode == "pci" and load.src.addr in (ea.addr, ea.addr + 2)
                 and load.src.xreg == ea.xreg and load.src.xscale == ea.xscale
                 and load.dst.mode == "dn" and load.dst.reg == dreg):
             return None
         double = dec(load.addr - 2)
         if not (double and double.addr + double.length == load.addr
-                and double.op == "add" and double.sz == 2
+                and double.op == "add" and double.sz in (2, 4)
                 and double.src.mode == "dn" and double.dst.mode == "dn"
                 and double.src.reg == dreg and double.dst.reg == dreg):
             return None
@@ -224,21 +262,22 @@ class Analysis:
         for blen in (2, 4):
             br = dec(double.addr - blen)
             if not (br and br.addr + br.length == double.addr
-                    and br.op == "bcc" and br.cond in ("hi", "cc")):
+                    and br.op == "bcc" and br.cond in ("hi", "cc", "gt", "ge")):
                 continue
-            cmpins = dec(br.addr - 4)
+            size = double.sz
+            cmpins = dec(br.addr - 2 - size)
             if (cmpins and cmpins.addr + cmpins.length == br.addr
-                    and cmpins.op == "cmp" and cmpins.sz == 2
+                    and cmpins.op == "cmp" and cmpins.sz == size
                     and cmpins.src.mode == "imm"
                     and cmpins.dst.mode == "dn" and cmpins.dst.reg == dreg):
                 bound = cmpins.src.imm
-                # BHI branches out when index > bound, making bound itself valid;
-                # BCC/BHS branches out when index >= bound, so bound is one past the end.
-                count = bound + 1 if br.cond == "hi" else bound
+                # BHI/BGT branch out when index > bound, making bound itself valid;
+                # BCC/BGE branch out when index >= bound, so bound is one past the end.
+                count = bound + 1 if br.cond in ("hi", "gt") else bound
                 break
-        table = ea.addr
+        table, base = load.src.addr, ea.addr
         if bound is None:
-            return self.unbounded_pc_index_table(table)
+            return self.unbounded_pc_index_table(table, base)
         if bound > 1024 or count is None or count <= 0:
             return None
         targets = []
@@ -246,14 +285,15 @@ class Analysis:
             word = self.prog.read16(table + 2 * i)
             if word is None:
                 return None
-            target = (table + s16(word)) & 0xFFFFFFFF
+            target = (base + s16(word)) & 0xFFFFFFFF
             if self.prog.segment_at(target) is None:
                 return None
             targets.append(target)
         return targets
 
-    def unbounded_pc_index_table(self, table):
+    def unbounded_pc_index_table(self, table, base=None):
         """Targets of a compact table with no bounds check: its entries run up to the lowest case body.
+        They count from `base`, by default the table itself.
 
         A zero entry marks an unused case. Returns None when the entries do not fit that shape."""
         targets, end, a = [], None, table
@@ -263,7 +303,7 @@ class Analysis:
                 return None
             off = s16(word)
             if off:
-                target = table + off
+                target = (table if base is None else base) + off
                 if off < 0 or off & 1 or self.prog.segment_at(target) is None:
                     return None
                 targets.append(target)
@@ -337,6 +377,24 @@ class Analysis:
             return None
         index = s32(prev.src.imm) if ea.xlong else s16(prev.src.imm & 0xFFFF)
         target = (ea.addr + index * ea.xscale) & 0xFFFFFFFF
+        return target if self.prog.segment_at(target) else None
+
+    def constant_index_target(self, jmp_addr, ea):
+        """Recognise a jump whose base and index were both just loaded:
+             lea table(pc),An ; movea.w #index,Am ; jmp d(An,Am.w*scale)
+        Libraries use it to tell processors apart: a 68000 ignores the scale."""
+        if ea.mode != "idx" or ea.full or not ea.xreg or not ea.xreg.startswith("a"):
+            return None
+        try:
+            index, lea = self.dec.decode(jmp_addr - 4), self.dec.decode(jmp_addr - 8)
+        except DecodeError:
+            return None
+        if not (index.op == "movea" and index.length == 4 and index.src.mode == "imm"
+                and index.dst.mode == "an" and index.dst.reg == int(ea.xreg[1:]) != ea.reg
+                and lea.op == "lea" and lea.length == 4 and lea.src.mode == "pcd"
+                and lea.dst.mode == "an" and lea.dst.reg == ea.reg):
+            return None
+        target = (lea.src.addr + ea.disp + s16(index.src.imm & 0xFFFF) * ea.xscale) & 0xFFFFFFFF
         return target if self.prog.segment_at(target) else None
 
     # ---- non-return propagation ---------------------------------------------------
@@ -642,6 +700,9 @@ class Analysis:
                             targets = self.pc_index_jump_table(a, ins.dst)
                     if not targets and ins.dst.mode == "pci":
                         constant = self.constant_pc_index_target(a, ins.dst)
+                        targets = [constant] if constant is not None else None
+                    if not targets and ins.dst.mode == "idx":
+                        constant = self.constant_index_target(a, ins.dst)
                         targets = [constant] if constant is not None else None
                     if targets:
                         f.jump_tables[a] = targets

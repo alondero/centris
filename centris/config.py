@@ -9,6 +9,7 @@ import tomllib
 from dataclasses import dataclass, field
 
 from .m68k.program import Patch
+from .m68k.unpack import PACKINGS
 
 
 class ConfigError(Exception):
@@ -32,6 +33,7 @@ class CodeModule:
     resource: str | None = None     # or a type of resource in the application
     ids: list | None = None         # of that type: only these ids (None: all)
     entries: list = field(default_factory=lambda: [0])
+    packing: str | None = None      # how a resource is packed (a key of m68k.unpack.PACKINGS)
 
 
 @dataclass
@@ -109,16 +111,18 @@ def _modules(items, game_dir):
     out = []
     for i, item in enumerate(items):
         at = f"[[m68k.module]][{i}]"
-        _check_keys(item, {"file", "resource", "ids", "entries"}, at)
+        _check_keys(item, {"file", "resource", "ids", "entries", "packing"}, at)
         if ("file" in item) == ("resource" in item):
             raise ConfigError(f"{at}: needs either 'file' or 'resource'")
         if "ids" in item and "resource" not in item:
             raise ConfigError(f"{at}: 'ids' goes with 'resource'")
         if "resource" in item and len(item["resource"]) != 4:
             raise ConfigError(f"{at}: a resource type has four characters")
+        if "packing" in item and ("resource" not in item or item["packing"] not in PACKINGS):
+            raise ConfigError(f"{at}: 'packing' goes with 'resource' and is one of {', '.join(PACKINGS)}")
         out.append(CodeModule(os.path.join(game_dir, item["file"]) if "file" in item else None,
                               item.get("resource"), [int(n) for n in item["ids"]] if "ids" in item else None,
-                              [int(e) for e in item.get("entries", [0])]))
+                              [int(e) for e in item.get("entries", [0])], item.get("packing")))
     return out
 
 
@@ -185,8 +189,8 @@ def load(path):
         raise ConfigError("[runtime] backend must be \"auto\", \"win32\" or \"sdl2\"")
 
     screen_depth = int(r.get("screen_depth", 32))
-    if screen_depth not in (8, 32):
-        raise ConfigError("[runtime] screen_depth must be 8 or 32")
+    if screen_depth not in (1, 2, 4, 8, 16, 32):
+        raise ConfigError("[runtime] screen_depth must be 1, 2, 4, 8, 16 or 32")
     null_event_ms = int(r.get("null_event_ms", 0))
     if not 0 <= null_event_ms <= 1000:
         raise ConfigError("[runtime] null_event_ms must be between 0 and 1000")
@@ -198,8 +202,8 @@ def load(path):
         if not match:
             raise ConfigError('[runtime] screen must be "WIDTHxHEIGHT", e.g. "640x480"')
         screen_w, screen_h = int(match.group(1)), int(match.group(2))
-        if not (640 <= screen_w <= 4095 and 480 <= screen_h <= 4095):
-            raise ConfigError("[runtime] screen must be between 640x480 and 4095x4095")
+        if not (512 <= screen_w <= 4095 and 342 <= screen_h <= 4095):
+            raise ConfigError("[runtime] screen must be between 512x342 and 4095x4095")
         screen = (screen_w, screen_h)
 
     m = raw.get("m68k", {})

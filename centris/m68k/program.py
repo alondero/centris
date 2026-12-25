@@ -15,6 +15,7 @@ import struct
 from ..formats import rsrc
 from . import flatload
 from .decode import DecodeError, Decoder, s16
+from .unpack import PACKINGS
 
 
 class Segment:
@@ -84,6 +85,7 @@ class Program:
         self.above_a5, self.below_a5, self.jt_len, self.jt_off = struct.unpack(">IIII", jt0[:16])
 
         self.segments = {}
+        self.code_references = set()    # addresses in their own segment that far segments hold
         far_segments = []
         base = layout.CODE_BASE
         for num in sorted(k for k in code if k != 0):
@@ -158,12 +160,28 @@ class Program:
             if not self.jt:
                 raise ValueError("empty jump table")
             self.jt_by_call = {c: t for _, c, t, _ in self.jt}
-            self.entry_point = self.jt[0][2]
-            jt_a5_offsets = {(c - self.a5) & 0xFFFFFFFF for _, c, _, _ in self.jt}
+            self.entry_point = self._skip_bootstrap(self.jt)
             for seg in far_segments:
-                self._apply_far_relocations(seg, jt_a5_offsets)
+                self._apply_far_relocations(seg)
 
         self._apply_patches(patches)
+
+    # adda.w CurJTOffset,a0 ; jsr $12(a0): how the 32-bit bootstrap starts the program.
+    BOOTSTRAP_CALL = bytes.fromhex("d0f809344ea80012")
+
+    def _skip_bootstrap(self, jt):
+        """The program's first routine.
+
+        MPW links far-model programs with a small near-model segment that runs first, patches
+        _LoadSeg and _UnloadSeg so that older systems can load far segments, and then calls the
+        jump-table entry after the far-model marker. All segments are already loaded here, so
+        that entry is where the program starts."""
+        index, _, target, num = jt[0]
+        if index == 0 and self.BOOTSTRAP_CALL in self.segments[num].data:
+            for i, _, main, _ in jt:
+                if i == 2:
+                    return main
+        return target
 
     def _load_modules(self, specs):
         """Code modules named in game.toml: files, or resources of the application."""
@@ -182,6 +200,8 @@ class Program:
                          if spec.ids is None or rid in spec.ids]
                 if not found:
                     raise ValueError(f"code module: the application has no matching '{spec.resource}' resource")
+                if spec.packing:
+                    found = [(name, PACKINGS[spec.packing](data)) for name, data in found]
             for name, data in found:
                 out.append(Module(len(out), name, data, spec.entries))
         return out
@@ -329,21 +349,19 @@ class Program:
                 raise ValueError(f"CODE {num}: {kind} relocation target {offset:x} is outside the segment")
             out.append(offset)
 
-    def _apply_far_relocations(self, seg, jt_a5_offsets):
+    def _apply_far_relocations(self, seg):
         data = seg.data
+        # Both streams hold offsets the loader adds the base to; the linker leaves references below
+        # A5 (global data) negative and references above it (the jump table) positive. References
+        # into the segment itself count from the end of the header.
         for off in self._decode_far_relocations(data, struct.unpack(">I", data[0x14:0x18])[0], seg.num, "A5"):
             old = struct.unpack(">I", data[off:off + 4])[0]
-            # Apple's format documentation gives opposite polarities for jump-table and
-            # global-data A5 references, but not the discriminator used by _LoadSeg.  An
-            # absolute-long JSR or JMP (a tail call) to a known jump-table offset is the
-            # reliable in-band sign of the former; the remaining references are treated as
-            # global data.
-            is_jt_jsr = off >= 2 and bytes(data[off - 2:off]) in (b"\x4e\xb9", b"\x4e\xf9") and old in jt_a5_offsets
-            new = old + self.a5 if is_jt_jsr else self.a5 - old
-            data[off:off + 4] = struct.pack(">I", new & 0xFFFFFFFF)
+            data[off:off + 4] = struct.pack(">I", (old + self.a5) & 0xFFFFFFFF)
         for off in self._decode_far_relocations(data, struct.unpack(">I", data[0x1C:0x20])[0], seg.num, "PC"):
             old = struct.unpack(">I", data[off:off + 4])[0]
-            data[off:off + 4] = struct.pack(">I", (old + seg.base) & 0xFFFFFFFF)
+            target = (old + seg.code_base) & 0xFFFFFFFF
+            data[off:off + 4] = struct.pack(">I", target)
+            self.code_references.add(target)
         data[0x18:0x1C] = struct.pack(">I", self.a5)
         data[0x20:0x24] = struct.pack(">I", seg.base)
 
