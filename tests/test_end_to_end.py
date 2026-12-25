@@ -1,0 +1,95 @@
+"""Whole programs through the recompiler, the compiler and the runtime: `centris new`, `survey`,
+`build` and a scripted headless run, for both CPUs, with exact pictures.
+
+    python -m unittest discover -s tests -v
+"""
+import contextlib
+import io
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+from centris import build, cli, config  # noqa: E402
+from centris.render import read_bmp  # noqa: E402
+from tests import sample_programs  # noqa: E402
+
+SCRIPT = """wait 60
+screenshot before.bmp
+click 300 225
+wait 30
+screenshot after.bmp
+key return
+wait 600
+screenshot still_running.bmp
+quit
+"""
+
+
+class EndToEnd:
+    """The steps for one CPU; the subclasses say which program."""
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            build.find_gcc()
+        except build.BuildError as e:
+            raise unittest.SkipTest(str(e)) from e
+        tmp = tempfile.TemporaryDirectory(prefix="centris-end-to-end-")
+        cls.addClassCleanup(tmp.cleanup)
+        cls.dir = os.path.join(tmp.name, "sample")
+        source = os.path.join(tmp.name, "sample.dsk")
+        with open(source, "wb") as f:
+            f.write(cls.program())
+        cls.log = io.StringIO()
+        with contextlib.redirect_stdout(cls.log), contextlib.redirect_stderr(cls.log):
+            for command in (["new", cls.dir, "--name", "Sample", "--source", source], ["survey", cls.dir], ["build", cls.dir]):
+                if cli.main(command):
+                    raise AssertionError(f"centris {command[0]} failed\n{cls.log.getvalue()}")
+        with open(os.path.join(cls.dir, "script.txt"), "w", encoding="utf-8") as f:
+            f.write(SCRIPT)
+        cls.run_result = subprocess.run(
+            [config.load(cls.dir).exe_path, "--headless", "--script", "script.txt", "--screen", "640x480", "--data-dir", "data"],
+            cwd=cls.dir, capture_output=True, text=True, timeout=60)
+
+    def assert_picture(self, name, expected):
+        image = read_bmp(os.path.join(self.dir, name))
+        self.assertEqual((image.width, image.height), sample_programs.SCREEN)
+        wrong = [i // 3 for i in range(0, len(expected), 3) if image.rgb[i:i + 3] != expected[i:i + 3]]
+        if wrong:
+            y, x = divmod(wrong[0], image.width)
+            self.fail(f"{name}: {len(wrong)} wrong pixels, the first at ({x},{y}): "
+                      f"{image.rgb[wrong[0] * 3:wrong[0] * 3 + 3].hex()}, expected {expected[wrong[0] * 3:wrong[0] * 3 + 3].hex()}")
+
+    def test_survey_finds_nothing_missing(self):
+        self.assertIn(f"Sample: {self.cpu}", self.log.getvalue())
+        self.assertIn("0 not implemented", self.log.getvalue())
+
+    def test_draws_the_window(self):
+        self.assert_picture("before.bmp", sample_programs.expected_rgb())
+
+    def test_click_reaches_the_program(self):
+        self.assert_picture("after.bmp", sample_programs.expected_rgb(inverted=True))
+
+    def test_key_ends_the_program(self):
+        self.assertEqual(self.run_result.returncode, 0, self.run_result.stderr[-3000:])
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "still_running.bmp")))
+
+
+class M68kEndToEndTest(EndToEnd, unittest.TestCase):
+    cpu = "68k"
+    program = staticmethod(sample_programs.m68k_program)
+
+
+class PpcEndToEndTest(EndToEnd, unittest.TestCase):
+    cpu = "PowerPC"
+    program = staticmethod(sample_programs.ppc_program)
+
+
+if __name__ == "__main__":
+    unittest.main()
