@@ -83,6 +83,7 @@ def compile_and_run_c(source):
         run = subprocess.run([exe], capture_output=True, text=True)
         if run.returncode:
             raise AssertionError("%s%s (exit code %d)" % (run.stdout, run.stderr, run.returncode))
+        return run.stdout
 
 
 class ConfigTest(unittest.TestCase):
@@ -1424,8 +1425,7 @@ class FpuEmitTest(unittest.TestCase):
             return None
 
     @staticmethod
-    def emit68k(hexbytes, branch_target=False):
-        base = 0x20000
+    def emit68k(hexbytes, branch_target=False, base=0x20000):
         code = bytes.fromhex(hexbytes) + b"\0" * 16
         dec = m68k.Decoder(lambda a, code=code: struct.unpack_from(">H", code, a - base)[0])
         first = dec.decode(base)
