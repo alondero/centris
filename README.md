@@ -101,6 +101,7 @@ Every built program accepts these options:
 ```powershell
 .venv\Scripts\python -m unittest discover -s tests -v   # the library's own tests
 .venv\Scripts\python -m ruff check .                    # lint
+.venv\Scripts\python scripts\lint_comments.py          # reject new code comments
 .venv\Scripts\python -m centris check-runtime           # compile the runtime for both CPUs
 ```
 
@@ -113,6 +114,7 @@ the runtime should be checked against every project that uses it.
 - [Porting guide](docs/porting-guide.md): bringing up a new program, step by step
 - [game.toml reference](docs/game-toml.md): every configuration key
 - [Architecture](docs/architecture.md): how the recompiler and the runtime fit together
+- [Decision records](docs/adr/README.md): why the code is the way it is, by symbol
 - [Prior art](docs/prior-art.md): how N64Recomp, XenonRecomp and snesrecomp are organised, and
   what Centris took from each
 

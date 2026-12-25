@@ -1,4 +1,3 @@
-/* First-fit allocator for the runtime's pixel buffers (screen pages and window contents). */
 #include "runtime.h"
 
 typedef struct { uint32_t addr, size; } PxBlock;
@@ -26,8 +25,6 @@ uint32_t px_alloc(uint32_t size) {
     return first_fit(size, LAYOUT_PIXELS_START, LAYOUT_PIXELS_END);
 }
 
-/* A display page. Programs that write to the screen themselves often do so with 24-bit addresses,
- * as they could on a Mac, so a page goes into the screen area below 16 MB while it fits there. */
 uint32_t px_alloc_screen(uint32_t size) {
     uint32_t at = first_fit(size, LAYOUT_SCREEN_BASE, LAYOUT_HEAP_START);
     return at ? at : px_alloc(size);
@@ -37,7 +34,6 @@ const uint8_t *px_span(uint32_t addr, uint64_t size) {
     int in_screen = addr >= LAYOUT_SCREEN_BASE && addr < LAYOUT_HEAP_START;
     int in_arena = addr >= LAYOUT_PIXELS_START && addr < LAYOUT_PIXELS_END;
     if (!in_screen && !in_arena) return NULL;
-    /* These addresses are used as they are: masking one with ADDR_MASK would move it into low memory. */
     return size <= (in_screen ? LAYOUT_HEAP_START : LAYOUT_PIXELS_END) - addr ? mem + addr : NULL;
 }
 

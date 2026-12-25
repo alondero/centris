@@ -15,21 +15,21 @@ from dataclasses import dataclass, fields
 @dataclass
 class Layout:
     LOWMEM_END: int = 0x00010000
-    STRS_BASE: int = 0x00010000      # Aztec C string pool (STRS resource)
-    CODE_BASE: int = 0x00020000      # 68k CODE segments, or the PowerPC code section
-    DATA_BASE: int = 0x00060000      # PowerPC data section (moved by fit_code)
-    SYS_BASE: int = 0x00080000       # runtime-owned structures (fonts, WMgr port, ...)
+    STRS_BASE: int = 0x00010000
+    CODE_BASE: int = 0x00020000
+    DATA_BASE: int = 0x00060000
+    SYS_BASE: int = 0x00080000
     SYS_END: int = 0x00100000
-    SCREEN_BASE: int = 0x00100000    # 640x480 32-bit screen pixels
+    SCREEN_BASE: int = 0x00100000
     HEAP_START: int = 0x00240000
     HEAP_END: int = 0x00E00000
-    STACK_TOP: int = 0x00EFFF00      # PowerPC stack, growing down toward HEAP_END
-    A5: int = 0x00F00000             # 68k A5 world: globals below, jump table above
-    CALLBACK_RET: int = 0x00FFFFF0   # sentinel return address for host -> guest calls
+    STACK_TOP: int = 0x00EFFF00
+    A5: int = 0x00F00000
+    CALLBACK_RET: int = 0x00FFFFF0
     MEM_SIZE: int = 0x01000000
-    PIXELS_START: int = 0x01000000   # each window's own pixels, past the 24-bit space
+    PIXELS_START: int = 0x01000000
     PIXELS_END: int = 0x03000000
-    IMP_BASE: int = 0x10000000       # pseudo transition vectors of imported PowerPC symbols
+    IMP_BASE: int = 0x10000000
 
     def fit_code(self, code_end: int, data_size: int = 0):
         """Place PowerPC data after the code and move SYS/SCREEN/HEAP up if the program needs it.

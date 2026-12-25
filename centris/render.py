@@ -96,8 +96,6 @@ class ProjectResult:
         return [s for scene in self.scenes for s in scene.shots]
 
 
-# ---- images (24/32-bit BMP written by the runtime, RGB PNG goldens) ----------------------------
-
 def read_bmp(path):
     """Read an uncompressed 24- or 32-bit BMP into top-down RGB bytes."""
     try:
@@ -338,8 +336,6 @@ def write_diff(path, actual, difference):
     write_png(path, Image(width, height, bytes(out)))
 
 
-# ---- suite loading ---------------------------------------------------------------------------
-
 SUITE_KEYS = {"ignore", "tolerance", "max_delta", "timeout", "extra_args", "script"}
 
 
@@ -432,8 +428,6 @@ def load_suite(game):
         ))
     return scenes
 
-
-# ---- running ---------------------------------------------------------------------------------
 
 def _tail(text, limit=1600):
     text = text.strip()

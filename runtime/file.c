@@ -1,17 +1,3 @@
-/* File Manager and Standard File, backed by host directories and host files.
- *
- * The platform-neutral code below implements the classic File Manager model over host files:
- *   - volume reference numbers map to host directories; the game's data folder is the default
- *     volume (-1), and further directories can be mounted, including by name (a host directory
- *     with that name under the data folder is used when one exists);
- *   - working directory reference numbers (-100 and below) name a directory on a volume;
- *   - every host file is a data fork, with its resource fork in a hidden ".<name>.rsrc"
- *     sidecar and Finder information in ".<name>.macfinder";
- *   - file and directory catalog metadata, directory IDs, file IDs, Finder info and lock bits
- *     are tracked so System 7 high-level and low-level calls agree with one another.
- *
- * Host operations that are inherently platform-specific go through plat_fs_* (implemented by
- * the Win32 and POSIX hosts in runtime.h). */
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,7 +5,6 @@
 #include <time.h>
 #include "runtime.h"
 
-/* ---- parameter block offsets ------------------------------------------------------------ */
 #define IO_RESULT 16
 #define IO_NAMEPTR 18
 #define IO_VREFNUM 22
@@ -88,7 +73,7 @@
 
 #define MAXFILES 32
 #define REF_BASE 10
-#define APP_REF 1            /* the program's own resource file, as CurApRefNum says */
+#define APP_REF 1
 #define MAXVOLS 8
 #define MAXWD 32
 #define MAXIDS 512
@@ -217,8 +202,6 @@ static int path_has_prefix(const char *path, const char *prefix) {
     return path_is_sep(path[n]);
 }
 
-/* Host paths arriving from native dialogs or game hooks may mix separators. Normalise the
- * separators before comparing paths or using one as an ID-cache key. */
 static void path_clean_copy(const char *in, char *out, int max) {
     size_t n = 0;
     if (!in) in = "";
@@ -266,7 +249,6 @@ static void put32p(uint8_t *p, uint32_t v) {
     p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v;
 }
 
-/* ---- volumes, working directories and directory IDs ------------------------------------- */
 static void init_default_volume(void) {
     memset(volumes, 0, sizeof volumes);
     volumes[0].used = 1;
@@ -334,7 +316,6 @@ static WorkDir *wd_of(int16_t vref) {
     return &wds[idx];
 }
 
-/* Resolve a volume or working-directory reference to a volume index and a starting path. */
 static int resolve_vol_base(int16_t vref, int *vol_out, const char **base_out, uint32_t *base_id) {
     if (vref <= -100) {
         WorkDir *w = wd_of(vref);
@@ -419,7 +400,6 @@ static void id_remove_prefix(int vol, const char *path) {
     }
 }
 
-/* ---- case-insensitive host path resolution ---------------------------------------------- */
 typedef struct {
     const char *want;
     char match[256];
@@ -456,7 +436,6 @@ static int lookup_child(const char *parent, const char *name, char *out, int max
     return 1;
 }
 
-/* Resolve an existing host path component by component, matching case like HFS. */
 static int resolve_existing(const char *in, char *out, int max) {
     if (!in || !*in) return 0;
     PlatFsInfo st;
@@ -556,7 +535,6 @@ static void canonical_dir_copy(const char *in, char *out, int max) {
     if (!resolve_dir_ci(clean, out, max, 0)) snprintf(out, (size_t)max, "%s", clean);
 }
 
-/* The mounted volume with the longest root prefix for a host directory. */
 static int volume_for_host_dir(const char *dir) {
     char clean_dir[RT_PATH_MAX], clean_root[RT_PATH_MAX];
     path_clean_copy(dir, clean_dir, sizeof clean_dir);
@@ -575,7 +553,6 @@ static int volume_for_host_dir(const char *dir) {
     return vol;
 }
 
-/* ---- Mac names to host paths ------------------------------------------------------------- */
 static void clean_component(const char *in, char *out, int max) {
     int n = 0;
     for (const char *s = in; *s && n < max - 1; s++) {
@@ -632,7 +609,7 @@ static int build_path_ex(int16_t vref, int32_t dirID, const char *name, int crea
         nc++;
         if (!colon) break;
         p = colon + 1;
-        if (!*p) { /* trailing colon: empty component */
+        if (!*p) {
             comps[nc][0] = 0;
             nc++;
             break;
@@ -718,8 +695,6 @@ int host_mac_path_resolve_dir(int16_t vref, int32_t dirID, const char *name, cha
     return noErr;
 }
 
-/* Wrapper implementations live in the per-platform include so the POSIX backend keeps its
- * documented host_mac_path_vref entry point. */
 static void file_mac_path_vref(int16_t vref, const char *name, char *out, int max) {
     sync_env();
     char full[RT_PATH_MAX];
@@ -738,7 +713,6 @@ static void file_mac_path_vref(int16_t vref, const char *name, char *out, int ma
 #include "file_posix.inc"
 #endif
 
-/* ---- Finder info and dates in hidden sidecars ------------------------------------------- */
 static int read_meta(const char *data_path, FileMeta *m) {
     memset(m, 0, sizeof *m);
     memcpy(m->info, "TEXT????", 8);
@@ -816,10 +790,6 @@ static int err_from_errno(int e) {
     }
 }
 
-/* ---- open files ------------------------------------------------------------------------- */
-/* The Mac opens an application's resource fork before starting it and leaves the reference number
- * in CurApRefNum. Programs measure or read their own file through it, to check that nothing altered
- * them, so it answers as an open, read-only file holding the embedded fork. */
 static HostFile *app_file(void) {
     static HostFile f;
     if (!f.used) {
@@ -874,8 +844,6 @@ static HostFile *open_fork(int16_t vref, int32_t dirID, const char *name, int pe
     FileMeta m;
     get_meta(full, &m, NULL);
     if (m.locked && writable) { if (err_out) *err_out = permErr; return NULL; }
-    /* Opening a second access path for exclusive write or an already-written fork fails with
-     * opWrErr, returning the existing reference as System 7 does. */
     for (int i = 0; i < MAXFILES; i++) {
         if (!files[i].used || !path_eq(files[i].data_path, full) || files[i].is_rsrc != is_rsrc) continue;
         if (perm == 3 || ((perm == 2 || perm == 4) && files[i].writable)) {
@@ -896,11 +864,9 @@ static HostFile *open_fork(int16_t vref, int32_t dirID, const char *name, int pe
     } else {
         if (perm == 1) {
             fp = fopen(rsrc, "rb");
-            /* an existing file's empty resource fork reads as zero bytes */
         } else {
             fp = fopen(rsrc, "r+b");
             if (!fp && errno != ENOENT) { if (err_out) *err_out = err_from_errno(errno); return NULL; }
-            /* missing sidecar: a virtual empty resource fork; writes create it */
         }
     }
 
@@ -973,9 +939,6 @@ static int do_seek(HostFile *f, int mode, int32_t off) {
     return noErr;
 }
 
-/* C update streams need a positioning operation when input changes to output, and a flush plus
- * positioning when output changes to input. The Mac File Manager has no such rule, so keep the
- * direction of the last operation and insert the required transition here. */
 static void stream_direction(HostFile *f, int writing) {
     if (!f || !f->fp) return;
     if (writing && f->io_state == 1) {
@@ -1082,7 +1045,6 @@ static int16_t do_get_fpos(HostFile *f, int32_t *posp) {
     return noErr;
 }
 
-/* ---- Catalog metadata ------------------------------------------------------------------- */
 typedef struct {
     int n;
     int include_dirs;
@@ -1106,7 +1068,6 @@ static int list_dir(const char *path, int include_dirs, DirList *out) {
     out->include_dirs = include_dirs;
     int err = plat_fs_read_dir(path, list_cb, out);
     if (err != noErr) return err;
-    /* Sort parallel arrays together through a temporary index array. */
     int idx[MAXLIST];
     for (int i = 0; i < out->n; i++) idx[i] = i;
     for (int i = 1; i < out->n; i++) {
@@ -1247,7 +1208,6 @@ static void finish_pb(uint32_t pb, int16_t err) {
     D(0) = (uint32_t)(int32_t)err;
 }
 
-/* ---- create / delete / rename ----------------------------------------------------------- */
 static int16_t do_create_file(int16_t vref, int32_t dirID, const char *name, const uint8_t *info16,
                               int create_resfile, int16_t *out_ref) {
     if (out_ref) *out_ref = 0;
@@ -1366,7 +1326,6 @@ static void update_open_paths(const char *oldp, const char *newp, int is_dir) {
         snprintf(files[i].name, sizeof files[i].name, "%s", rt_path_base(nd));
         host_resource_sidecar_path(nd, files[i].rsrc_path, sizeof files[i].rsrc_path);
         if (files[i].is_rsrc && files[i].fp) {
-            /* keep the already-open stream; the path is updated for FCB reporting */
         }
         snprintf(files[i].open_path, sizeof files[i].open_path, "%s",
                  files[i].is_rsrc ? files[i].rsrc_path : files[i].data_path);
@@ -1410,7 +1369,6 @@ static int16_t do_rename(int16_t vref, int32_t dirID, const char *oldname, const
     if (!newleaf[0]) return bdNamErr;
 
     if (!oldname || !*oldname) {
-        /* rename a volume by reference */
         int vi = volume_find_ref(vref);
         if (vi < 0) return nsvErr;
         snprintf(volumes[vi].name, sizeof volumes[vi].name, "%.63s", newleaf);
@@ -1523,7 +1481,6 @@ static int16_t do_exchange_files(int16_t vref, int32_t dirID1, const char *n1,
     return noErr;
 }
 
-/* ---- volume information ----------------------------------------------------------------- */
 static void fill_volume_info(uint32_t pb, int hfs, int vi) {
     const char *root = volume_root_path(vi);
     PlatFsInfo st;
@@ -1611,7 +1568,6 @@ static int volume_from_pb(uint32_t pb, int *by_name) {
         }
     }
     if (vi < 0) {
-        /* fall back to the default volume when no name/ref selected one */
         int vf = default_is_wd && wd_of(default_vref) ? wd_of(default_vref)->vol : volume_find_ref(default_vref);
         if (vref == 0 && !np && vf >= 0 && volumes[vf].mounted) vi = vf;
     }
@@ -1619,7 +1575,6 @@ static int volume_from_pb(uint32_t pb, int *by_name) {
     return vi;
 }
 
-/* ---- trap handlers: basic file I/O ------------------------------------------------------ */
 void t_Open(uint32_t op) {
     (void)op;
     sync_env();
@@ -1924,7 +1879,6 @@ static int16_t do_mount_volume(const char *name, int16_t vref) {
             volumes[vi].mounted = 1;
             return noErr;
         }
-        /* Map a host directory of that name under the data folder as a mountable volume. */
         char dir[RT_PATH_MAX], resolved[RT_PATH_MAX];
         path_join(plat_data_dir(), name, dir, sizeof dir);
         if (resolve_existing(dir, resolved, sizeof resolved)) {
@@ -2105,7 +2059,6 @@ void t_SetFilType(uint32_t op) {
     finish_pb(pb, noErr);
 }
 
-/* ---- trap handlers: HFS parameter-block variants (A2xx) -------------------------------- */
 static void hfs_common_open(uint32_t pb, int fork) {
     char name[256];
     uint32_t np = RD32(pb + IO_NAMEPTR);
@@ -2311,7 +2264,6 @@ void t_HSetVol(uint32_t op) {
     finish_pb(pb, do_h_set_vol(name, (int16_t)RD16(pb + IO_VREFNUM), (int32_t)RD32(pb + IO_WDDIRID)));
 }
 
-/* ---- trap handlers: FSDispatch selectors ------------------------------------------------ */
 static int known_vref(int16_t vref) {
     return vref == 0 || vref == -1 || volume_find_ref(vref) >= 0 || wd_of(vref) != NULL;
 }
@@ -2632,7 +2584,7 @@ void t_FSDispatch(uint32_t op) {
     switch (D(0) & 0xFFFF) {
     case 0x01: pb_open_wd(pb); break;
     case 0x02: pb_close_wd(pb); break;
-    case 0x05: { /* PBCatMove: ioNewName is the destination directory (or NIL), not a rename */
+    case 0x05: {
         char oldn[256], destname[256];
         pstr_to_c(RD32(pb + IO_NAMEPTR), oldn, sizeof oldn);
         uint32_t pnewname = RD32(pb + 28);
@@ -2660,16 +2612,16 @@ void t_FSDispatch(uint32_t op) {
     case 0x08: pb_get_fcb_info(pb); break;
     case 0x09: pb_get_cat_info(pb); break;
     case 0x0A: pb_set_cat_info(pb); break;
-    case 0x0B: { /* PBSetVInfo */
+    case 0x0B: {
         int vi = volume_from_pb(pb, NULL);
         finish_pb(pb, vi >= 0 ? noErr : nsvErr);
         break;
     }
-    case 0x10: /* PBLockRange: local volumes do not need range locks */
+    case 0x10:
     case 0x11: finish_pb(pb, noErr); break;
-    case 0x14: /* PBCreateFileIDRef: file IDs are already returned by PBGetCatInfo */
-    case 0x15: /* PBDeleteFileIDRef */
-    case 0x16: /* PBResolveFileIDRef */
+    case 0x14:
+    case 0x15:
+    case 0x16:
         finish_pb(pb, noErr);
         break;
     case 0x17: {
@@ -2682,18 +2634,18 @@ void t_FSDispatch(uint32_t op) {
                                         (int16_t)RD16(pb + IO_VREFNUM), destDir, n2));
         break;
     }
-    case 0x18: /* PBCatSearch: report no matches rather than failing */
+    case 0x18:
         WR32(pb + 32, 0);
         finish_pb(pb, noErr);
         break;
-    case 0x1A: { /* PBHOpenDF */
+    case 0x1A: {
         char name[256];
         pstr_to_c(RD32(pb + IO_NAMEPTR), name, sizeof name);
         int32_t dirID = (op & 0x0200) ? (int32_t)RD32(pb + IO_DIRID) : 0;
         open_result_pb(pb, (int16_t)RD16(pb + IO_VREFNUM), dirID, name, 0);
         break;
     }
-    case 0x1B: /* PBMakeFSSpec */
+    case 0x1B:
         pb_make_fsspec(pb);
         break;
     case 0x30: pb_get_vol_parms(pb); break;
@@ -2720,7 +2672,7 @@ void t_FSDispatch(uint32_t op) {
                        (D(0) & 0xFFFF) == 0x39);
         break;
     }
-    case 0x3F: /* PBGetVolMountInfoSize */
+    case 0x3F:
         if (RD32(pb + IO_BUFFER)) WR32(RD32(pb + IO_BUFFER), 0);
         WR32(pb + IO_ACTCOUNT, 0);
         finish_pb(pb, noErr);
@@ -2741,7 +2693,6 @@ void t_FSDispatch(uint32_t op) {
     }
 }
 
-/* ---- FSSpec and HighLevelFSDispatch ----------------------------------------------------- */
 static void make_spec_impl(int16_t vref, int32_t dirID, uint32_t pname, uint32_t spec) {
     if (!spec) return;
     memset(&mem[spec & ADDR_MASK], 0, 72);
@@ -2799,7 +2750,7 @@ void t_HighLevelFSDispatch(uint32_t op) {
     uint32_t sel = D(0) & 0xFFFF;
     int16_t err = noErr;
     switch (sel) {
-    case 0x0001: { /* FSMakeFSSpec(vRefNum, dirID, fileName, spec) */
+    case 0x0001: {
         uint32_t spec = pop_l(), name = pop_l(), dirID = pop_l();
         int16_t vref = pop_w();
         make_spec_impl(vref, (int32_t)dirID, name, spec);
@@ -2820,69 +2771,69 @@ void t_HighLevelFSDispatch(uint32_t op) {
         }
         break;
     }
-    case 0x0002: { /* FSpOpenDF(spec, permission, refNum) */
+    case 0x0002: {
         uint32_t refp = pop_l();
         int perm = (int8_t)pop_w();
         uint32_t spec = pop_l();
         err = ppc_FSpOpenDF(spec, perm, refp);
         break;
     }
-    case 0x0003: { /* FSpOpenRF */
+    case 0x0003: {
         uint32_t refp = pop_l();
         int perm = (int8_t)pop_w();
         uint32_t spec = pop_l();
         err = ppc_FSpOpenRF(spec, perm, refp);
         break;
     }
-    case 0x0004: { /* FSpCreate(spec, creator, fileType, scriptTag) */
+    case 0x0004: {
         int16_t script = pop_w();
         uint32_t ftype = pop_l(), creator = pop_l(), spec = pop_l();
         err = ppc_FSpCreate(spec, creator, ftype, script);
         break;
     }
-    case 0x0005: { /* FSpDirCreate(spec, scriptTag, createdDirID) */
+    case 0x0005: {
         uint32_t createdp = pop_l();
         int16_t script = pop_w();
         uint32_t spec = pop_l();
         err = ppc_FSpDirCreate(spec, script, createdp);
         break;
     }
-    case 0x0006: { /* FSpDelete(spec) */
+    case 0x0006: {
         uint32_t spec = pop_l();
         err = ppc_FSpDelete(spec);
         break;
     }
-    case 0x0007: { /* FSpGetFInfo(spec, fndrInfo) */
+    case 0x0007: {
         uint32_t info = pop_l(), spec = pop_l();
         err = ppc_FSpGetFInfo(spec, info);
         break;
     }
-    case 0x0008: { /* FSpSetFInfo(spec, fndrInfo) */
+    case 0x0008: {
         uint32_t info = pop_l(), spec = pop_l();
         err = ppc_FSpSetFInfo(spec, info);
         break;
     }
-    case 0x0009: { /* FSpSetFLock(spec) */
+    case 0x0009: {
         uint32_t spec = pop_l();
         err = ppc_FSpSetFLock(spec);
         break;
     }
-    case 0x000A: { /* FSpRstFLock(spec) */
+    case 0x000A: {
         uint32_t spec = pop_l();
         err = ppc_FSpRstFLock(spec);
         break;
     }
-    case 0x000B: { /* FSpRename(spec, newName) */
+    case 0x000B: {
         uint32_t newname = pop_l(), spec = pop_l();
         err = ppc_FSpRename(spec, newname);
         break;
     }
-    case 0x000C: { /* FSpCatMove(source, dest) */
+    case 0x000C: {
         uint32_t dest = pop_l(), src = pop_l();
         err = ppc_FSpCatMove(src, dest);
         break;
     }
-    case 0x000D: { /* FSpOpenResFile(spec, permission) -> refNum */
+    case 0x000D: {
         int perm = (int8_t)pop_w();
         uint32_t spec = pop_l();
         int16_t ref = ppc_FSpOpenResFile(spec, perm);
@@ -2890,14 +2841,14 @@ void t_HighLevelFSDispatch(uint32_t op) {
         D(0) = (uint32_t)(int32_t)ref;
         return;
     }
-    case 0x000E: { /* FSpCreateResFile(spec, creator, fileType, scriptTag): void, errors via ResError */
+    case 0x000E: {
         int16_t script = pop_w();
         uint32_t ftype = pop_l(), creator = pop_l(), spec = pop_l();
         err = ppc_FSpCreateResFile(spec, creator, ftype, script);
         D(0) = (uint32_t)(int32_t)err;
         return;
     }
-    case 0x000F: { /* FSpExchangeFiles(source, dest) */
+    case 0x000F: {
         uint32_t dest = pop_l(), src = pop_l();
         err = ppc_FSpExchangeFiles(src, dest);
         break;
@@ -2909,7 +2860,6 @@ void t_HighLevelFSDispatch(uint32_t op) {
     D(0) = (uint32_t)(int32_t)err;
 }
 
-/* ---- Standard File ---------------------------------------------------------------------- */
 static int16_t vref_for_dir(const char *dir) {
     if (!dir || !*dir || path_eq(dir, plat_data_dir())) return -1;
     for (int i = 0; i < MAXVOLS; i++)
@@ -2947,8 +2897,6 @@ static void fill_reply(uint32_t reply, int good, const char *path) {
     c_to_pstr(nm, reply + 10);
 }
 
-/* Asks the host where to save. The suggested name may hold characters the host does not allow, "/"
- * above all, which would name a folder. */
 int file_save_dialog(const char *prompt, const char *defname, char *out, int outlen) {
     char clean[256];
     clean_component(defname, clean, sizeof clean);
@@ -2961,8 +2909,6 @@ void t_Pack3(uint32_t op) {
     uint16_t sel = (uint16_t)pop_w();
     char out[RT_PATH_MAX], prompt[256] = "", def[256] = "";
     if (sel == 3 || sel == 4) {
-        /* SFPPutFile and SFPGetFile add a dialog of the program's own and its filter. The host's
-         * file dialog takes the place of any dialog. */
         pop_l();
         pop_w();
         sel -= 2;
@@ -3052,7 +2998,6 @@ void file_register(void) {
     TB(0xA9EA, t_Pack3);
 }
 
-/* StandardFileReply (enhanced) used by CustomGetFile / CustomPutFile. */
 void ppc_fill_std_reply(uint32_t reply, const char *path, int replacing) {
     sync_env();
     for (int i = 0; i < 88; i++) WR8(reply + i, 0);
@@ -3071,13 +3016,9 @@ void ppc_fill_std_reply(uint32_t reply, const char *path, int replacing) {
     FileMeta m;
     read_meta(path, &m);
 
-    /* Enhanced Standard File returns a real volume reference and parent directory ID in the
-     * embedded FSSpec (unlike the original SFReply's working-directory reference). */
     char canonical[RT_PATH_MAX], clean_root[RT_PATH_MAX];
     canonical_dir_copy(dir, canonical, sizeof canonical);
     int vol = volume_for_host_dir(canonical);
-    /* A file at the root of its volume always reports directory ID 2, regardless of how the
-     * host path's separators were written. */
     const char *vroot = volume_root_path(vol);
     path_clean_copy(vroot ? vroot : "", clean_root, sizeof clean_root);
     uint32_t parID = path_eq(canonical, clean_root) ? 2 : id_for_path(vol, canonical, 1, 1);
@@ -3093,7 +3034,6 @@ void ppc_fill_std_reply(uint32_t reply, const char *path, int replacing) {
     WR16(reply + 78, 0);
 }
 
-/* ---- PowerPC / high-level File Manager functions ---------------------------------------- */
 static int spec_resolve(uint32_t spec, char *full, int max, int *vol, int *exists, int create_parents) {
     int16_t vref = (int16_t)RD16(spec);
     int32_t parID = (int32_t)RD32(spec + 2);
@@ -3300,7 +3240,6 @@ static int16_t resource_path_open(uint32_t spec, char *out, int max, int create)
         return noErr;
     }
     if (exists) {
-        /* legacy host layout: the visible file itself holds a resource fork */
         FILE *f = fopen(data, "rb");
         if (f) {
             uint8_t h[16];

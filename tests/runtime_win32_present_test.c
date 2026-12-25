@@ -1,6 +1,3 @@
-/* Windows integration test for the legacy Win32 presentation backend: blit() must not clear the
- * presented pixels before StretchDIBits, and must still paint the surrounding margins. The build
- * redirects FillRect/StretchDIBits to recording stand-ins in this translation unit. */
 #include <stdio.h>
 #include <string.h>
 #include <windows.h>
@@ -159,7 +156,6 @@ int main(void) {
     HWND hwnd = find_test_window();
     CHECK(hwnd != NULL);
 
-    /* With the client exactly covered by the frame, nothing outside it should be cleared. */
     clear_capture();
     plat_win_dirty(id);
     plat_present();
@@ -171,7 +167,6 @@ int main(void) {
     CHECK(!fills_overlap(&content));
     CHECK_EQ(clipped_fill_area(&client), rect_area(client) - rect_area(rect_intersect(client, content)));
 
-    /* Enlarged clients paint only margins around the unchanged content rectangle. */
     if (hwnd) {
         RECT outer;
         CHECK(GetWindowRect(hwnd, &outer));
@@ -194,7 +189,6 @@ int main(void) {
     CHECK_EQ(clipped_fill_area(&enlarged),
              rect_area(enlarged) - rect_area(rect_intersect(enlarged, content)));
 
-    /* A frame that cannot be presented still gets the whole client background. */
     plat_win_set_frame(id, mkrect(0, 0, 50, 100), 0, 100, 50, 32, 0);
     clear_capture();
     plat_win_dirty(id);

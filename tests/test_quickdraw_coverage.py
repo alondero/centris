@@ -17,10 +17,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from centris import config, survey, traps  # noqa: E402
-from tests.test_library import game_dir  # noqa: E402
+from centris import config, survey, traps
+from tests.test_library import game_dir
 
-# Routine names listed in Apple's QuickDraw and Color QuickDraw reference (237).
 APPLE_QUICKDRAW_ROUTINES = [
     "AddPt", "AllocCursor", "AllowPurgePixels", "BackColor",
     "BackPat", "BackPixPat", "BitMapToRegion", "CTabChanged",
@@ -84,7 +83,6 @@ APPLE_QUICKDRAW_ROUTINES = [
     "XorRgn",
 ]
 
-# Spellings used by Apple's reference that differ from the trap and import tables.
 TRAP_ALIASES = {
     "BitMapToRegion": "BitMapRgn",
     "DisposeCCursor": "DisposCCursor",
@@ -99,17 +97,12 @@ IMPORT_ALIASES = {
     "StdTxtMeas": "StdTxMeas",
 }
 
-# Routines in the reference that are not Toolbox traps: application callback
-# routines (the My* methods) and Cursor Utilities helpers that live in a library
-# rather than a QuickDraw trap.
 NON_TRAP = {
     "InitCursorCtl", "MyCalcColorTable", "MyColorSearch", "MyDisposeColorPickMethod",
     "MyDrawingProc", "MyInitPickMethod", "MyRecordColors", "RotateCursor", "ScreenRes",
     "SpinCursor",
 }
 
-# GetIndPattern is supplied as a PowerPC import only; the 68k trap is the one
-# documented exception to the 68k trap table.
 PPC_ONLY = {"GetIndPattern"}
 
 

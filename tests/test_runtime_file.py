@@ -15,10 +15,10 @@ for path in (ROOT, TESTS):
     if path not in sys.path:
         sys.path.insert(0, path)
 
-from test_runtime_display import build_test  # noqa: E402
+from test_runtime_display import build_test
 
-from centris.build import BuildError, find_gcc  # noqa: E402
-from centris.layout import Layout  # noqa: E402
+from centris.build import BuildError, find_gcc
+from centris.layout import Layout
 
 TEST_SRC = os.path.join(ROOT, "tests", "runtime_file_test.c")
 

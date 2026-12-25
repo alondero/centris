@@ -1,6 +1,3 @@
-/* Sound Manager: sampled 'snd ' playback through waveOut (Windows) or SDL audio (POSIX),
- * with callBackCmd support, and double-buffered playback (SndPlayDoubleBuffer), where the program
- * generates its sound a buffer at a time. */
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -13,12 +10,9 @@
 
 enum { nullCmd = 0, quietCmd = 3, flushCmd = 4, callBackCmd = 13, soundCmd = 80, bufferCmd = 81 };
 
-/* SndDoubleBufferHeader and SndDoubleBuffer records */
 enum { DBH_CHANNELS = 0, DBH_SAMPLE_SIZE = 2, DBH_COMPRESSION = 4, DBH_RATE = 8, DBH_BUFFERS = 12, DBH_PROC = 20 };
 enum { DB_FRAMES = 0, DB_FLAGS = 4, DB_DATA = 16 };
 enum { dbBufferReady = 1, dbLastBuffer = 4 };
-/* How much double-buffered sound to keep queued on the host. The program refills its buffers when
- * the runtime polls, not at interrupt time, so this has to cover the longest gap between polls. */
 #define DBL_QUEUE_MS 100
 
 #ifdef _WIN32
@@ -36,12 +30,12 @@ typedef struct {
 #ifdef _WIN32
     WAVEHDR hdr;
     int prepared;
-    WaveChunk *chunks;       /* double-buffered sound handed to waveOut */
+    WaveChunk *chunks;
 #endif
     uint8_t *pcm;
     int playing;
     uint32_t done_tick;      /* headless or no audio device: tick at which playback ends */
-    uint8_t pending[8][8];   /* commands waiting for playback to finish */
+    uint8_t pending[8][8];
     int npending;
     uint32_t dbl;            /* SndDoubleBufferHeader being played, or 0 */
     int dbl_next;            /* which of its two buffers comes next */
@@ -146,7 +140,6 @@ static void stop(Chan *c) {
 }
 
 #ifdef _WIN32
-/* Bytes of double-buffered sound waveOut still has to play; releases the finished ones. */
 static uint32_t chunks_queued(Chan *c) {
     uint32_t n = 0;
     for (WaveChunk **at = &c->chunks; *at;) {
@@ -176,7 +169,6 @@ static int finished(Chan *c) {
 #endif
 }
 
-/* Locate the sampled-sound header inside a 'snd ' resource. */
 static int find_sound_header(const uint8_t *d, uint32_t len, uint32_t *hdr_off) {
 #define B16(o) ((uint32_t)((d[o] << 8) | d[(o) + 1]))
 #define B32(o) ((B16(o) << 16) | B16((o) + 2))
@@ -276,8 +268,6 @@ static void run_callback(Chan *c, const uint8_t cmd[8]) {
     guest_state_restore(saved);
 }
 
-/* ---- double-buffered playback ---------------------------------------------------------------- */
-/* Host devices are opened as 8-bit mono, so other formats are reduced to that. */
 static uint8_t dbl_sample(uint32_t frame, int channels, int bytes) {
     int32_t sum = 0;
     for (int i = 0; i < channels; i++)
@@ -285,7 +275,6 @@ static uint8_t dbl_sample(uint32_t frame, int channels, int bytes) {
     return (uint8_t)(sum / channels);
 }
 
-/* Hand one buffer to the host. */
 static void dbl_play(Chan *c, uint32_t buf, uint32_t frames) {
     c->dbl_due_us += (uint64_t)frames * 1000000 / c->dbl_rate;
     c->done_tick = plat_ticks() + frames * 60 / c->dbl_rate + 1;
@@ -333,7 +322,6 @@ static int dbl_wants_more(Chan *c) {
     return queued < c->dbl_rate * DBL_QUEUE_MS / 1000;
 }
 
-/* Play each buffer the program has marked ready and ask it for another. */
 static void dbl_service(Chan *c) {
     uint32_t chan = c->chan;
     while (c->chan == chan && c->dbl && dbl_wants_more(c)) {
@@ -394,7 +382,6 @@ void sound_idle(void) {
     in_idle = 0;
 }
 
-/* ---- traps ---------------------------------------------------------------------------------- */
 void t_SndNewChannel(uint32_t op) {
     (void)op;
     uint32_t routine = pop_l();
@@ -504,9 +491,6 @@ void t_SndDoImmediate(uint32_t op) {
     ret_w(0);
 }
 
-/* Trap A800 finds its routine from D0: the low word names the family (8 = Sound Manager, 0x10 =
- * MACE, 0x14 = sound input), the low byte of the high word the routine, and in most interfaces the
- * byte above that the size of the arguments in words. */
 void t_SoundDispatch(uint32_t op) {
     (void)op;
     uint32_t selector = D(0) & 0x00FFFFFFu;

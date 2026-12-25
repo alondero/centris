@@ -212,7 +212,6 @@ def emit_insn(ins, an):
             rd, ra, rb, an.layout.CODE_BASE + ins.addr))
         if ins.rc:
             cr0()
-    # ---- condition register and special registers ----
     elif op == "mfcr":
         out.append("ppc.r[%d] = (uint32_t)ppc_get_cr();" % rd)
     elif op == "mtcrf":
@@ -263,7 +262,6 @@ def emit_insn(ins, an):
         base = "ppc.r[%d]" % ra if ra else "0u"
         out.append("{ uint32_t ea = ((%s) + ppc.r[%d]) & ~31u; for (int i = 0; i < 32; i++) WR8(ea + (uint32_t)i, 0); }" % (
             base, rb))
-    # ---- loads and stores ----
     elif op == "lwz":
         out.append("{ uint32_t ea = (%s) + (uint32_t)(int32_t)%d; ppc.r[%d] = RD32(ea); }" % (
             "ppc.r[%d]" % ra if ra else "0u", ins.simm, rd))
@@ -384,14 +382,13 @@ def emit_insn(ins, an):
         upd = " ppc.r[%d] = ea;" % ra if op.endswith("ux") else ""
         out.append("{ uint32_t ea = %s + ppc.r[%d]; %s;%s }" % (
             base, rb, _FP_INDEXED_STORE[op] % ins.frt, upd))
-    # ---- branches ----
     elif op == "b":
         target = (ins.li - an.layout.CODE_BASE) if ins.aa else (ins.addr + ins.li)
         if ins.lk:
             ret = an.layout.CODE_BASE + ins.addr + 4
             out.append("ppc.lr = 0x%08Xu;" % ret)
             if target == ins.addr + 4:
-                pass        # get-PC idiom (bl/b $+4): set LR and fall through
+                pass
             elif target in an.glue:
                 out.append("WR32(ppc.r[1] + 20, ppc.r[2]);")
                 out.append("ppc_call_import(%du);" % an.glue[target])
@@ -409,7 +406,7 @@ def emit_insn(ins, an):
         if ins.lk:
             ret = an.layout.CODE_BASE + ins.addr + 4
             if target == ins.addr + 4:
-                body = "ppc.lr = 0x%08Xu;" % ret     # get-PC idiom: set LR and fall through
+                body = "ppc.lr = 0x%08Xu;" % ret
             elif target in an.glue:
                 body = "ppc.lr = 0x%08Xu; WR32(ppc.r[1] + 20, ppc.r[2]); ppc_call_import(%du);" % (ret, an.glue[target])
             elif target == an.tvector_stub:
@@ -480,7 +477,6 @@ def emit_insn(ins, an):
                 lines.append("case 0x%08Xu: goto L_%06X;" % (an.layout.CODE_BASE + t, t))
             lines.append(f'default: rt_fatal("bad switch target %08X at {an.layout.CODE_BASE + ins.addr:06X}", ppc.ctr); break; }}')
             out.append(" ".join(lines))
-    # ---- traps and system calls ----
     elif op in ("sc", "rfi", "eciwx", "ecowx"):
         fatal(op.upper())
     elif op in ("tw", "twi"):
@@ -489,7 +485,6 @@ def emit_insn(ins, an):
                    "if (((%du & 16u) && sa < sb) || ((%du & 8u) && sa > sb) || ((%du & 4u) && sa == sb) || "
                    "((%du & 2u) && ua < ub) || ((%du & 1u) && ua > ub)) rt_fatal_at(0x%06Xu, \"TW\"); }" % (
                        ra, other, ins.to, ins.to, ins.to, ins.to, ins.to, an.layout.CODE_BASE + ins.addr))
-    # ---- floating point ----
     elif op == "fmr":
         out.append("ppc.f[%d] = ppc.f[%d];" % (ins.frt, ins.frb))
     elif op == "fneg":

@@ -72,7 +72,6 @@ def _s16(v):
     return v - 0x10000 if v & 0x8000 else v
 
 
-# Primary opcodes with a register-and-FPR D-form immediate load/store.
 _LOADSTORE_D = {
     32: "lwz", 33: "lwzu", 34: "lbz", 35: "lbzu", 36: "stw",
     37: "stwu", 38: "stb", 39: "stbu", 40: "lhz", 41: "lhzu",
@@ -82,7 +81,6 @@ _LOADSTORE_D = {
 }
 _FP_LOADSTORE = {48, 49, 50, 51, 52, 53, 54, 55}
 
-# op 31 (X/XO-form) with two register operands, by the 10-bit extended opcode.
 _X_RR = {
     8: "subfc", 10: "addc", 11: "mulhwu", 20: "lwarx", 23: "lwzx",
     24: "slw", 28: "and", 40: "subf", 55: "lwzux", 60: "andc",
@@ -97,12 +95,9 @@ _X_RR = {
     759: "stfdux", 790: "lhbrx", 792: "sraw", 918: "sthbrx", 983: "stfiwx",
 }
 _X_FP_RR = {535, 567, 599, 631, 663, 695, 727, 759, 983}
-# XO-form with RT/RS and RA only (no RB operand); the RB bit field is zero.
 _X_RT_RA = {104: "neg", 200: "subfze", 202: "addze", 232: "subfme", 234: "addme"}
-# XO-form with RS, RA and a shift amount in the RB field.
 _X_RA_SHIFT = {824: "srawi"}
 _X_UNARY = {26: "cntlzw", 922: "extsh", 954: "extsb"}
-# Cache/TLB control treated as no-ops by the runtime (dcbz is emitted separately).
 _X_NONE = {54: "dcbst", 86: "dcbf", 246: "dcbtst", 278: "dcbt", 306: "tlbie",
            370: "tlbia", 470: "dcbi", 566: "tlbsync", 598: "sync", 854: "eieio",
            982: "icbi", 1014: "dcbz"}
@@ -119,13 +114,11 @@ _FP_AS = {
     18: "fdivs", 20: "fsubs", 21: "fadds", 25: "fmuls", 28: "fmsubs",
     29: "fmadds", 30: "fnmsubs", 31: "fnmadds",
 }
-# op 63 X-form (non-arithmetic) instructions by 10-bit extended opcode.
 _FP_MISC = {
     12: "frsp", 14: "fctiw", 15: "fctiwz", 38: "mtfsb1", 40: "fneg",
     64: "mcrfs", 70: "mtfsb0", 72: "fmr", 134: "mtfsfi", 136: "fnabs",
     264: "fabs", 583: "mffs", 711: "mtfsf",
 }
-# op 63 A-form (4-operand FP) instructions by 5-bit extended opcode.
 _FP_AFORM = {23: "fsel", 24: "fres", 26: "frsqrte"}
 
 

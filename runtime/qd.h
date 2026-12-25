@@ -1,4 +1,3 @@
-/* QuickDraw internals shared by the graphics, window, menu, dialog and text modules. */
 #pragma once
 #include "runtime.h"
 #include "display.h"
@@ -31,7 +30,6 @@ void hr_map(HRgn *out, const HRgn *in, Rect src, Rect dst);
 void hr_from_bitmap(HRgn *r, uint32_t base, int row_bytes, Rect bounds);
 int hr_to_mac_checked(const HRgn *r, uint32_t rgnh);
 
-/* Mac region handles */
 uint32_t rgn_new(void);
 void rgn_dispose(uint32_t h);
 void rgn_set_rect(uint32_t h, Rect r);
@@ -45,7 +43,6 @@ void qd_rgn_open(void);
 void qd_rgn_close(uint32_t dest);
 int qd_rgn_is_open(void);
 
-/* ---- pixel surfaces ------------------------------------------------------------------ */
 typedef struct {
     uint32_t base;
     int rowBytes;
@@ -71,7 +68,6 @@ typedef struct {
     int basic;           /* GrafPort rather than CGrafPort (basic OpColor defaults) */
 } DrawCtx;
 
-/* ports */
 #define PORT_RECT 16
 #define PORT_VIS 24
 #define PORT_CLIP 28
@@ -90,7 +86,6 @@ typedef struct {
 #define PORT_FGCOLOR 80
 #define PORT_BKCOLOR 84
 #define PORT_SIZE 108
-/* colour port only */
 #define CPORT_PIXMAP 2
 #define CPORT_VERSION 6
 #define CPORT_CHEXTRA 12
@@ -109,7 +104,7 @@ Surface port_surface(uint32_t port);
 Rect port_rect(uint32_t port);
 Point port_origin(uint32_t port);
 void port_init(uint32_t port, int color);
-void port_close(uint32_t port); /* frees what port_init allocated, not the record */
+void port_close(uint32_t port);
 void port_set_rgb_fg(uint32_t port, uint32_t rgb);
 void port_set_rgb_bk(uint32_t port, uint32_t rgb);
 uint32_t port_fg(uint32_t port);
@@ -117,7 +112,6 @@ uint32_t port_bk(uint32_t port);
 uint32_t screen_pixmap(void);
 uint32_t main_gdevice(void);
 
-/* a window's bitmap draws into that window's own pixels (wm.c) */
 int wm_window_surface(uint32_t bitmap, Surface *out);
 
 void ctx_from_port(DrawCtx *c, uint32_t port);
@@ -149,7 +143,6 @@ uint32_t rgb_from_mac(uint32_t rgbaddr);
 void rgb_to_mac(uint32_t rgb, uint32_t addr);
 uint32_t classic_color(int32_t c);
 
-/* colour conversion shared by window pixels, the host presentation layer and tests */
 uint32_t qd_new_ctab_seed(void);
 uint32_t qd_raw_to_rgb(int depth, uint32_t ctab, uint32_t raw);
 uint32_t qd_rgb_to_raw(int depth, uint32_t ctab, uint32_t rgb);
@@ -158,7 +151,6 @@ void qd_surface_put_raw(const Surface *s, int px, int py, uint32_t raw);
 void qd_decode_rows(int depth, uint32_t ctab, const uint8_t *base, int row_bytes, int width, int height,
                     uint32_t *out_rgb);
 
-/* display/device helpers shared by QuickDraw, the Window Manager and PowerPC imports */
 uint32_t qd_display_ctab(void);
 void qd_pixmap_set(uint32_t pm, uint32_t base, int rowBytes, Rect bounds, int depth, uint32_t ctab);
 void qd_on_display_mode_changed(void);
@@ -175,7 +167,6 @@ uint32_t qd_get_device_list(void);
 uint32_t qd_get_next_device(uint32_t gdh);
 uint32_t qd_get_max_device(uint32_t rectp);
 
-/* Low-level QuickDraw routines shared by 68k traps and PowerPC imports. */
 int qd_bitmap_to_region(uint32_t rgnh, uint32_t bm);
 int qd_get_gray(uint32_t gdh, uint32_t bg_ptr, uint32_t fg_ptr);
 void qd_device_loop(uint32_t drawing_rgn, uint32_t proc, uint32_t user_data, uint32_t flags);
@@ -184,7 +175,6 @@ void qd_pixpat_changed(uint32_t pixpat);
 void qd_port_changed(uint32_t port);
 void qd_gdevice_changed(uint32_t gdh);
 
-/* Picture Utilities (Pack15 selector dispatcher). Each returns an OSErr. */
 int qd_get_pict_info(uint32_t pich, uint32_t info, int verb, int colors_req, int pick, int version);
 int qd_get_pixmap_info(uint32_t pmh, uint32_t info, int verb, int colors_req, int pick, int version);
 int qd_new_pict_info(uint32_t idp, int verb, int colors_req, int pick, int version);
@@ -193,7 +183,6 @@ int qd_record_pixmap_info(uint32_t id, uint32_t pmh);
 int qd_retrieve_pict_info(uint32_t id, uint32_t info, int colors_req);
 int qd_dispose_pict_info(uint32_t id);
 
-/* drawing helpers used by Window/Menu/Dialog managers */
 void draw_bits_from_surface(DrawCtx *dst, const Surface *src, Rect srcR, Rect dstR, int mode,
                             const HRgn *mask);
 void draw_mask_bits(DrawCtx *dst, const Surface *src, const Surface *mask, Rect srcR, Rect maskR, Rect dstR);
@@ -208,8 +197,6 @@ uint32_t qd_get_cicn(int16_t id);
 void qd_draw_picture(uint32_t pich, Rect dst);
 uint32_t qd_get_pixpat(int16_t id);
 
-/* ---- offscreen GWorld helpers (shared by 68k QDExtensions and PowerPC native imports) --- */
-/* GWorldFlags constants (Inside Macintosh: Imaging With QuickDraw, Offscreen Graphics Worlds) */
 enum {
     GW_PIXPURGE = 1u << 0,
     GW_NONEWDEVICE = 1u << 1,
@@ -244,7 +231,6 @@ uint32_t qd_gworld_pixmap(uint32_t port);
 int16_t qd_new_screen_buffer(uint32_t rectp, int purgeable, uint32_t gdh_out, uint32_t pm_out);
 void qd_dispose_screen_buffer(uint32_t pm);
 
-/* ---- text ---------------------------------------------------------------------------- */
 typedef struct {
     int ascent, descent, leading, widMax;
     int16_t width[256];
@@ -255,7 +241,6 @@ typedef struct {
 } Strike;
 
 const Strike *font_strike(int family, int size, int face);
-/* Mac Roman byte <-> Unicode code point (used by host clipboard and text input). */
 uint32_t mac_roman_unicode(int byte);
 int mac_roman_from_unicode(uint32_t cp);
 int text_width(int family, int size, int face, const uint8_t *s, int n);
@@ -266,7 +251,6 @@ int ctx_draw_text(DrawCtx *c, int h, int v, const uint8_t *s, int n, int family,
 void font_info(int family, int size, int face, int *ascent, int *descent, int *widMax, int *leading);
 int font_family_from_name(const char *name);
 
-/* port text drawing at pen location; advances pen */
 void port_draw_text(uint32_t port, const uint8_t *s, int n);
 int port_text_width(uint32_t port, const uint8_t *s, int n);
 int text_visible_length(uint32_t text, int n);

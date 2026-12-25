@@ -247,7 +247,7 @@ def build(game, clean=False, source=None, backend=None, exe=None, main_src=None,
     gui = []
     if WINDOWS:
         libs = (["-L", sdl["lib"], "-lmingw32", "-lSDL2main", "-lSDL2"] if sdl else []) + LIBS
-        gui = ["-mwindows"] if main_src is None else []   # the game opens no console window; unit tests do
+        gui = ["-mwindows"] if main_src is None else []
     else:
         libs = []
         if sdl:

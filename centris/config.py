@@ -18,28 +18,28 @@ class ConfigError(Exception):
 
 @dataclass
 class Source:
-    archive: str | None = None      # the user's copy of the original game (never committed)
-    app: str | None = None          # the application inside it, e.g. "Example App 1.0:Example App"
-    extract: str | None = None      # custom extractor script, for unusual installers
-    files: list = field(default_factory=list)   # [{from = "Maps:*", to = "maps"}]
-    rsrc_sha256: str | None = None  # expected SHA-256 of the extracted application resource fork
-    data_sha256: str | None = None  # expected SHA-256 of the extracted application data fork
+    archive: str | None = None
+    app: str | None = None
+    extract: str | None = None
+    files: list = field(default_factory=list)
+    rsrc_sha256: str | None = None
+    data_sha256: str | None = None
 
 
 @dataclass
 class CodeModule:
     """Position-independent 68k code that the program loads into the heap and calls."""
-    file: str | None = None         # a file holding the code exactly as the program runs it
-    resource: str | None = None     # or a type of resource in the application
-    ids: list | None = None         # of that type: only these ids (None: all)
+    file: str | None = None
+    resource: str | None = None
+    ids: list | None = None
     entries: list = field(default_factory=lambda: [0])
-    packing: str | None = None      # how a resource is packed (a key of m68k.unpack.PACKINGS)
+    packing: str | None = None
 
 
 @dataclass
 class M68kConfig:
     patches: list = field(default_factory=list)
-    switch_helpers: dict | None = None          # None: Aztec C defaults when the program is Aztec C
+    switch_helpers: dict | None = None
     extra_entries: list = field(default_factory=list)
     modules: list = field(default_factory=list)
 
@@ -56,14 +56,14 @@ class Game:
     exe: str
     data_dir: str
     default_save: str
-    cpu: str | None                 # "m68k", "ppc" or None to detect from the application
+    cpu: str | None
     scale: int
     controls: str
     backend: str
     enhancements_menu: bool
     screen_depth: int
     null_event_ms: int
-    screen: tuple | None             # fixed (width, height) of the simulated Mac screen, or None
+    screen: tuple | None
     hooks: list
     init: str | None
     source: Source

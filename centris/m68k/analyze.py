@@ -2,10 +2,8 @@
 from .decode import DecodeError, Decoder, is_auto_pop, s16, s32
 
 FLAG_NEUTRAL = {"addqa", "subqa", "adda", "suba", "lea", "movea"}
-NORETURN_TRAPS = {0xA9F4, 0xA9C9}  # ExitToShell, SysError
+NORETURN_TRAPS = {0xA9F4, 0xA9C9}
 
-# Aztec C runtime helpers in CODE 1 that read an inline case table after the JSR
-# (offset in CODE 1 -> table kind). Used when the program was built with Aztec C.
 AZTEC_SWITCH_HELPERS = {0x2A8: "swtw", 0x2BC: "swtl", 0x2D0: "swtr"}
 
 
@@ -48,7 +46,6 @@ class Analysis:
         self.switch_helpers.update({c1 + off: kind for off, kind in switch_helpers.items()})
         self.extra_entries = tuple(extra_entries)
         self.functions = {}
-        # Relocated references include callbacks whose address the code only stores.
         self.weak_candidates = set(getattr(prog, "code_references", ()))
         self.nonreturning = set()
 
@@ -79,7 +76,6 @@ class Analysis:
         seg = self.prog.segment_at(addr)
         return seg if getattr(seg, "module", False) else None
 
-    # ---- static target resolution -------------------------------------------------
     def static_target(self, ea, at):
         """Resolve the effective address of the JSR/JMP at `at` to (kind, addr): kind in code/jt/None.
 
@@ -176,10 +172,6 @@ class Analysis:
                 and adda.src.reg == areg and adda.dst.reg == areg):
             return None
 
-        # The 68000 form explicitly doubles the index:
-        #   lea table(pc),An ; add.w Dn,Dn ; adda.w 0(An,Dn.w),An ; jmp (An)
-        # while the 68020 form uses the scaled index directly:
-        #   lea table(pc),An ; adda.w 0(An,Dn.w*2),An ; jmp (An)
         add = dec(jmp_addr - 6)
         if add and add.op == "add" and add.src.mode == "dn" and add.dst.mode == "dn" and add.src.reg == add.dst.reg:
             lea = dec(jmp_addr - 10)
@@ -271,8 +263,6 @@ class Analysis:
                     and cmpins.src.mode == "imm"
                     and cmpins.dst.mode == "dn" and cmpins.dst.reg == dreg):
                 bound = cmpins.src.imm
-                # BHI/BGT branch out when index > bound, making bound itself valid;
-                # BCC/BGE branch out when index >= bound, so bound is one past the end.
                 count = bound + 1 if br.cond in ("hi", "gt") else bound
                 break
         table, base = load.src.addr, ea.addr
@@ -397,7 +387,6 @@ class Analysis:
         target = (lea.src.addr + ea.disp + s16(index.src.imm & 0xFFFF) * ea.xscale) & 0xFFFFFFFF
         return target if self.prog.segment_at(target) else None
 
-    # ---- non-return propagation ---------------------------------------------------
     def local_flow(self, f, ins, nonreturning):
         """Control-flow successors within one function under a non-return summary.
 
@@ -530,7 +519,6 @@ class Analysis:
                 self.prune_nonreturn_fallthroughs(f, nonreturning)
         self.nonreturning = nonreturning
 
-    # ---- weak-entry plausibility ---------------------------------------------------
     def _bytes_at(self, addr, count):
         seg = self.prog.segment_at(addr)
         if seg is None:
@@ -549,16 +537,13 @@ class Analysis:
         data = self._bytes_at(addr, 256)
         if not data:
             return False
-        # Pascal string: one-byte length prefix followed by printable characters.
         n = data[0]
         if 1 <= n <= len(data) - 1 and all(self._printable(b) for b in data[1:1 + n]):
             return True
-        # Two-byte big-endian length prefix.
         if len(data) >= 2:
             n = (data[0] << 8) | data[1]
             if 1 <= n <= len(data) - 2 and all(self._printable(b) for b in data[2:2 + n]):
                 return True
-        # Zero or 0xFF padding.
         return len(data) >= 4 and (not any(data[:4]) or all(b == 0xFF for b in data[:4]))
 
     @staticmethod
@@ -629,7 +614,6 @@ class Analysis:
         for entry in drop:
             del self.functions[entry]
 
-    # ---- descent ------------------------------------------------------------------
     def build_function(self, entry, weak=False):
         f = Function(entry, weak)
         work = [entry]
@@ -652,8 +636,6 @@ class Analysis:
             succ = []
             if op in ("bcc", "dbcc", "fbcc", "fdbcc"):
                 if op == "fbcc" and ins.cond in ("f", "sf"):
-                    # FBcc with a never-true condition (canonically FNOP) falls through;
-                    # its nominal target lands inside the instruction itself.
                     succ = [nxt]
                 else:
                     succ = [nxt, ins.target]

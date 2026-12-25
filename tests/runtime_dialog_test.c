@@ -1,5 +1,3 @@
-/* Deterministic headless coverage of modeless Dialog Manager event dispatch, built and run
- * against the runtime for both 68k and PowerPC. */
 #include <stdio.h>
 #include <string.h>
 #include "runtime.h"
@@ -14,7 +12,6 @@ static int failures;
     if (_a != _b) { fprintf(stderr, "FAIL %s:%d: %s = %lld, expected %lld\n", __FILE__, __LINE__, #a, _a, _b); failures++; } \
 } while (0)
 
-/* ---- generated program stubs -------------------------------------------------------- */
 const FuncEntry rt_functions[] = {{0, NULL}};
 const int rt_function_count = 0;
 const ImageBlob rt_blobs[] = {{0, 0, NULL}};
@@ -55,7 +52,6 @@ const RtGame rt_game = {
     .init = NULL,
 };
 
-/* ---- trap helpers -------------------------------------------------------------------- */
 static uint32_t call_trap(uint32_t op, char ret, const char *sig, ...) {
     uint32_t save = cpu.a[7];
     va_list ap;
@@ -86,8 +82,6 @@ static int import_index(const char *name) {
 }
 #endif
 
-/* ---- a small modeless dialog ----------------------------------------------------------
- * The coordinates here are mirrored by the input script written below. */
 enum { itemButton = 1, itemCheck = 2, itemEdit = 3, itemDisabled = 4, itemStatic = 5, itemDisabledEdit = 6 };
 enum { dialogTop = 100, dialogLeft = 100 };
 
@@ -136,11 +130,11 @@ static int write_script(const char *path, const char *menu_dump) {
     if (!f) return 0;
     fprintf(f, "dumpmenus %s\n", menu_dump);
     fputs(
-        "mousedown 150 120\n" /* button item */
+        "mousedown 150 120\n"
         "wait 1\n"
         "mouseup\n"
         "wait 1\n"
-        "mousedown 160 150\n" /* checkbox item */
+        "mousedown 160 150\n"
         "wait 1\n"
         "mouseup\n"
         "wait 1\n"
@@ -148,7 +142,7 @@ static int write_script(const char *path, const char *menu_dump) {
         "wait 1\n"
         "keyup x\n"
         "wait 1\n"
-        "mousedown 150 210\n" /* disabled button item */
+        "mousedown 150 210\n"
         "wait 1\n"
         "mouseup\n"
         "wait 1\n"
@@ -165,7 +159,7 @@ static int write_script(const char *path, const char *menu_dump) {
 
 static int next_event(uint32_t ev, int what) {
     for (int i = 0; i < 300; i++) {
-        int got = (int)call_trap(0xA970, 'B', "WL", 0xFFFFu, ev); /* GetNextEvent */
+        int got = (int)call_trap(0xA970, 'B', "WL", 0xFFFFu, ev);
         if (got && (int16_t)RD16(ev) == what) return 1;
     }
     return 0;
@@ -241,11 +235,9 @@ static void test_dialog_select(void) {
     uint32_t rect_out = mm_new_ptr(8);
     uint32_t text_out = mm_new_ptr(256);
 
-    /* Mouse clicks in enabled button and checkbox controls are reported as their item numbers. */
     expect_click_item(ev, dialog_out, item_out, d, itemButton);
     expect_click_item(ev, dialog_out, item_out, d, itemCheck);
 
-    /* Key input goes into the active editable text item and is reported through itemHit. */
     CHECK(next_event(ev, evKeyDown));
     CHECK_EQ(is_dialog_event(ev), 1);
     WR32(dialog_out, 0);
@@ -253,19 +245,17 @@ static void test_dialog_select(void) {
     CHECK_EQ(dialog_select(ev, dialog_out, item_out), 1);
     CHECK_EQ(RD32(dialog_out), d);
     CHECK_EQ((int16_t)RD16(item_out), itemEdit);
-    call_trap(0xA98D, 'V', "LWLLL", d, itemEdit, type_out, handle_out, rect_out); /* GetDialogItem */
-    call_trap(0xA990, 'V', "LL", RD32(handle_out), text_out); /* GetDialogItemText */
+    call_trap(0xA98D, 'V', "LWLLL", d, itemEdit, type_out, handle_out, rect_out);
+    call_trap(0xA990, 'V', "LL", RD32(handle_out), text_out);
     CHECK_EQ(RD8(text_out), 1);
     CHECK_EQ(RD8(text_out + 1), 'x');
 
-    /* A click in a disabled item is handled nowhere and reports no hit. */
     CHECK(next_event(ev, evMouseDown));
     WR32(dialog_out, 0);
     WR16(item_out, 0xFFFFu);
     CHECK_EQ(dialog_select(ev, dialog_out, item_out), 0);
     CHECK_EQ((int16_t)RD16(item_out), 0);
 
-    /* Update events redraw the dialog, report the dialog, and are not item hits. */
     memset(mem + ev, 0, 16);
     WR16(ev, evUpdate);
     WR32(ev + 2, d);
@@ -275,53 +265,48 @@ static void test_dialog_select(void) {
     CHECK_EQ(RD32(dialog_out), d);
     CHECK_EQ((int16_t)RD16(item_out), 0);
 
-    /* Tab moves editable-text focus without reporting an item hit. */
     set_key_event(ev, '\t');
     expect_no_hit(ev, dialog_out, item_out, d);
-    call_trap(0xA97E, 'V', "LWWW", d, itemEdit, 0, 0); /* SelectDialogItemText */
+    call_trap(0xA97E, 'V', "LWWW", d, itemEdit, 0, 0);
 
-    /* Keys that do not edit text do not report an item hit. */
     set_key_event(ev, '\r');
     expect_no_hit(ev, dialog_out, item_out, d);
-    call_trap(0xA990, 'V', "LL", RD32(handle_out), text_out); /* GetDialogItemText */
+    call_trap(0xA990, 'V', "LL", RD32(handle_out), text_out);
     CHECK_EQ(RD8(text_out), 1);
     CHECK_EQ(RD8(text_out + 1), 'x');
 
-    /* Key input in a disabled editable text item edits the text without reporting an item hit. */
-    call_trap(0xA97E, 'V', "LWWW", d, itemDisabledEdit, 0, 0); /* SelectDialogItemText */
+    call_trap(0xA97E, 'V', "LWWW", d, itemDisabledEdit, 0, 0);
     set_key_event(ev, 'y');
     expect_no_hit(ev, dialog_out, item_out, d);
-    call_trap(0xA98D, 'V', "LWLLL", d, itemDisabledEdit, type_out, handle_out, rect_out); /* GetDialogItem */
-    call_trap(0xA990, 'V', "LL", RD32(handle_out), text_out); /* GetDialogItemText */
+    call_trap(0xA98D, 'V', "LWLLL", d, itemDisabledEdit, type_out, handle_out, rect_out);
+    call_trap(0xA990, 'V', "LL", RD32(handle_out), text_out);
     CHECK_EQ(RD8(text_out), 1);
     CHECK_EQ(RD8(text_out + 1), 'y');
 
-    /* A hidden item moves 16384 to the right, disappears from the screen and takes no clicks. */
     Rect at = rd_rect(rect_out);
     uint32_t edge = wm_screen_pixel(dialogLeft + at.left - 3, dialogTop + at.top + 5);
     CHECK_EQ(edge, 0);
-    call_trap(0xA827, 'V', "LW", d, itemDisabledEdit); /* HideDialogItem */
-    call_trap(0xA827, 'V', "LW", d, itemDisabledEdit); /* hiding it again does nothing */
+    call_trap(0xA827, 'V', "LW", d, itemDisabledEdit);
+    call_trap(0xA827, 'V', "LW", d, itemDisabledEdit);
     call_trap(0xA98D, 'V', "LWLLL", d, itemDisabledEdit, type_out, handle_out, rect_out);
     CHECK_EQ(rd_rect(rect_out).left, at.left + 16384);
     CHECK_EQ(rd_rect(rect_out).right, at.right + 16384);
     CHECK_EQ(RD16(type_out), 16 | 128);
     CHECK_EQ(wm_screen_pixel(dialogLeft + at.left - 3, dialogTop + at.top + 5), 0xFFFFFF);
-    call_trap(0xA981, 'V', "L", d); /* DrawDialog leaves it hidden */
+    call_trap(0xA981, 'V', "L", d);
     CHECK_EQ(wm_screen_pixel(dialogLeft + at.left - 3, dialogTop + at.top + 5), 0xFFFFFF);
-    call_trap(0xA828, 'V', "LW", d, itemDisabledEdit); /* ShowDialogItem */
+    call_trap(0xA828, 'V', "LW", d, itemDisabledEdit);
     call_trap(0xA98D, 'V', "LWLLL", d, itemDisabledEdit, type_out, handle_out, rect_out);
     CHECK_EQ(rd_rect(rect_out).left, at.left);
     CHECK_EQ(rd_rect(rect_out).right, at.right);
     call_trap(0xA981, 'V', "L", d);
     CHECK_EQ(wm_screen_pixel(dialogLeft + at.left - 3, dialogTop + at.top + 5), 0);
-    call_trap(0xA827, 'V', "LW", d, itemButton);       /* the control goes with its item */
+    call_trap(0xA827, 'V', "LW", d, itemButton);
     call_trap(0xA98D, 'V', "LWLLL", d, itemButton, type_out, handle_out, rect_out);
     CHECK_EQ(RD8(deref(RD32(handle_out)) + 16), 0);
     call_trap(0xA828, 'V', "LW", d, itemButton);
     CHECK_EQ(RD8(deref(RD32(handle_out)) + 16), 255);
 
-    /* A click in a non-front dialog is dispatched to the clicked dialog, not the front one. */
     uint32_t other = new_test_dialog_at(dialogTop + 220, dialogLeft + 300);
     CHECK(other != 0);
     CHECK_EQ(wm_front(), other);
@@ -332,9 +317,9 @@ static void test_dialog_select(void) {
     CHECK_EQ(dialog_select(ev, dialog_out, item_out), 1);
     CHECK_EQ(RD32(dialog_out), d);
     CHECK_EQ((int16_t)RD16(item_out), itemStatic);
-    call_trap(0xA983, 'V', "L", other); /* DisposeDialog */
+    call_trap(0xA983, 'V', "L", other);
 
-    call_trap(0xA983, 'V', "L", d); /* DisposeDialog */
+    call_trap(0xA983, 'V', "L", d);
     mm_dispose_ptr(text_out);
     mm_dispose_ptr(rect_out);
     mm_dispose_ptr(handle_out);
@@ -405,9 +390,8 @@ static void add_test_resources(void) {
 
 static void test_standard_traps(void) {
     add_test_resources();
-    /* Alert family returns the default button's DITL item number in headless mode. */
     WR16(0xA9A, 0);
-    CHECK_EQ(call_trap(0xA985, 'W', "WL", 128, 0), 2); /* item 1 is text, item 2 is OK */
+    CHECK_EQ(call_trap(0xA985, 'W', "WL", 128, 0), 2);
     WR16(0xA9A, 0);
     CHECK_EQ(call_trap(0xA986, 'W', "WL", 128, 0), 2);
     WR16(0xA9A, 0);
@@ -415,7 +399,7 @@ static void test_standard_traps(void) {
     WR16(0xA9A, 0);
     CHECK_EQ(call_trap(0xA988, 'W', "WL", 128, 0), 2);
     WR16(0xA9A, 0);
-    CHECK_EQ(call_trap(0xA985, 'W', "WL", 129, 0), 3); /* second button is item 3 */
+    CHECK_EQ(call_trap(0xA985, 'W', "WL", 129, 0), 3);
     WR16(0xA9A, 0);
     CHECK_EQ((int16_t)call_trap(0xA985, 'W', "WL", 999, 0), -1);
 
@@ -462,12 +446,11 @@ static void test_standard_traps(void) {
     CHECK_EQ(RD8(deref(scrap)), 'e');
     mm_dispose_ptr(view); mm_dispose_ptr(dest); mm_dispose_ptr(text);
 
-    /* Void traps must not write a return value over the caller's stack. */
     uint32_t saved_a7 = cpu.a[7];
     WR32(saved_a7, 0xDEADBEEFu);
     WR32(saved_a7 + 4, 0xCAFEBABEu);
     PUSH16(1);
-    TRAP(0xA9F0); /* LoadSeg */
+    TRAP(0xA9F0);
     CHECK_EQ(cpu.a[7], saved_a7);
     CHECK_EQ(RD32(saved_a7), 0xDEADBEEFu);
     CHECK_EQ(RD32(saved_a7 + 4), 0xCAFEBABEu);
@@ -478,7 +461,6 @@ static void test_standard_traps(void) {
     CHECK_EQ(RD32(saved_a7 + 4), 0xCAFEBABEu);
     cpu.a[7] = saved_a7;
 
-    /* OpenRF must not silently open the data fork. */
     uint32_t pb = mm_new_ptr(40);
     memset(mem + pb, 0, 40);
     WR16(pb + 24, 1);
@@ -490,7 +472,6 @@ static void test_standard_traps(void) {
     CHECK_EQ((int16_t)RD16(pb + 24), 0);
     mm_dispose_ptr(pb);
 
-    /* AliasDispatch uses D0.W for the selector; stale high-word bits are ignored. */
     uint32_t vrefout = mm_new_ptr(2), dirid = mm_new_ptr(4);
     WR16(vrefout, 0);
     WR32(dirid, 0);
@@ -503,7 +484,6 @@ static void test_standard_traps(void) {
     mm_dispose_ptr(vrefout);
     mm_dispose_ptr(dirid);
 
-    /* PBGetVInfo/FSDispatch volume parameters report the 20-byte record they fill. */
     uint32_t vpb = mm_new_ptr(64), vbuf = mm_new_ptr(32);
     memset(mem + vpb, 0, 64);
     memset(mem + vbuf, 0xAA, 32);
@@ -523,7 +503,6 @@ static void test_standard_traps(void) {
     mm_dispose_ptr(vpb);
     mm_dispose_ptr(vbuf);
 
-    /* Sound Manager version selectors are passed in the low word for MACE/SPB. */
     saved_a7 = cpu.a[7];
     PUSH32(0);
     cpu.d[0] = 0x00000010;
@@ -540,7 +519,6 @@ static void test_standard_traps(void) {
     cpu.a[7] = saved_a7;
 }
 
-/* ---- modifier keys held by a script ------------------------------------------------------ */
 static void test_script_modifiers(void) {
     uint32_t ev = mm_new_ptr(16);
     int mods = modOptionKey | modShiftKey;
@@ -554,7 +532,6 @@ static void test_script_modifiers(void) {
     mm_dispose_ptr(ev);
 }
 
-/* ---- the script command dumpmenus ------------------------------------------------------ */
 static uint32_t pstring(const char *s) {
     uint32_t p = mm_new_ptr(256);
     c_to_pstr(s, p);
@@ -562,14 +539,14 @@ static uint32_t pstring(const char *s) {
 }
 
 static void make_menu_bar(void) {
-    uint32_t file = call_trap(0xA931, 'L', "WL", 130u, pstring("File"));      /* NewMenu */
-    call_trap(0xA933, 'V', "LL", file, pstring("New/N;(-;(Stop;Sound"));      /* AppendMenu */
-    call_trap(0xA945, 'V', "LWB", file, 4u, 1u);                              /* CheckItem */
-    call_trap(0xA935, 'V', "LW", file, 0u);                                   /* InsertMenu */
+    uint32_t file = call_trap(0xA931, 'L', "WL", 130u, pstring("File"));
+    call_trap(0xA933, 'V', "LL", file, pstring("New/N;(-;(Stop;Sound"));
+    call_trap(0xA945, 'V', "LWB", file, 4u, 1u);
+    call_trap(0xA935, 'V', "LW", file, 0u);
     uint32_t level = call_trap(0xA931, 'L', "WL", 131u, pstring("Level"));
     call_trap(0xA933, 'V', "LL", level, pstring("One"));
     call_trap(0xA935, 'V', "LW", level, 0u);
-    call_trap(0xA93A, 'V', "LW", level, 0u);                                  /* DisableItem */
+    call_trap(0xA93A, 'V', "LW", level, 0u);
 }
 
 static void test_dump_menus(const char *path) {
@@ -594,54 +571,50 @@ static void test_dump_menus(const char *path) {
     }
 }
 
-/* GetMenu gives the handle of the loaded resource, so a program can fetch a menu that is already in
- * the bar and change it. */
 static void test_get_menu_shares_the_loaded_menu(void) {
-    call_trap(0xA934, 'V', "");                                /* ClearMenuBar */
-    uint32_t menu = call_trap(0xA9BF, 'L', "W", 128u);         /* GetMenu */
+    call_trap(0xA934, 'V', "");
+    uint32_t menu = call_trap(0xA9BF, 'L', "W", 128u);
     CHECK(menu != 0);
-    call_trap(0xA935, 'V', "LW", menu, 0u);                    /* InsertMenu */
+    call_trap(0xA935, 'V', "LW", menu, 0u);
     CHECK_EQ(call_trap(0xA9BF, 'L', "W", 128u), menu);
-    call_trap(0xA93A, 'V', "LW", call_trap(0xA9BF, 'L', "W", 128u), 0u); /* DisableItem */
-    CHECK_EQ(call_trap(0xA949, 'L', "W", 128u), menu);         /* GetMenuHandle */
+    call_trap(0xA93A, 'V', "LW", call_trap(0xA9BF, 'L', "W", 128u), 0u);
+    CHECK_EQ(call_trap(0xA949, 'L', "W", 128u), menu);
     CHECK_EQ(RD32(deref(menu) + 10) & 1, 0);
-    call_trap(0xA936, 'V', "W", 128u);                         /* DeleteMenu */
-    call_trap(0xA932, 'V', "L", menu);                         /* DisposeMenu */
-    menu = call_trap(0xA9BF, 'L', "W", 128u);                  /* a fresh copy of the resource */
+    call_trap(0xA936, 'V', "W", 128u);
+    call_trap(0xA932, 'V', "L", menu);
+    menu = call_trap(0xA9BF, 'L', "W", 128u);
     CHECK(menu != 0);
     CHECK_EQ(RD32(deref(menu) + 10) & 1, 1);
 }
 
-/* InsertMenu with beforeID -1 adds a submenu: it is not in the bar, the item whose key is $1B and
- * whose mark is its ID opens it, and its own items and keys work as any others. */
 static void test_hierarchical_menus(void) {
-    call_trap(0xA934, 'V', "");                                        /* ClearMenuBar */
-    uint32_t file = call_trap(0xA931, 'L', "WL", 140u, pstring("File")); /* NewMenu */
-    call_trap(0xA933, 'V', "LL", file, pstring("Open/O;Options"));     /* AppendMenu */
-    call_trap(0xA84F, 'V', "LWW", file, 2u, 0x1Bu);                    /* SetItemCmd */
-    call_trap(0xA944, 'V', "LWW", file, 2u, 5u);                       /* SetItemMark */
+    call_trap(0xA934, 'V', "");
+    uint32_t file = call_trap(0xA931, 'L', "WL", 140u, pstring("File"));
+    call_trap(0xA933, 'V', "LL", file, pstring("Open/O;Options"));
+    call_trap(0xA84F, 'V', "LWW", file, 2u, 0x1Bu);
+    call_trap(0xA944, 'V', "LWW", file, 2u, 5u);
     uint32_t sub = call_trap(0xA931, 'L', "WL", 5u, pstring("Options"));
     call_trap(0xA933, 'V', "LL", sub, pstring("Sound/S"));
-    call_trap(0xA935, 'V', "LW", file, 0u);                            /* InsertMenu */
+    call_trap(0xA935, 'V', "LW", file, 0u);
     call_trap(0xA935, 'V', "LW", sub, 0xFFFFu);
     CHECK_EQ(menu_bar_count(), 1);
-    CHECK_EQ(call_trap(0xA949, 'L', "W", 5u), sub);                    /* GetMenuHandle */
+    CHECK_EQ(call_trap(0xA949, 'L', "W", 5u), sub);
     MenuItemState st;
     menu_item_state(file, 2, &st);
     CHECK_EQ(st.submenu, sub);
     CHECK_EQ(st.checked, 0);
     CHECK_EQ(st.key, 0);
     uint32_t out = mm_new_ptr(2);
-    call_trap(0xA84E, 'V', "LWL", file, 2u, out);                      /* GetItemCmd */
+    call_trap(0xA84E, 'V', "LWL", file, 2u, out);
     CHECK_EQ(RD16(out), 0x1B);
-    CHECK_EQ(call_trap(0xA93E, 'L', "W", 's'), 5u << 16 | 1);          /* MenuKey */
-    uint32_t saved = call_trap(0xA93B, 'L', "");                       /* GetMenuBar */
+    CHECK_EQ(call_trap(0xA93E, 'L', "W", 's'), 5u << 16 | 1);
+    uint32_t saved = call_trap(0xA93B, 'L', "");
     call_trap(0xA934, 'V', "");
     CHECK_EQ(call_trap(0xA949, 'L', "W", 5u), 0);
-    call_trap(0xA93C, 'V', "L", saved);                                /* SetMenuBar */
+    call_trap(0xA93C, 'V', "L", saved);
     CHECK_EQ(menu_bar_count(), 1);
     CHECK_EQ(call_trap(0xA949, 'L', "W", 5u), sub);
-    call_trap(0xA936, 'V', "W", 5u);                                   /* DeleteMenu */
+    call_trap(0xA936, 'V', "W", 5u);
     CHECK_EQ(call_trap(0xA949, 'L', "W", 5u), 0);
     call_trap(0xA934, 'V', "");
 }
@@ -708,28 +681,26 @@ static void test_list_cells(void) {
     call_trap(0xA914, 'V', "L", w);
 }
 
-/* A program opens dialogs and ports all day: closing them gives everything back. */
 static void test_closing_frees(void) {
     uint32_t port = mm_new_ptr(108), plain_port = qd_port(), before = 0;
     for (int i = 0; i < 4; i++) {
-        call_trap(0xA983, 'V', "L", new_test_dialog());    /* DisposeDialog */
-        call_trap(0xAA00, 'V', "L", port);                 /* OpenCPort */
-        call_trap(0xA873, 'V', "L", plain_port);           /* SetPort */
-        call_trap(0xAA02, 'V', "L", port);                 /* CloseCPort */
-        if (i == 0) before = mm_free_bytes();              /* the first round may load resources */
+        call_trap(0xA983, 'V', "L", new_test_dialog());
+        call_trap(0xAA00, 'V', "L", port);
+        call_trap(0xA873, 'V', "L", plain_port);
+        call_trap(0xAA02, 'V', "L", port);
+        if (i == 0) before = mm_free_bytes();
     }
     CHECK_EQ(mm_free_bytes(), before);
 
     uint32_t h = mm_new_handle(8);
     mm_dispose_handle(h);
-    mm_dispose_handle(h);                                  /* no second place in the free list */
+    mm_dispose_handle(h);
     uint32_t a = mm_new_handle(8), b = mm_new_handle(8);
     CHECK(a != b);
     mm_dispose_handle(a);
     mm_dispose_handle(b);
 }
 
-/* A list made with drawing off shows its scroll bar once LDoDraw turns drawing on. */
 static void test_list_scroll_bar_follows_drawing(void) {
     uint32_t w = plain_window(300), view = mm_new_ptr(8), data = mm_new_ptr(8);
     wr_rect(view, mkrect(5, 5, 85, 60));
@@ -744,8 +715,6 @@ static void test_list_scroll_bar_follows_drawing(void) {
     call_trap(0xA914, 'V', "L", w);
 }
 
-/* TEScroll moves the text on the screen at once: programs with a scroll bar or rolling credits rely
- * on it and do not call TEUpdate afterwards. */
 static int dark_pixels(int left, int top, int right, int bottom) {
     int n = 0;
     for (int y = top; y < bottom; y++)
@@ -755,16 +724,16 @@ static int dark_pixels(int left, int top, int right, int bottom) {
 
 static void test_text_scrolls(void) {
     uint32_t w = plain_window(300), r = mm_new_ptr(8);
-    call_trap(0xA873, 'V', "L", w);                                    /* SetPort */
+    call_trap(0xA873, 'V', "L", w);
     wr_rect(r, mkrect(0, 0, 40, 80));
-    uint32_t te = call_trap(0xA9D2, 'L', "LL", r, r);                  /* TENew */
-    call_trap(0xA9CF, 'V', "LLL", pstring("\rMMMM") + 1, 5, te);       /* TESetText: a blank line first */
-    call_trap(0xA9D3, 'V', "LL", r, te);                               /* TEUpdate */
+    uint32_t te = call_trap(0xA9D2, 'L', "LL", r, r);
+    call_trap(0xA9CF, 'V', "LLL", pstring("\rMMMM") + 1, 5, te);
+    call_trap(0xA9D3, 'V', "LL", r, te);
     int line = (int16_t)RD16(deref(te) + 24);
     CHECK_EQ(dark_pixels(300, 300, 380, 300 + line), 0);
     int text = dark_pixels(300, 300 + line, 380, 340);
     CHECK(text > 0);
-    call_trap(0xA9DD, 'V', "WWL", 0, (uint32_t)-line, te);             /* TEScroll */
+    call_trap(0xA9DD, 'V', "WWL", 0, (uint32_t)-line, te);
     CHECK_EQ((int16_t)RD16(deref(te)), -line);                         /* destRect.top */
     CHECK_EQ(dark_pixels(300, 300, 380, 300 + line), text);
     CHECK_EQ(dark_pixels(300, 300 + line, 380, 340), 0);
@@ -772,24 +741,22 @@ static void test_text_scrolls(void) {
     call_trap(0xA914, 'V', "L", w);
 }
 
-/* A window that is front only until the program next asks for an event gets no activate event. */
 static uint32_t plain_window(int left) {
     uint32_t r = mm_new_ptr(8);
     wr_rect(r, mkrect(300, left, 400, left + 80));
-    return call_trap(0xA913, 'L', "LLLBWLBL", 0, r, pstring("w"), 1, 0, 0xFFFFFFFFu, 0, 0); /* NewWindow */
+    return call_trap(0xA913, 'L', "LLLBWLBL", 0, r, pstring("w"), 1, 0, 0xFFFFFFFFu, 0, 0);
 }
 static void test_activation_skips_windows_never_in_front(void) {
     uint32_t ev = mm_new_ptr(16), a = plain_window(20);
-    for (int i = 0; i < 40; i++) call_trap(0xA970, 'B', "WL", 1u << evActivate, ev); /* GetNextEvent */
+    for (int i = 0; i < 40; i++) call_trap(0xA970, 'B', "WL", 1u << evActivate, ev);
     uint32_t b = plain_window(120), c = plain_window(220);
-    /* the low-level routines leave the stack balanced and the windows as they were */
     uint32_t stack = cpu.a[7];
-    PUSH32(b); TRAP(0xA909);                                   /* CalcVis */
-    PUSH32(b); PUSH32(0); TRAP(0xA90A);                        /* CalcVisBehind */
-    PUSH32(b); PUSH32(0); TRAP(0xA90C);                        /* PaintOne */
-    PUSH32(b); PUSH32(0); TRAP(0xA90D);                        /* PaintBehind */
+    PUSH32(b); TRAP(0xA909);
+    PUSH32(b); PUSH32(0); TRAP(0xA90A);
+    PUSH32(b); PUSH32(0); TRAP(0xA90C);
+    PUSH32(b); PUSH32(0); TRAP(0xA90D);
     CHECK_EQ(cpu.a[7], stack);
-    CHECK_EQ(call_trap(0xA924, 'L', ""), c);                   /* FrontWindow */
+    CHECK_EQ(call_trap(0xA924, 'L', ""), c);
     uint32_t seen[8];
     int n = 0;
     for (int i = 0; i < 40; i++)
@@ -797,7 +764,7 @@ static void test_activation_skips_windows_never_in_front(void) {
     CHECK_EQ(n, 2);
     CHECK_EQ(seen[0], a);
     CHECK_EQ(seen[1], c | 1u << 31);
-    call_trap(0xA914, 'V', "L", c);                            /* DisposeWindow */
+    call_trap(0xA914, 'V', "L", c);
     call_trap(0xA914, 'V', "L", b);
     call_trap(0xA914, 'V', "L", a);
 }
@@ -814,10 +781,10 @@ int main(int argc, char **argv) {
     screen_fixed = true;
     rt_init(true, 1, NULL);
     uint32_t globals = mm_new_ptr(512) + 256;
-    call_trap(0xA86E, 'V', "L", globals); /* InitGraf */
-    call_trap(0xA912, 'V', "");           /* InitWindows */
-    call_trap(0xA930, 'V', "");           /* InitMenus */
-    call_trap(0xA97B, 'V', "L", 0);       /* InitDialogs */
+    call_trap(0xA86E, 'V', "L", globals);
+    call_trap(0xA912, 'V', "");
+    call_trap(0xA930, 'V', "");
+    call_trap(0xA97B, 'V', "L", 0);
     make_menu_bar();
     script_load(argc > 2 ? argv[2] : argv[1]);
     test_dialog_select();

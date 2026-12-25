@@ -1,6 +1,3 @@
-/* Memory Manager: pointers and relocatable handles inside the emulated heap.
- * Bookkeeping lives on the host side; master pointers live in emulated memory
- * so 68k code can dereference handles normally. */
 #include "runtime.h"
 
 typedef struct {
@@ -63,7 +60,6 @@ int mm_block_at(uint32_t addr, uint32_t *start, uint32_t *size) {
 void mm_init(void) {
     Block b = { POOL_START, LAYOUT_HEAP_END - POOL_START, 0, 0, 0, 0 };
     insert_block(0, b);
-    /* thread the free master pointers */
     mp_free_head = 0;
     for (uint32_t i = MP_COUNT; i-- > 0;) {
         WR32(MP_BASE + i * 4, mp_free_head);
@@ -167,7 +163,7 @@ int mm_is_handle(uint32_t h) {
 void mm_dispose_handle(uint32_t h) {
     if (!h || !mm_is_handle(h)) { mm_set_err(nilHandleErr); return; }
     uint32_t p = RD32(h);
-    if (mm_is_handle(p)) { mm_set_err(memWZErr); return; } /* already free: it links to the next one */
+    if (mm_is_handle(p)) { mm_set_err(memWZErr); return; }
     if (p) {
         int i = find_block(p);
         if (i >= 0 && blocks[i].used) free_block(i);
@@ -287,7 +283,6 @@ static uint32_t max_free_block(void) {
     return m;
 }
 
-/* ---- traps ------------------------------------------------------------------------- */
 void t_NewPtr(uint32_t op) { (void)op; A(0) = mm_new_ptr(D(0)); D(0) = SX16(RD16(LM_MemErr)); }
 void t_NewHandle(uint32_t op) { (void)op; A(0) = mm_new_handle(D(0)); D(0) = SX16(RD16(LM_MemErr)); }
 void t_DisposePtr(uint32_t op) { (void)op; mm_dispose_ptr(A(0)); D(0) = 0; }
@@ -340,7 +335,6 @@ void t_StackSpace(uint32_t op) { (void)op; D(0) = A(7) - LAYOUT_HEAP_END; }
 void t_PurgeSpace(uint32_t op) { (void)op; D(0) = mm_free_bytes(); A(0) = max_free_block(); }
 void t_SetApplLimit(uint32_t op) { (void)op; D(0) = 0; }
 
-/* Toolbox utility handle helpers */
 void t_HandToHand(uint32_t op) {
     (void)op;
     uint32_t src = A(0), n = mm_handle_size(src);
@@ -381,7 +375,6 @@ void t_PtrAndHand(uint32_t op) {
     D(0) = SX16((uint32_t)e);
 }
 
-/* Munger(h, offset, ptr1, len1, ptr2, len2): LONGINT */
 void t_Munger(uint32_t op) {
     (void)op;
     int32_t len2 = (int32_t)pop_l();

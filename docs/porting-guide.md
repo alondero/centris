@@ -263,6 +263,7 @@ In the library checkout:
 ```powershell
 .venv\Scripts\python -m unittest discover -s tests -v
 .venv\Scripts\python -m ruff check .
+.venv\Scripts\python scripts\lint_comments.py
 ```
 
 On Linux use `.venv/bin/python` (or `python3`) for the same commands.

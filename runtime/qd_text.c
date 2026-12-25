@@ -1,5 +1,3 @@
-/* Font Manager and QuickDraw text: NFNT bitmap fonts from the application's
- * resources, system fonts rasterised (without antialiasing) for system faces. */
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -39,7 +37,6 @@ static int fscale_disable;
 
 static uint16_t be16(const uint8_t *p) { return (uint16_t)((p[0] << 8) | p[1]); }
 
-/* ---- NFNT ---------------------------------------------------------------------------- */
 static Strike *strike_from_nfnt(const uint8_t *f) {
     int first = (int16_t)be16(f + 2), last = (int16_t)be16(f + 4);
     int kernMax = (int16_t)be16(f + 8);
@@ -56,7 +53,7 @@ static Strike *strike_from_nfnt(const uint8_t *f) {
     int rowBytes = rowWords * 2;
     const uint8_t *loc = img + rowBytes * fh;
     const uint8_t *ow = f + 16 + owtloc * 2;
-    int nglyph = last - first + 2; /* +1 missing glyph */
+    int nglyph = last - first + 2;
     for (int c = 0; c < 256; c++) {
         int gi = (c >= first && c <= last) ? c - first : nglyph - 1;
         uint16_t owv = be16(ow + gi * 2);
@@ -64,7 +61,7 @@ static Strike *strike_from_nfnt(const uint8_t *f) {
             gi = nglyph - 1;
             owv = be16(ow + gi * 2);
             if (c < 32) { s->width[c] = 0; continue; }
-            if (c == ' ') { s->width[c] = (int16_t)(owv & 0xFF); continue; } /* a gap, not the missing symbol */
+            if (c == ' ') { s->width[c] = (int16_t)(owv & 0xFF); continue; }
         }
         int x0 = be16(loc + gi * 2), x1 = be16(loc + gi * 2 + 2);
         int w = x1 - x0;
@@ -83,7 +80,6 @@ static Strike *strike_from_nfnt(const uint8_t *f) {
     return s;
 }
 
-/* family -> resource NFNT/FONT id via FOND association table */
 static const uint8_t *app_font(int family, int size, int *out_size) {
     uint32_t len;
     for (int id = 0; id < 1024; id++) {
@@ -109,7 +105,6 @@ static const uint8_t *app_font(int family, int size, int *out_size) {
 }
 
 #ifdef _WIN32
-/* ---- Windows-rasterised fonts ------------------------------------------------------------ */
 static Strike *strike_from_system(int family, int size, int face) {
     const char *name = "Tahoma";
     int weight = FW_NORMAL;
@@ -179,7 +174,6 @@ static Strike *strike_from_system(int family, int size, int face) {
 }
 
 #else
-/* ---- FreeType-rasterised fonts ----------------------------------------------------------- */
 #define FT_FONT_SLOTS 16
 static char ft_font_file[FT_FONT_SLOTS][RT_PATH_MAX];
 static int ft_font_state[FT_FONT_SLOTS];
@@ -192,9 +186,6 @@ static int ft_style_slot(int family, int face) {
     return cls * 4 + style;
 }
 
-/* Let fontconfig resolve the family and style; fall back to common font paths. Times, Courier and
- * Helvetica ask for the fonts the Windows host uses. Most systems answer with metric-compatible
- * ones (Liberation), so text laid out for the Mac's fonts keeps its width. */
 static int ft_locate_font(int slot) {
     static const char *const generic[4] = {"sans-serif", "Times New Roman,serif", "Courier New,monospace",
                                           "Arial,sans-serif"};
@@ -374,7 +365,7 @@ void font_info(int family, int size, int face, int *ascent, int *descent, int *w
 int ctx_draw_text(DrawCtx *c, int h, int v, const uint8_t *s, int n, int family, int size, int face, int mode) {
     const Strike *st = font_strike(family, size, face);
     int bold = synth_bold(family, face);
-    int copy = (mode & 3) == 0; /* srcCopy / notSrcCopy paint the whole character cell */
+    int copy = (mode & 3) == 0;
     int x = h;
     for (int i = 0; i < n; i++) {
         int ch = s[i];
@@ -423,7 +414,6 @@ int font_family_from_name(const char *name) {
     return -1;
 }
 
-/* ---- port text --------------------------------------------------------------------------- */
 static int port_extra(uint32_t port, int ch) {
     int e = 0;
     if (ch == ' ') e += (int32_t)RD32(port + PORT_SPEXTRA) >> 16;
@@ -472,7 +462,6 @@ void port_draw_text(uint32_t port, const uint8_t *s, int n) {
     WR16(port + PORT_PNLOC + 2, (uint16_t)(h + adv));
 }
 
-/* ---- traps ------------------------------------------------------------------------------------ */
 static uint32_t cur(void) {
     uint32_t p = qd_port();
     if (!p) rt_fatal("text call with no port");
@@ -495,13 +484,11 @@ static int mem_text_width(uint32_t addr, int n) {
     return port_text_width(cur(), buf, n);
 }
 
-/* ---- Script Manager line layout, for the Roman script ---- */
 int text_visible_length(uint32_t text, int n) {
     while (n > 0 && (RD8(text + n - 1) == ' ' || RD8(text + n - 1) == '\r')) n--;
     return n;
 }
 
-/* Draws text widened by slop pixels, shared out among its spaces. */
 void text_draw_justified(uint32_t text, int n, int slop) {
     uint32_t port = cur(), extra = RD32(port + PORT_SPEXTRA);
     int spaces = 0, seen = 0, from = 0;
@@ -518,8 +505,6 @@ void text_draw_justified(uint32_t text, int n, int slop) {
     draw_mem_text(text + from, n - from);
 }
 
-/* Where the line that starts at from has to end so as to fit in *width pixels. A word that does
- * not fit is split only at the start of a line. Text that all fits takes its width from *width. */
 int text_line_break(uint32_t text, int from, int to, int line_start, int *width, int *end) {
     int w = 0, word_end = -1;
     for (int i = from; i < to; i++) {
@@ -530,7 +515,7 @@ int text_line_break(uint32_t text, int from, int to, int line_start, int *width,
         }
         w += mem_text_width(text + i, 1);
         if (ch == ' ') {
-            word_end = i + 1;                       /* spaces may hang over the edge */
+            word_end = i + 1;
         } else if (w > *width) {
             if (word_end < 0 && line_start) {
                 *end = i > from ? i : from + 1;

@@ -1,4 +1,3 @@
-/* List Manager (Pack 0): text cell lists with a vertical scroll bar. */
 #include "wm.h"
 
 #define L_RVIEW 0
@@ -182,7 +181,6 @@ static void del_rows(uint32_t h, int count, int row) {
     WR16(lp(h) + L_MAXINDEX, (uint16_t)(2 * ncells(h)));
 }
 
-/* ---- routines ---------------------------------------------------------------------------- */
 static void l_new(void) {
     int vert = pop_bool(), horiz = pop_bool(), grow = pop_bool(), draw = pop_bool();
     (void)horiz;
@@ -413,7 +411,6 @@ static void l_dodraw(void) {
     uint32_t h = pop_l();
     int on = pop_bool();
     WR8(lp(h) + L_DODRAW, on);
-    /* A list made with drawing off has a hidden scroll bar until drawing is turned on. */
     uint32_t sb = RD32(lp(h) + L_VSCROLL);
     if (on && sb && !RD8(deref(sb) + CONTRL_VIS)) {
         WR8(deref(sb) + CONTRL_VIS, 255);
@@ -434,7 +431,6 @@ static void l_scroll(void) {
     scroll_to(h, rd_rect(lp(h) + L_VISIBLE).top + rows);
 }
 
-/* Scrolls so that the first selected cell is at the top. */
 static void l_autoscroll(void) {
     uint32_t h = pop_l();
     for (int i = 0; i < ncells(h); i++)
@@ -503,7 +499,6 @@ static void l_addcolumn(void) {
     if (!offs) return;
     for (int r = 0; r < rows; r++)
         for (int k = 0; k <= cols; k++) {
-            /* a new cell is empty: it starts where the next one does */
             if (k == col - b.left)
                 for (int j = 0; j < count; j++) offs[n++] = (uint16_t)off_of(h, r * cols + k);
             if (k < cols) offs[n++] = (uint16_t)off_raw(h, r * cols + k);
@@ -536,7 +531,6 @@ static void l_delcolumn(void) {
     free(offs);
 }
 
-/* Moves *cell to the next cell along the row, down the column, or row by row when both are set. */
 static int next_cell(uint32_t h, int hnext, int vnext, Point *cell) {
     Rect b = bounds(h);
     Point c = *cell;
@@ -568,8 +562,6 @@ static void l_rect(void) {
                                       : rect_sect(cell_rect(h, c), rd_rect(lp(h) + L_RVIEW)));
 }
 
-/* Compares a cell with the text looked for: the program's function (0 for equal), or without one the
- * International Utilities' comparison, which ignores case. */
 static int cell_matches(uint32_t h, int i, uint32_t text, int16_t len, uint32_t proc) {
     uint32_t cell = deref(RD32(lp(h) + L_CELLS)) + off_of(h, i);
     int n = (int)(off_of(h, i + 1) - off_of(h, i));

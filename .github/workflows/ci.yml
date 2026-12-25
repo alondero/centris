@@ -32,9 +32,11 @@ jobs:
       - name: Lint
         run: python -m ruff check .
 
+      - name: Comment ban
+        run: python scripts/lint_comments.py
+
       - name: Runtime compile check
         run: python -m centris check-runtime
 
-      # Game projects live in their own repositories and run their own tests there.
       - name: Tests
         run: python -m unittest discover -s tests -v

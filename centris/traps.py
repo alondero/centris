@@ -205,7 +205,6 @@ TB = {
     0x3F8: "StdOpcodeProc", 0x3FC: "TranslationDispatch", 0x3FF: "DebugStr",
 }
 
-# OS traps with the HFS trap bit (0x0200) set have distinct names from their MFS counterparts.
 HFS = {
     0x00: "HOpen", 0x07: "HGetVInfo", 0x08: "HCreate", 0x09: "HDelete", 0x0A: "HOpenRF",
     0x0B: "HRename", 0x0C: "HGetFileInfo", 0x0D: "HSetFileInfo", 0x0E: "HUnmountVol",
@@ -213,7 +212,6 @@ HFS = {
     0x42: "HRstFLock", 0x60: "HFSDispatch",
 }
 
-# Dispatched routines: trap word -> selector value -> routine name.
 SELECTORS = {
     0xA060: {  # FSDispatch / HFSDispatch
         0x0001: "PBOpenWD", 0x0002: "PBCloseWD", 0x0005: "PBCatMove",
@@ -232,7 +230,7 @@ SELECTORS = {
         0x000A: "FSpRstFLock", 0x000B: "FSpRename", 0x000C: "FSpCatMove",
         0x000D: "FSpOpenResFile", 0x000E: "FSpCreateResFile", 0x000F: "FSpExchangeFiles",
     },
-    0xAAAA: {  # QuickTime
+    0xAAAA: {
         0x001: "EnterMovies", 0x002: "ExitMovies", 0x003: "GetMoviesError",
         0x004: "GetMoviesStickyError", 0x005: "MoviesTask", 0x006: "PrerollMovie",
         0x007: "LoadMovieIntoRam", 0x008: "LoadMediaIntoRam", 0x009: "SetMovieActive",
@@ -351,7 +349,7 @@ SELECTORS = {
         0x041: "SFGetFilePreview", 0x042: "SFPGetFilePreview", 0x043: "StandardGetFilePreview",
         0x044: "CustomGetFilePreview", 0x045: "MakeFilePreview", 0x046: "AddFilePreview",
     },
-    0xAB1D: {  # QDExtensions (GWorlds)
+    0xAB1D: {
         0x00: "NewGWorld", 0x01: "LockPixels", 0x02: "UnlockPixels", 0x03: "UpdateGWorld",
         0x04: "DisposeGWorld", 0x05: "GetGWorld", 0x06: "SetGWorld", 0x07: "CTabChanged",
         0x08: "PixPatChanged", 0x09: "PortChanged", 0x0A: "GDeviceChanged",
@@ -370,7 +368,7 @@ SELECTORS = {
         0x0403: "RecordPictInfo", 0x0404: "RecordPixMapInfo", 0x0505: "RetrievePictInfo",
         0x0206: "DisposePictInfo",
     },
-    0xA8B5: {  # ScriptUtil TextDispatch
+    0xA8B5: {
         0x820CFFEC: "StringToFormatRec", 0x8210FFE8: "ExtendedToString",
     },
 }

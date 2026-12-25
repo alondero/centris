@@ -1,6 +1,3 @@
-/* Window Manager: window list, per-window pixels, update regions and the native windows that
- * show them. Each Mac window is a native window with a native frame, so the Mac frames, the
- * desktop and window dragging are left to Windows; native actions reach the game as clicks. */
 #include "wm.h"
 #include "ui_theme.h"
 #include "pixels.h"
@@ -9,7 +6,7 @@
 typedef struct {
     uint32_t w;
     int owns_storage;
-    int seq;           /* creation order */
+    int seq;
     HRgn vis_cont;     /* global: the content while visible, empty while hidden */
     Rect user_state;
     int zoomed;
@@ -26,8 +23,6 @@ typedef struct {
     int background;    /* the game's desktop/Background window: virtual, never a native window */
 } WinInfo;
 
-/* A game hook may choose which windows get borderless full-screen presentation: 1 forces it,
- * 0 refuses it, negative keeps the default (a non-dialog window covering the whole screen). */
 int (*wm_fullscreen_hook)(uint32_t w);
 
 static void set_port_bounds(uint32_t w, Rect content);
@@ -47,9 +42,8 @@ static int npending;
 static uint32_t last_front;
 
 static uint32_t main_win, host_front;
-static int from_host;   /* applying a change the user made to a native window */
+static int from_host;
 
-/* the mouse-down the game is handling, as noted when it was handed over */
 static struct {
     int valid;
     Point where;
@@ -58,7 +52,6 @@ static struct {
     uint32_t result;
 } click;
 
-/* A screen overlay (open pop-up menu) drawn above every window and the desktop. */
 static Surface overlay;
 static int overlay_active;
 
@@ -102,13 +95,10 @@ static Rect struct_rect(int proc, Rect c) {
 
 static int has_grow(int proc) { return proc == 0 || proc == 8; }
 
-/* WDEF messages. */
 enum { wDraw = 0, wHit = 1, wCalcRgns = 2, wNew = 3, wDispose = 4, wGrow = 5, wDrawGIcon = 6 };
 enum { wInContent = 1, wInDrag = 2, wInGrow = 3, wInGoAway = 4, wInZoomIn = 5, wInZoomOut = 6 };
 #define WDEF_ENTRY_MASK 0x00FFFFFFu
 
-/* As on a 24-bit Macintosh, the high byte of windowDefProc carries the variation and the low
- * three bytes the recompiled WDEF entry point. */
 static uint32_t custom_wdef_value(uint32_t w) {
 #if RT_CPU_PPC
     (void)w;
@@ -130,7 +120,7 @@ static uint32_t wdef_entry_for_proc(int proc, int *variation) {
 #else
     unsigned bits = (uint16_t)proc;
     int var = (int)(bits & 0xF), id = (int)((bits >> 4) & 0xFFF);
-    if (id < 2) return 0;    /* resource ids 0 and 1 are the built-in WDEFs */
+    if (id < 2) return 0;
     uint32_t entry = rt_def_entry(FOURCC('W', 'D', 'E', 'F'), id);
     if (!entry) return 0;
     *variation = var;
@@ -155,8 +145,6 @@ static int custom_wdef_hit(uint32_t w, Point pt) {
     return (int)(wdef_call(w, wHit, pt_to_l(pt)) & 0xFFFF);
 }
 
-/* The global rectangle occupied by the window's port rectangle, as represented by the port's
- * bitmap or pixmap bounds. */
 static Rect window_port_global(uint32_t w) {
     Rect pr = rd_rect(w + PORT_RECT);
     Rect pb;
@@ -167,7 +155,6 @@ static Rect window_port_global(uint32_t w) {
     return mkrect(pr.top - pb.top, pr.left - pb.left, pr.bottom - pb.top, pr.right - pb.left);
 }
 
-/* Toggle a close or zoom box while the mouse is tracked through it. */
 static int track_custom_box(uint32_t w, int find_part) {
     int raw_part = find_part - 2;
     int shown = 0, inside = 0;
@@ -187,9 +174,6 @@ static int track_custom_box(uint32_t w, int find_part) {
 
 static void calc_regions(uint32_t w) {
     if (custom_wdef_value(w)) {
-        /* A definition written for black-and-white ports finds the window through portBits.bounds. A
-         * colour port has grafVars, chExtra and pnLocHFrac there; the call only computes regions, so
-         * they can lend their place to the pixel map's bounds, where newer definitions look. */
         uint8_t saved[8];
         int lend = port_is_color(w) && deref(RD32(w + CPORT_PIXMAP));
         if (lend) {
@@ -204,13 +188,11 @@ static void calc_regions(uint32_t w) {
     rgn_set_rect(RD32(w + W_STRUC), struct_rect(wm_proc_id(w), c));
 }
 
-/* ---- window pixels: variable depth, converted across display mode changes --------------- */
 static Surface win_raw_surface(uint32_t buf, int row_bytes, int depth, uint32_t ctab, int w, int h) {
     Surface s = {buf, row_bytes, depth, mkrect(0, 0, h, w), ctab};
     return s;
 }
 
-/* (Re)size a window's pixels, keeping what overlaps (converted by RGB) and making the rest white. */
 static int alloc_pixels(WinInfo *wi, int width, int height) {
     if (width < 1) width = 1;
     if (height < 1) height = 1;
@@ -336,7 +318,6 @@ uint32_t wm_screen_pixel_raw(int h, int v, uint32_t *raw) {
     for (uint32_t w = RD32(LM_WindowList); w; w = RD32(w + W_NEXT)) {
         WinInfo *wi = info(w);
         if (!wi || wi->background || !RD8(w + W_VISIBLE)) continue;
-        /* a full-screen window is shown as the whole page, over every window behind it */
         if (wi->fullscreen) return front_page_pixel(h, v, raw);
         Rect c = wm_content_global(w);
         if (!pt_in_rect((Point){(int16_t)v, (int16_t)h}, c)) continue;
@@ -348,14 +329,10 @@ uint32_t wm_screen_pixel_raw(int h, int v, uint32_t *raw) {
     return front_page_pixel(h, v, raw);
 }
 
-/* ---- programs that write to the screen themselves ------------------------------------------
- * Windows own their pixels here, but a Mac program may take the screen's address from the main
- * GDevice and draw there. */
 static struct { uint32_t page; int size; uint8_t *under, *shown; } direct;
 
 static int direct_size(void) { return display_row_bytes() * display_height(); }
 
-/* The window at a screen pixel, NULL for the desktop or a window that shares the display page. */
 static WinInfo *window_on_screen(int h, int v) {
     for (uint32_t w = RD32(LM_WindowList); w; w = RD32(w + W_NEXT)) {
         WinInfo *wi = info(w);
@@ -365,7 +342,6 @@ static WinInfo *window_on_screen(int h, int v) {
     return NULL;
 }
 
-/* Copy the windows, back to front, over the display page. */
 static void compose(uint32_t next) {
     for (uint32_t w = next; w; w = RD32(w + W_NEXT)) {
         WinInfo *wi = info(w);
@@ -412,7 +388,6 @@ void wm_screen_close(void) {
     if (!direct.page) return;
     uint32_t page = direct.page;
     direct.page = 0;
-    /* a mode change or flip since then has replaced the page and drawn it afresh */
     if (page != display_draw_page() || direct_size() > direct.size) return;
     int width = display_width(), height = display_height(), row = display_row_bytes(), depth = display_depth();
     Surface now = win_raw_surface(page, row, depth, qd_display_ctab(), width, height);
@@ -447,9 +422,6 @@ void wm_screen_sync(void) {
     wm_screen_open();
 }
 
-/* Paint the menu bar strip on the screen: white with a black line along the bottom, the titles
- * being in the native menu bar. MBarHeight is 0 while a program hides its menu bar. It draws on
- * the screen itself, so no port changes and windows with their own pixels are left alone. */
 void wm_draw_menu_bar(void) {
     int height = (int16_t)RD16(LM_MBarHeight);
     if (height <= 0) return;
@@ -482,7 +454,6 @@ static void fill_white(WinInfo *wi, const HRgn *global) {
     }
 }
 
-/* ---- full-screen presentation ------------------------------------------------------------- */
 static int fullscreen_eligible(WinInfo *wi) {
     if (!wi || wi->background || !RD8(wi->w + W_VISIBLE) || dialog_is(wi->w)) return 0;
     if (wm_fullscreen_hook) {
@@ -495,8 +466,6 @@ static int fullscreen_eligible(WinInfo *wi) {
            c.left == s.left && c.bottom == s.bottom && c.right == s.right;
 }
 
-/* Only the frontmost screen-covering window shares the display pages; any window behind it uses
- * its own buffer at the display depth. */
 static uint32_t pick_fullscreen(void) {
     for (uint32_t w = RD32(LM_WindowList); w; w = RD32(w + W_NEXT)) {
         WinInfo *wi = info(w);
@@ -511,11 +480,9 @@ int wm_is_fullscreen(uint32_t w) {
     return wi ? wi->fullscreen : 0;
 }
 
-/* ---- native windows ----------------------------------------------------------------------- */
 static void host_frame(WinInfo *wi) {
     if (!wi->host || from_host) return;
     if (wi->fullscreen) {
-        /* the whole display page is shown, including any rows above the content */
         plat_win_set_frame(wi->host, display_bounds(), display_front_page(), display_width(),
                            display_height(), display_depth(), qd_display_ctab());
     } else {
@@ -523,7 +490,6 @@ static void host_frame(WinInfo *wi) {
     }
 }
 
-/* Point a window at the display draw page, where its content sits at its place on the screen. */
 static void share_page(WinInfo *wi) {
     if (wi->owns_pixels && wi->buf) px_free(wi->buf);
     Rect c = wm_content_global(wi->w);
@@ -544,7 +510,6 @@ static void own_pixels(WinInfo *wi) {
     if (alloc_pixels(wi, c.right - c.left, c.bottom - c.top)) sync_window_port(wi);
 }
 
-/* Make a window share the display draw page, or give it its own buffer again. */
 static void sync_fullscreen(void) {
     uint32_t fs = pick_fullscreen();
     for (int i = 0; i < nwins; i++) {
@@ -606,10 +571,6 @@ void wm_palette_changed(void) {
     plat_maybe_present();
 }
 
-/* The main window carries the menu bar. By default that is the zoomable document window once
- * there is one, before that the oldest visible window with a close box, and only failing those
- * a panel. A game whose windows do not fit that pattern ranks them itself with
- * wm_main_rank_hook (higher wins, 0 excludes the window, negative keeps the default). */
 int (*wm_main_rank_hook)(uint32_t w);
 int wm_all_dialogs_modal;
 
@@ -643,7 +604,6 @@ static uint32_t choose_main(void) {
     return 0;
 }
 
-/* The frontmost real (non-virtual) window, used for native activation and modality. */
 static uint32_t native_front(void) {
     for (uint32_t w = RD32(LM_WindowList); w; w = RD32(w + W_NEXT)) {
         WinInfo *wi = info(w);
@@ -659,9 +619,6 @@ void wm_note_draw(uint32_t port) {
     if (wi && wi->host) plat_win_dirty(wi->host);
 }
 
-/* Whether the page a full-screen window shares has changed since the last call. A program that
- * writes to screen memory makes no call that would mark the window as drawn. Only pages below
- * 16 MB are compared: those are the ones such programs can write to with 24-bit addresses. */
 int wm_screen_written(void) {
     static uint8_t *shown;
     static size_t shown_size;
@@ -687,9 +644,6 @@ static void host_sync(void) {
         main_win = m;
         plat_win_set_main(m ? info(m)->host : 0);
     }
-    /* A front dialog with a modal frame (or any dialog, for games that set wm_all_dialogs_modal)
-     * disables the real windows behind it, as native modal dialogs do. Windows are enabled before
-     * and disabled after the dialog is shown or hidden, so activation stays with us. */
     int proc = f ? wm_proc_id(f) : 0;
     int modal = f && dialog_is(f) && (wm_all_dialogs_modal || proc == 1 || proc == 2 || proc == 3 || proc == 5);
     for (int i = 0; i < nwins; i++)
@@ -710,7 +664,6 @@ static void host_sync(void) {
         if (modal && wins[i].w != f) plat_win_enable(wins[i].host, 0);
 }
 
-/* ---- layout ------------------------------------------------------------------------------- */
 static void set_port_vis(uint32_t w, const HRgn *vc) {
     Point o = port_origin(w);
     HRgn local;
@@ -721,8 +674,6 @@ static void set_port_vis(uint32_t w, const HRgn *vc) {
     hr_free(&local);
 }
 
-/* The Mac keeps one window to activate and one to deactivate, not a queue. A window that loses the
- * front before the program asked for events never gets an activate event, and so no deactivate. */
 static void queue_activation(uint32_t old, uint32_t front) {
     int seen = 1;
     for (int i = 0; i < npending; i++)
@@ -736,8 +687,6 @@ static void queue_activation(uint32_t old, uint32_t front) {
     if (front && npending < 16) pending[npending++] = (PendingAct){front, 1};
 }
 
-/* Windows never hide one another's pixels: a window sees its whole content while it is shown.
- * Content that becomes visible (shown, or grown) is erased and added to the update region. */
 static void layout(void) {
     for (int i = 0; i < nwins; i++) {
         WinInfo *wi = &wins[i];
@@ -793,7 +742,6 @@ void wm_invalidate_global(uint32_t w, const HRgn *global) {
     hr_free(&add);
 }
 
-/* ---- list management ------------------------------------------------------------------------ */
 static void unlink_window(uint32_t w) {
     uint32_t prev = 0;
     for (uint32_t x = RD32(LM_WindowList); x; prev = x, x = RD32(x + W_NEXT)) {
@@ -828,8 +776,6 @@ static void rehilite(void) {
     for (uint32_t w = RD32(LM_WindowList); w; w = RD32(w + W_NEXT)) WR8(w + W_HILITED, w == f);
 }
 
-/* The port's bitmap keeps the Mac's screen-shaped bounds (local and global coordinates relate
- * through them); drawing reaches the window's own pixels through wm_window_surface. */
 static void set_port_bounds(uint32_t w, Rect content) {
     Rect pr = rd_rect(w + PORT_RECT);
     Rect pb = mkrect(pr.top - content.top, pr.left - content.left, pr.top - content.top + display_height(),
@@ -1058,7 +1004,6 @@ uint32_t wm_find_by_title(const char *title) {
     return 0;
 }
 
-/* Test hook: one line per Mac window, including the virtual background window. */
 void wm_debug_dump(FILE *f) {
     uint32_t front = wm_front();
     for (int i = 0; i < nwins; i++) {
@@ -1072,7 +1017,6 @@ void wm_debug_dump(FILE *f) {
     }
 }
 
-/* ---- hit testing ------------------------------------------------------------------------------ */
 void wm_note_mouse_down(const HostEvent *e) {
     click.valid = 1;
     click.where = e->where;
@@ -1134,7 +1078,6 @@ int wm_find(Point pt, uint32_t *win) {
 
 int wm_find_part(Point pt, uint32_t *win) { return find_part(pt, win); }
 
-/* a native close button or zoom: answered once, for the window it was noted for */
 static int take_native_part(uint32_t w, int part) {
     if (!click.valid || click.win != w || click.part != part) return 0;
     click.part = 0;
@@ -1165,7 +1108,6 @@ void wm_track_pump(void) {
     plat_present();
 }
 
-/* ---- traps ------------------------------------------------------------------------------------- */
 static uint32_t get_wmgr_port(void) {
     if (!wmgr_port) {
         wmgr_port = sys_alloc(PORT_SIZE);
@@ -1220,7 +1162,7 @@ static void get_new_window_common(int color) {
     memcpy(t, d + 19, n);
     t[n] = 0;
     uint32_t w = wm_new_window(storage, b, t, vis, proc, behind, goaway, refcon, color);
-    if (color) {                /* a palette with the template's id belongs to the window */
+    if (color) {
         uint32_t pal = palette_get_new(id);
         if (pal) palette_set(w, pal, 1);
     }
@@ -1244,12 +1186,10 @@ void t_SendBehind(uint32_t op) {
     rehilite();
     layout();
 }
-/* The routines a program calls after changing the window order itself. Windows here never cover one
- * another's pixels, so there is no newly exposed content: only frames are drawn again. */
-void t_CalcVis(uint32_t op) { (void)op; pop_l(); }                                 /* (window) */
-void t_CalcVisBehind(uint32_t op) { (void)op; pop_l(); pop_l(); }                  /* (startWindow, clobberedRgn) */
-void t_PaintOne(uint32_t op) { (void)op; pop_l(); pop_l(); layout(); }             /* (window, clobberedRgn) */
-void t_PaintBehind(uint32_t op) { (void)op; pop_l(); pop_l(); layout(); }          /* (startWindow, clobberedRgn) */
+void t_CalcVis(uint32_t op) { (void)op; pop_l(); }
+void t_CalcVisBehind(uint32_t op) { (void)op; pop_l(); pop_l(); }
+void t_PaintOne(uint32_t op) { (void)op; pop_l(); pop_l(); layout(); }
+void t_PaintBehind(uint32_t op) { (void)op; pop_l(); pop_l(); layout(); }
 void t_HiliteWindow(uint32_t op) {
     (void)op;
     int f = pop_bool();
@@ -1278,8 +1218,6 @@ void t_GetWTitle(uint32_t op) {
 }
 void t_SetWRefCon(uint32_t op) { (void)op; uint32_t v = pop_l(), w = pop_l(); WR32(w + W_REFCON, v); }
 void t_GetWRefCon(uint32_t op) { (void)op; uint32_t w = pop_l(); ret_l(RD32(w + W_REFCON)); }
-/* The auxiliary window record every window shares while it has no colours of its own: the standard
- * content, frame, text, hilite and title bar colours. */
 static uint32_t default_aux_win(void) {
     static uint32_t aux;
     if (!aux) {
@@ -1303,7 +1241,7 @@ void t_GetAuxWin(uint32_t op) {
     uint32_t out = pop_l();
     pop_l();
     if (out) WR32(out, default_aux_win());
-    ret_bool(0);                                                         /* no record of its own */
+    ret_bool(0);
 }
 void t_GetWVariant(uint32_t op) {
     (void)op;
@@ -1411,7 +1349,6 @@ void t_FindWindow(uint32_t op) {
     ret_w((uint16_t)part);
 }
 
-/* Native title bars move standard windows (wm_host_moved); a custom WDEF owns its drag region. */
 void t_DragWindow(uint32_t op) {
     (void)op;
     Rect dragrect = rd_rect(pop_l());
@@ -1473,7 +1410,6 @@ static void grow_dimensions(uint32_t w, Point start, Point m, Rect limits, int *
     *nh = height;
 }
 
-/* A native resize answers at once; a click on the Mac grow box starts a native resize. */
 void t_GrowWindow(uint32_t op) {
     (void)op;
     Rect limits = rd_rect(pop_l());
@@ -1543,7 +1479,6 @@ void t_PinRect(uint32_t op) {
     ret_l(pt_to_l(p));
 }
 
-/* follows the mouse until it is released; the outline is not drawn */
 void t_DragGrayRgn(uint32_t op) {
     (void)op;
     pop_l();
@@ -1618,7 +1553,6 @@ static void drag_custom_window(uint32_t w, Point start, const Rect *bounds) {
     move_window(w, c.left + dh, c.top + dv, front);
 }
 
-/* Standard desk-accessory windows still use native frames; custom definition windows own theirs. */
 void wm_drag(uint32_t w, Point start) {
     WinInfo *wi = info(w);
     if (!wi) return;

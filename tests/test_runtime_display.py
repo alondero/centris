@@ -15,8 +15,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from centris import traps  # noqa: E402
-from centris.build import (  # noqa: E402
+from centris import traps
+from centris.build import (
     COMMON,
     LIBS,
     RUNTIME,
@@ -28,13 +28,12 @@ from centris.build import (  # noqa: E402
     find_gcc,
     find_sdl2,
 )
-from centris.layout import Layout  # noqa: E402
+from centris.layout import Layout
 
 TEST_SRC = os.path.join(ROOT, "tests", "runtime_display_test.c")
 
 
 def _runtime_sources(backend="win32"):
-    # Match centris/build.py: Windows has both Win32 hosts, POSIX only the SDL2 host.
     if WINDOWS:
         excluded = {"main.c", "plat_win32.c" if backend == "sdl2" else "plat_sdl.c"}
     else:

@@ -29,7 +29,6 @@ class Harness:
         self.test_data = os.path.join(self.build_dir, "test_data")
         self.scripts = os.path.join(path, "tests", "scripts")
 
-    # ---- building ------------------------------------------------------------------
     def require_source(self):
         """Skip the calling test class when neither the original nor an extracted copy is around."""
         try:
@@ -55,7 +54,6 @@ class Harness:
         with open(rsrc_path, "rb") as f:
             return f.read()
 
-    # ---- running -------------------------------------------------------------------
     def out(self, name):
         """A path in the build folder for a test's script, screenshot or dump."""
         return os.path.join(self.build_dir, name)
@@ -81,7 +79,6 @@ class Harness:
         return self.run_game(path, **kw)
 
 
-# ---- screenshots (24-bit bottom-up BMP, written by the script command `screenshot`) ---------
 def read_bmp(path):
     with open(path, "rb") as f:
         data = f.read()
@@ -134,7 +131,6 @@ def read_window_dump(path, kind=None):
     return rows
 
 
-# ---- checks every game gets for free ---------------------------------------------------------
 class M68kRecompilerChecks:
     """Mix into a unittest.TestCase and set H: checks the recompiler's view of a 68k game.
 

@@ -91,7 +91,7 @@ static uint32_t pstring(const char *s) {
 static uint32_t new_window(const char *title, Rect r) {
     uint32_t bounds = mm_new_ptr(8);
     wr_rect(bounds, r);
-    return call_trap(0xA913, 'L', "LLLBWLBL", 0, bounds, pstring(title), 1, 4, 0xFFFFFFFFu, 0, 0); /* NewWindow */
+    return call_trap(0xA913, 'L', "LLLBWLBL", 0, bounds, pstring(title), 1, 4, 0xFFFFFFFFu, 0, 0);
 }
 
 static Uint32 host_window(const char *title) {
@@ -133,8 +133,8 @@ static Uint32 SDLCALL click_first_row(Uint32 interval, void *param) {
 
 static uint32_t next_choice(void) {
     for (int i = 0; i < 20; i++) {
-        if (!call_trap(0xA970, 'B', "WL", 2u, event_rec)) continue; /* GetNextEvent(mDownMask) */
-        return call_trap(0xA93D, 'L', "L", RD32(event_rec + 10));   /* MenuSelect */
+        if (!call_trap(0xA970, 'B', "WL", 2u, event_rec)) continue;
+        return call_trap(0xA93D, 'L', "L", RD32(event_rec + 10));
     }
     return 0;
 }
@@ -144,15 +144,15 @@ int main(void) {
     screen_h = 600;
     rt_init(false, 1, NULL);
     event_rec = mm_new_ptr(16);
-    uint32_t file = call_trap(0xA931, 'L', "WL", fileMenu, pstring("File")); /* NewMenu */
+    uint32_t file = call_trap(0xA931, 'L', "WL", fileMenu, pstring("File"));
     uint32_t sub = call_trap(0xA931, 'L', "WL", optionsMenu, pstring("Options"));
-    call_trap(0xA933, 'V', "LL", file, pstring("Open;Options"));             /* AppendMenu */
+    call_trap(0xA933, 'V', "LL", file, pstring("Open;Options"));
     call_trap(0xA933, 'V', "LL", sub, pstring("Sound;A long name to make the list wide"));
-    call_trap(0xA84F, 'V', "LWW", file, 2u, 0x1Bu);                          /* SetItemCmd */
-    call_trap(0xA944, 'V', "LWW", file, 2u, optionsMenu);                    /* SetItemMark */
-    call_trap(0xA935, 'V', "LW", file, 0u);                                  /* InsertMenu */
+    call_trap(0xA84F, 'V', "LWW", file, 2u, 0x1Bu);
+    call_trap(0xA944, 'V', "LWW", file, 2u, optionsMenu);
+    call_trap(0xA935, 'V', "LW", file, 0u);
     call_trap(0xA935, 'V', "LW", sub, 0xFFFFu);
-    call_trap(0xA937, 'V', "");                                              /* DrawMenuBar */
+    call_trap(0xA937, 'V', "");
     new_window("centris-main", mkrect(60, 60, 260, 460));
     new_window("centris-other", mkrect(300, 500, 400, 700));
     for (int i = 0; i < 4; i++) plat_pump(0);
@@ -161,7 +161,6 @@ int main(void) {
     CHECK(window_id && other_id);
     if (failures) return 1;
 
-    /* clicks: the submenu opens as the pointer reaches its item */
     push_button(window_id, 1, titleX, barY);
     push_button(window_id, 0, titleX, barY);
     push_move(window_id, titleX, secondRow, 0);
@@ -170,7 +169,6 @@ int main(void) {
     push_button(window_id, 0, subX, thirdRow);
     CHECK_EQ(next_choice(), (uint32_t)optionsMenu << 16 | 2);
 
-    /* one press, held to the item, with the mouse reported relative to another window */
     int mx, my, ox, oy;
     SDL_GetWindowPosition(SDL_GetWindowFromID(window_id), &mx, &my);
     SDL_GetWindowPosition(SDL_GetWindowFromID(other_id), &ox, &oy);
@@ -181,7 +179,6 @@ int main(void) {
     push_button(other_id, 0, subX + mx - ox, secondRow + my - oy);
     CHECK_EQ(next_choice(), (uint32_t)optionsMenu << 16 | 1);
 
-    /* back from the submenu to another item of the menu that opened it */
     push_button(window_id, 1, titleX, barY);
     push_button(window_id, 0, titleX, barY);
     push_move(window_id, titleX, secondRow, 0);

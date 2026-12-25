@@ -10,9 +10,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from centris import render  # noqa: E402
-from centris.build import BuildError, find_gcc  # noqa: E402
-from centris.render import Image, compare_images, read_bmp, read_png, write_diff, write_png  # noqa: E402
+from centris import render
+from centris.build import BuildError, find_gcc
+from centris.render import Image, compare_images, read_bmp, read_png, write_diff, write_png
 
 FAKE_RENDERER = r"""
 #include <stdio.h>
@@ -182,13 +182,10 @@ class ImageTest(unittest.TestCase):
         self.assertEqual(diff["first"], (1, 1, (20, 10, 10), (10, 10, 10)))
         self.assertEqual(diff["max_delta"], 245)
         self.assertEqual(compare_images(expected, expected), None)
-        # per-channel delta tolerance treats the small change as equal; the large one remains
         diff = compare_images(actual, expected, max_delta=10)
         self.assertEqual(diff["pixels"], 1)
         self.assertEqual(diff["first"][0], 4)
-        # pixel-count tolerance accepts one differing pixel
         self.assertIsNone(compare_images(actual, expected, max_delta=10, tolerance=1))
-        # ignore rectangles mask both differing pixels
         diff = compare_images(actual, expected, ignore=[[0, 0, 2, 2], [3, 1, 6, 3]])
         self.assertIsNone(diff)
         self.assertEqual(compare_images(expected, make_image(5, 4))["size"], (6, 4, 5, 4))
@@ -306,7 +303,6 @@ class EndToEndTest(unittest.TestCase):
             self.assertEqual(result.status, "pass", logs)
             self.assertEqual(len(result.shots), 2)
 
-            # changing one golden pixel fails with details and writes a diff image
             rgb = bytearray(read_png(golden).rgb)
             rgb[(1 * 3 + 1) * 3:(1 * 3 + 1) * 3 + 3] = b"\x00\x00\x00"
             write_png(golden, Image(3, 2, bytes(rgb)))
@@ -319,13 +315,11 @@ class EndToEndTest(unittest.TestCase):
             self.assertTrue(os.path.exists(shot.diff))
             self.assertTrue(any("FAIL" in line for line in logs))
 
-            # an ignore rectangle accepts the mismatch
             with open(os.path.join(tmp, "tests", "render.toml"), "w", encoding="utf-8") as f:
                 f.write("[scenes.demo]\nignore = [[0, 0, 3, 2]]\n")
             result = render.run_project(tmp, build=False, log=lambda *_: None)
             self.assertEqual(result.status, "pass")
 
-            # an orphan golden (no captured screenshot) fails instead of being ignored
             orphan = os.path.join(tmp, "tests", "render", "golden", "demo", "ghost.png")
             write_png(orphan, Image(1, 1, b"\x00\x00\x00"))
             result = render.run_project(tmp, build=False, log=lambda *_: None)
@@ -334,7 +328,6 @@ class EndToEndTest(unittest.TestCase):
             os.remove(orphan)
             self.assertEqual(render.run_project(tmp, build=False, log=lambda *_: None).status, "pass")
 
-            # --only selects scenes and reports typos
             result = render.run_project(tmp, only=["demo"], build=False, log=lambda *_: None)
             self.assertEqual(result.status, "pass")
             with self.assertRaises(render.RenderError) as cm:
