@@ -3803,8 +3803,10 @@ class GenericRepositoryTest(unittest.TestCase):
     """Centris is a generic library: game projects live in their own repositories, so this one must
     not hold a game folder or name any game."""
 
-    GAME_NAMES = ("rogue", "monopoly", "gopher", "macplay", "macrogue", "gophergolf")
-    SCANNED = ("centris", "runtime", "docs", "tests", ".github")
+    GAME_NAMES = ("rogue", "monopoly", "gopher", "macplay", "macrogue", "gophergolf", "catan", "civilization",
+                  "billygoesbowling", "billy goes bowling", "galactictrader", "galactic trader", "atrain", "a-train",
+                  "3inthree", "3 in three")
+    SCANNED = ("centris", "runtime", "docs", "tests", ".github", ".claude/skills")
     SCANNED_FILES = ("README.md", "CONTRIBUTING.md", "CLAUDE.md", "pyproject.toml", "requirements.txt", ".gitignore")
 
     def test_no_game_folder(self):
