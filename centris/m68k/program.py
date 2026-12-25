@@ -106,9 +106,6 @@ class Program:
             if far:
                 far_segments.append(seg)
             base = (base + len(data) + 0xFF) & ~0xFF
-        # Custom definition functions are standalone 68k code resources. Recompile every
-        # MDEF, WDEF and CDEF in the application's resource fork, placing the segments in the
-        # code area after the CODE segments so the managers can call them like the Toolbox does.
         self.defs = {}
         self.mdefs = {}
         for typ in (b"MDEF", b"WDEF", b"CDEF"):
@@ -151,10 +148,6 @@ class Program:
                     continue
                 call = self.a5 + self.jt_off + i * 8 + 2
                 target_seg = self.segments[seg]
-                # Near-format jump-table offsets skip the four-byte header, even when they
-                # refer into a far-model segment. Far-format offsets are measured from the
-                # start of the segment (the first routine is normally at offset 0x28,
-                # immediately after the 40-byte header).
                 target = target_seg.base + off if far_entry else target_seg.base + 4 + off
                 self.jt.append((i, call, target, seg))
             if not self.jt:
@@ -275,7 +268,6 @@ class Program:
                 raise ValueError("compressed DATA writes outside the A5 world")
             image[at:at + len(out)] = out
 
-        # CODE 1's startup stores its own base at an A5 global before running the program.
         entry_offset = flat.relocations[1][0] - 2 if flat.relocations[1] else len(code1.data)
         code1_disp = self._flat_code1_base_global(code1, entry_offset)
         code1_global = self.below_a5 + code1_disp
@@ -303,9 +295,6 @@ class Program:
         self.jt_by_call = {c: t for _, c, t, _ in self.jt}
         self.a5_image = bytes(image)
 
-        # The first relocated helper call in CODE 1 is the point where the original startup has
-        # finished loading and enters normal program initialization.  Start there: the memory image
-        # above already contains everything the earlier decompression and relocation steps produce.
         if flat.relocations[1]:
             self.entry_point = code1.base + flat.relocations[1][0] - 2
         else:
@@ -351,9 +340,6 @@ class Program:
 
     def _apply_far_relocations(self, seg):
         data = seg.data
-        # Both streams hold offsets the loader adds the base to; the linker leaves references below
-        # A5 (global data) negative and references above it (the jump table) positive. References
-        # into the segment itself count from the end of the header.
         for off in self._decode_far_relocations(data, struct.unpack(">I", data[0x14:0x18])[0], seg.num, "A5"):
             old = struct.unpack(">I", data[off:off + 4])[0]
             data[off:off + 4] = struct.pack(">I", (old + self.a5) & 0xFFFFFFFF)

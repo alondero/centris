@@ -15,6 +15,7 @@ project.
 .venv/bin/python -m centris check-runtime
 .venv/bin/python -m unittest discover -s tests -v
 .venv/bin/python -m ruff check .
+.venv/bin/python scripts/lint_comments.py
 ```
 
 In PowerShell use `.venv\Scripts\python`. Windows and Linux (including the Steam Deck) are equally
@@ -36,6 +37,10 @@ which check proves which kind of change, without needing a copy of any real prog
 - Headless runs use virtual time only. Keep it that way: tests compare screenshots exactly.
 - Addresses shared by recompiler and runtime come from `centris/layout.py` (generated `layout.h`);
   never hard-code one in C.
+- Do not write code comments; `scripts/lint_comments.py` rejects them. Express the point as a name,
+  type, constant or test, put a non-obvious decision in `docs/adr/`, and report a shortcut as an
+  issue. Search `docs/adr/` for a symbol before changing it. `scripts/comment_baseline.txt` only
+  shrinks: after removing a listed comment, run the script with `--update`.
 - A new trap handler is `void t_Name(uint32_t op)` (non-static, so PowerPC bridges can link to
   it) plus a `TB(0xA...)` registration; a new PowerPC import is one line in
   `runtime/ppc_imports.inc`.

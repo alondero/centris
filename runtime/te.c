@@ -1,4 +1,3 @@
-/* TextEdit: TERec handles with line starts, drawing, key editing and the TE scrap. */
 #include "wm.h"
 
 #define TE_DEST 0
@@ -86,7 +85,6 @@ static int line_of(uint32_t h, int pos) {
     return n > 0 ? n - 1 : 0;
 }
 
-/* ---- drawing ------------------------------------------------------------------------------ */
 static void prep_ctx(uint32_t h, DrawCtx *c, const Rect *update) {
     uint32_t port = RD32(tp(h) + TE_INPORT);
     ctx_from_port(c, port);
@@ -148,7 +146,6 @@ static void te_redraw_all(uint32_t h, const Rect *update) {
     draw_lines(h, 0, last, update);
 }
 
-/* ---- editing -------------------------------------------------------------------------------- */
 static void replace_range(uint32_t h, int a, int b, const uint8_t *ins, int n) {
     uint32_t th = RD32(tp(h) + TE_HTEXT);
     int len = (int)mm_handle_size(th);
@@ -211,7 +208,6 @@ static int pos_from_point(uint32_t h, Point p) {
     return b;
 }
 
-/* ---- traps ---------------------------------------------------------------------------------- */
 void t_TEInit(uint32_t op) {
     (void)op;
     if (!RD32(LM_TEScrpHandle)) WR32(LM_TEScrpHandle, mm_new_handle(0));
@@ -245,8 +241,6 @@ void t_TENew(uint32_t op) {
     ret_l(new_record(qd_port(), dest, view, mm_new_handle(0)));
 }
 
-/* The record a dialog's textH points to. It holds no text of its own: its text handle is the
- * handle of the edit item it is on, so programs that call TextEdit on it change the item. */
 uint32_t te_new_shared(uint32_t port, Rect box, uint32_t text) {
     uint32_t h = new_record(port, box, box, text);
     s16(h, TE_ACTIVE, 1);
@@ -254,7 +248,6 @@ uint32_t te_new_shared(uint32_t port, Rect box, uint32_t text) {
     return h;
 }
 
-/* Move a shared record to another edit item, or pick up a change of the item's text. */
 void te_share(uint32_t h, Rect box, uint32_t text) {
     wr_rect(tp(h) + TE_DEST, box);
     wr_rect(tp(h) + TE_VIEW, box);
@@ -302,8 +295,6 @@ void t_TEUpdate(uint32_t op) {
     te_redraw_all(h, &r);
 }
 
-/* PROCEDURE TEScroll(dh, dv: INTEGER; hTE: TEHandle): the text moves within the view rectangle, and
- * what comes into view is drawn. */
 void t_TEScroll(uint32_t op) {
     (void)op;
     uint32_t h = pop_l();
@@ -456,7 +447,7 @@ void t_TEDispatch(uint32_t op) {
     (void)op;
     uint16_t sel = pop_uw();
     switch (sel) {
-    case 1: { /* TESetStyle: enough for whole-record font/size/face changes. */
+    case 1: {
         uint32_t h = pop_l();
         pop_bool();
         uint32_t style = pop_l();
@@ -486,7 +477,7 @@ void t_TEDispatch(uint32_t op) {
         if (ascentp) WR16(ascentp, RD16(tp(h) + TE_ASCENT));
         break;
     }
-    case 4: /* TEGetStyleHandle: this runtime stores only the base style. */
+    case 4:
         pop_l();
         ret_l(0);
         break;
@@ -503,7 +494,7 @@ void t_TEDispatch(uint32_t op) {
     }
     case 7: { /* TEStyleInsert */
         uint32_t h = pop_l();
-        pop_l(); /* style scrap; plain insertion is sufficient for layout */
+        pop_l();
         int32_t len = (int32_t)pop_l();
         uint32_t text = pop_l();
         if (len > 0 && text) {
@@ -553,7 +544,7 @@ void t_TEDispatch(uint32_t op) {
         ret_bool(1);
         break;
     }
-    case 11: /* TEUseStyleScrap: attributes are approximate; consume arguments. */
+    case 11:
         pop_l();
         pop_bool();
         pop_l();

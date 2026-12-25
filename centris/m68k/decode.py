@@ -204,7 +204,6 @@ class Decoder:
         e.xlong = bool(ext & 0x800)
         e.xscale = 1 << ((ext >> 9) & 3)
         if ext & 0x100:
-            # 68020 full-format extension word
             bs, is_, bdsz, iis = (ext >> 7) & 1, (ext >> 6) & 1, (ext >> 4) & 3, ext & 7
             bd = 0
             if bdsz == 2:

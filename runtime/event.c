@@ -1,4 +1,3 @@
-/* Event Manager: queue of host input, activate/update synthesis, mouse/keyboard state. */
 #include <time.h>
 #include "wm.h"
 
@@ -38,7 +37,6 @@ void ticks_update(void) {
     tasks_pump();
 }
 
-/* The game is polling for input or time: fast-forward headless runs, yield in windowed ones. */
 static void idle(int ms) {
     if (plat_headless) {
         if (!rt_poll_suspended()) plat_sleep_ms(ms);
@@ -61,10 +59,8 @@ static void write_event(uint32_t ev, int what, uint32_t msg, Point where, uint16
     WR16(ev + 14, mods);
 }
 
-/* An event queue element (EvQEl): qLink, qType, then the event record. */
 enum { EVQEL_SIZE = 22, EVQ_TYPE = 4, EVQ_RECORD = 6 };
 
-/* The program may have rewritten the element of an event it posted. */
 static void refresh_posted(HostEvent *e) {
     if (!e->element) return;
     uint32_t r = e->element + EVQ_RECORD;
@@ -113,7 +109,6 @@ int ev_get(uint16_t mask, uint32_t ev, int remove) {
     return 0;
 }
 
-/* No event: keep a program that paces itself by its event loop to the rate its game.toml asks for. */
 static int wait_out_null_event(uint16_t mask, uint32_t ev) {
     static uint64_t last_us;
     if (rt_game.null_event_ms <= 0) return 0;
@@ -147,7 +142,6 @@ int ev_wait(uint16_t mask, uint32_t ev, uint32_t sleep_ticks) {
     }
 }
 
-/* ---- traps -------------------------------------------------------------------------------- */
 void t_GetNextEvent(uint32_t op) {
     (void)op;
     uint32_t ev = pop_l();
@@ -204,7 +198,6 @@ void t_FlushEvents(uint32_t op) {
     D(0) = 0;
 }
 
-/* PostEvent, and PPostEvent, which also returns the queue element in A0. */
 void t_PostEvent(uint32_t op) {
     static uint32_t elements;
     static int next;
@@ -215,7 +208,7 @@ void t_PostEvent(uint32_t op) {
         return;
     }
     if (!elements) elements = mm_new_ptr(EQ_MAX * 24);
-    if (neq == EQ_MAX) {                                        /* the oldest event gives way */
+    if (neq == EQ_MAX) {
         memmove(&eq[0], &eq[1], sizeof(HostEvent) * (EQ_MAX - 1));
         neq--;
     }
@@ -270,8 +263,6 @@ int ev_popup_take_escape(void) {
     return 0;
 }
 
-/* Some games wait in `while (!Button())` loops that the user could otherwise not leave through
- * the window's close button or the menu bar; such a game sets this from its init hook. */
 int rt_button_breaks_waits;
 
 static int quit_event_queued(void) {

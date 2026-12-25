@@ -1,5 +1,3 @@
-/* QuickDraw regions: conversion between the Mac inversion-point format and
- * per-row span lists, plus boolean operations. */
 #include "qd.h"
 
 void hr_init(HRgn *r) { memset(r, 0, sizeof *r); }
@@ -51,8 +49,6 @@ void hr_from_rect(HRgn *r, Rect rc) {
     r->start[rc.bottom - rc.top] = r->nxs;
 }
 
-/* Fill r with the 1-bits of a 1-bit bitmap (base pointer, rowBytes and bounds in
- * Mac bitmap coordinates); used by BitMapToRegion. */
 void hr_from_bitmap(HRgn *r, uint32_t base, int row_bytes, Rect bounds) {
     hr_free(r);
     if (base == 0 || row_bytes <= 0 || rect_empty(bounds)) {
@@ -111,7 +107,6 @@ int hr_contains(const HRgn *r, int h, int v) {
     return 0;
 }
 
-/* combine two sorted boundary lists with a boolean predicate */
 static int combine(const int16_t *a, int na, const int16_t *b, int nb, int op, int16_t *out) {
     int ia = 0, ib = 0, ina = 0, inb = 0, inr = 0, no = 0;
     while (ia < na || ib < nb) {
@@ -194,9 +189,6 @@ void hr_sect_rect(HRgn *r, Rect rc) {
     hr_free(&t);
 }
 
-/* Along one axis, (h, v) being its unit vector: shrinking by n keeps the points that all copies
- * shifted by -n..n share, and growing takes every point of any copy. r always covers the shifts
- * -k..k, so each step can move it by up to 2k + 1. */
 static void hr_inset_axis(HRgn *r, int n, int h, int v) {
     int op = n < 0 ? HR_UNION : HR_SECT;
     if (n < 0) n = -n;
@@ -216,7 +208,6 @@ static void hr_inset_axis(HRgn *r, int n, int h, int v) {
     }
 }
 
-/* InsetRgn: move every boundary point inward by (dh, dv), or outward where negative. */
 void hr_inset(HRgn *r, int dh, int dv) {
     Rect b = hr_bbox(r);
     if (2 * dh >= b.right - b.left || 2 * dv >= b.bottom - b.top) {
@@ -246,11 +237,6 @@ static int hr_clamp_coord(long long v) {
     return (int)v;
 }
 
-/* Map a region pointwise from srcRect to dstRect. Destination pixels are inverse mapped so
- * shrinking and enlarging a region agrees with quickdraw's MapRgn/MapPoly (a mapped pixel is
- * covered when the source coordinate it samples lies inside the source region). The output
- * range is derived from the input bounding box mapped through the transform, so parts of the
- * region outside srcRect are mapped proportionally instead of being clipped to dstRect. */
 void hr_map(HRgn *out, const HRgn *in, Rect src, Rect dst) {
     hr_free(out);
     int sw = src.right - src.left, sh = src.bottom - src.top;
@@ -331,7 +317,6 @@ void hr_from_mac(HRgn *r, uint32_t rgnh) {
             for (int i = 0; i < ns; i++) hr_push_x(r, state[i]);
         }
         if (y > y_prev) y_prev = y;
-        /* symmetric difference of sorted lists */
         int i = 0, j = 0, nm = 0;
         while (i < ns || j < nl) {
             if (j >= nl || (i < ns && state[i] < line[j])) merged[nm++] = state[i++];
@@ -369,7 +354,6 @@ static int hr_to_mac_impl(const HRgn *r, uint32_t rgnh, int limit) {
         wr_rect(p + 2, bb);
         return 1;
     }
-    /* encode */
     int cap = 64, n = 0;
     int16_t *buf = (int16_t *)malloc(sizeof(int16_t) * cap);
 #define EMIT(v) do { if (n == cap) { cap *= 2; buf = (int16_t *)realloc(buf, sizeof(int16_t) * cap); } buf[n++] = (int16_t)(v); } while (0)
@@ -380,7 +364,6 @@ static int hr_to_mac_impl(const HRgn *r, uint32_t rgnh, int limit) {
         const int16_t *cur = NULL;
         int ncur = y < r->bottom ? hr_row(r, y, &cur) : 0;
         if (rows_equal(prev, nprev, cur, ncur)) continue;
-        /* inversion points are the symmetric difference of the two rows' boundary sets */
         int i = 0, j = 0, nd = 0;
         while (i < nprev || j < ncur) {
             if (j >= ncur || (i < nprev && prev[i] < cur[j])) diff[nd++] = prev[i++];
@@ -411,11 +394,8 @@ static int hr_to_mac_impl(const HRgn *r, uint32_t rgnh, int limit) {
 
 void hr_to_mac(const HRgn *r, uint32_t rgnh) { (void)hr_to_mac_impl(r, rgnh, 0); }
 
-/* Encode a region like hr_to_mac, but fail without touching the handle when the encoded
- * region would exceed the 32767-byte Mac region limit (rgnTooBigErr in BitMapToRegion). */
 int hr_to_mac_checked(const HRgn *r, uint32_t rgnh) { return hr_to_mac_impl(r, rgnh, 1); }
 
-/* ---- region handle helpers --------------------------------------------------------- */
 uint32_t rgn_new(void) {
     uint32_t h = mm_new_handle(10);
     WR16(deref(h), 10);

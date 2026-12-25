@@ -11,8 +11,8 @@ import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-from centris.build import find_gcc  # noqa: E402
-from centris.layout import Layout  # noqa: E402
+from centris.build import find_gcc
+from centris.layout import Layout
 
 
 class RuntimeTasksTest(unittest.TestCase):

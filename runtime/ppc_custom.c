@@ -1,7 +1,4 @@
 #if RT_CPU_PPC
-/* PPC-ABI wrappers for InterfaceLib / MathLib imports that need custom
- * handling (register-based arguments, high-level File Manager, Time Manager,
- * text utilities, QuickDraw region capture, memory manager, etc.). */
 #include <math.h>
 #include <time.h>
 #include <string.h>
@@ -9,7 +6,6 @@
 #include "qd.h"
 #include "palette.h"
 
-/* Legacy stack-based implementations invoked through ppc_bridge. */
 extern void t_FrameRoundRect(uint32_t);
 extern void t_NewCWindow(uint32_t);
 extern void t_GetNewCWindow(uint32_t);
@@ -39,7 +35,6 @@ extern uint32_t fixmath_x2fix(long double x);
 extern uint32_t fixmath_x2frac(long double x);
 
 
-/* ---- math library (double in f1/f2, result in f1) -------------------------------- */
 void ppc_custom_atan(void) { ppc_fs(1, atan(ppc_fd(1))); }
 void ppc_custom_cos(void) { ppc_fs(1, cos(ppc_fd(1))); }
 void ppc_custom_sqrt(void) { ppc_fs(1, sqrt(ppc_fd(1))); }
@@ -52,7 +47,6 @@ void ppc_custom_X2Frac(void) { ppc.r[3] = fixmath_x2frac(ppc_fd(1)); }
 
 void ppc_custom_SndSoundManagerVersion(void) { ppc.r[3] = SOUND_VERSION; }
 
-/* ---- memory manager -------------------------------------------------------------- */
 void ppc_custom_NewPtr(void) {
     ppc.r[3] = mm_new_ptr(ppc.r[3]);
 }
@@ -112,7 +106,6 @@ void ppc_custom_BlockMove(void) {
     if ((int32_t)n > 0) memmove(mem + (dst & ADDR_MASK), mem + (src & ADDR_MASK), n);
 }
 
-/* ---- QuickDraw / regions / text face --------------------------------------------- */
 void ppc_custom_OpenRgn(void) { qd_rgn_open(); }
 void ppc_custom_CloseRgn(void) { qd_rgn_close(ppc.r[3]); }
 void ppc_custom_FrameRoundRect(void) { ppc_bridge(t_FrameRoundRect, "LWW", 'V'); }
@@ -131,12 +124,10 @@ void ppc_custom_LMGetMBarHeight(void) {
 }
 void ppc_custom_LMSetMBarHeight(void) { WR16(LM_MBarHeight, (uint16_t)ppc.r[3]); }
 void ppc_custom_HasDepth(void) {
-    /* HasDepth(GDHandle, short depth, short whichFlags, short wantFlags) -> short mode/Boolean */
     ppc.r[3] = (uint32_t)(int32_t)qd_has_depth(ppc.r[3], (int16_t)ppc.r[4], (int16_t)ppc.r[5],
                                                (int16_t)ppc.r[6]);
 }
 void ppc_custom_SetDepth(void) {
-    /* SetDepth(GDHandle, short depth, short whichFlags, short newFlags) -> OSErr */
     ppc.r[3] = (uint32_t)(int32_t)qd_set_depth(ppc.r[3], (int16_t)ppc.r[4], (int16_t)ppc.r[5],
                                                (int16_t)ppc.r[6]);
 }
@@ -151,28 +142,22 @@ void ppc_custom_NewPalette(void) {
 }
 void ppc_custom_DisposePalette(void) { palette_dispose(ppc.r[3]); }
 void ppc_custom_GetPalette(void) {
-    /* FUNCTION GetPalette(srcWindow: WindowPtr): PaletteHandle */
     ppc.r[3] = palette_get(ppc.r[3]);
 }
 void ppc_custom_SetPalette(void) {
-    /* SetPalette(WindowPtr w, PaletteHandle pal, Boolean update) */
     palette_set(ppc.r[3], ppc.r[4], (int)(ppc.r[5] & 0xFFFF));
 }
 void ppc_custom_ActivatePalette(void) { palette_activate(ppc.r[3]); }
 void ppc_custom_AnimateEntry(void) {
-    /* AnimateEntry(WindowPtr w, short dstEntry, RGBColor *rgb) */
     palette_animate_entry(ppc.r[3], (int16_t)ppc.r[4], ppc.r[5]);
 }
 void ppc_custom_AnimatePalette(void) {
-    /* AnimatePalette(WindowPtr w, CTabHandle src, short srcIndex, short dstEntry, short dstLen) */
     palette_animate_palette(ppc.r[3], ppc.r[4], (int16_t)ppc.r[5], (int16_t)ppc.r[6], (int16_t)ppc.r[7]);
 }
 void ppc_custom_GetEntryColor(void) {
-    /* GetEntryColor(PaletteHandle pal, short index, RGBColor *rgb) */
     palette_get_entry_color(ppc.r[3], (int16_t)ppc.r[4], ppc.r[5]);
 }
 void ppc_custom_SetEntryColor(void) {
-    /* SetEntryColor(PaletteHandle pal, short index, RGBColor *rgb) */
     palette_set_entry_color(ppc.r[3], (int16_t)ppc.r[4], ppc.r[5]);
 }
 void ppc_custom_PmForeColor(void) { palette_pm_color(qd_port(), (int16_t)ppc.r[3], 1); }
@@ -233,7 +218,6 @@ void ppc_custom_NewTempScreenBuffer(void) {
 void ppc_custom_DisposeScreenBuffer(void) { qd_dispose_screen_buffer(ppc.r[3]); }
 void ppc_custom_GetDblTime(void) { ppc.r[3] = 60; }
 
-/* Colour search, change notifications and Picture Utilities. */
 void ppc_custom_GetGray(void) {
     ppc.r[3] = qd_get_gray(ppc.r[3], ppc.r[4], ppc.r[5]) ? 1u : 0u;
 }
@@ -272,7 +256,6 @@ void ppc_custom_DisposPictInfo(void) {
     ppc.r[3] = (uint32_t)(int32_t)qd_dispose_pict_info(ppc.r[3]);
 }
 
-/* ---- windows, controls, dialogs, menus ------------------------------------------- */
 void ppc_custom_GetNewCWindow(void) { ppc_bridge(t_GetNewCWindow, "WLL", 'L'); }
 void ppc_custom_GetNewWindow(void) { ppc_bridge(t_GetNewWindow, "WLL", 'L'); }
 void ppc_custom_NewCWindow(void) { ppc_bridge(t_NewCWindow, "LLLBWLBL", 'L'); }
@@ -290,7 +273,6 @@ void ppc_custom_FindDialogItem(void) {
     ppc.r[3] = (uint32_t)(int32_t)dialog_find_item(ppc.r[3], p);
 }
 
-/* ---- TextEdit ---------------------------------------------------------------- */
 void ppc_custom_TEStyleNew(void) { ppc_bridge(t_TENew, "LL", 'L'); }
 void ppc_custom_TESetAlignment(void) {
     uint32_t h = ppc.r[4];
@@ -313,7 +295,6 @@ void ppc_custom_UprText(void) {
     }
 }
 
-/* ---- strings, dates, resources --------------------------------------------------- */
 void ppc_custom_NumToString(void) {
     char buf[32];
     snprintf(buf, sizeof buf, "%d", (int32_t)ppc.r[3]);
@@ -369,7 +350,6 @@ void ppc_custom_GetIndString(void) {
 }
 void ppc_custom_GetString(void) {
     int16_t id = (int16_t)ppc.r[3];
-    /* GetString(stringID) returns a Handle to the STR resource. */
     ppc.r[3] = rsrc_get(FOURCC('S', 'T', 'R', ' '), id);
 }
 void ppc_custom_GetIndPattern(void) {
@@ -396,7 +376,6 @@ void ppc_custom_GetToolTrapAddress(void) {
     ppc.r[3] = 0x00FD0000u;
 }
 
-/* ---- standard file / file manager ------------------------------------------------ */
 void ppc_custom_FSMakeFSSpec(void) {
     ppc.r[3] = (uint32_t)(int32_t)ppc_FSMakeFSSpec((int16_t)ppc.r[3], (int32_t)ppc.r[4], ppc.r[5], ppc.r[6]);
 }
@@ -577,8 +556,6 @@ static int file_exists(const char *path) {
 int (*rt_headless_open_hook)(char *out, int max);
 
 void ppc_custom_CustomGetFile(void) {
-    /* CustomGetFile(fileFilter, numTypes, typeList, reply, dlgID, where, dlgHook,
-       filterProc, activeList, activateProc, yourDataPtr) */
     uint32_t reply = ppc.r[6];
     char out[RT_PATH_MAX] = "";
     int ok = 0;
@@ -592,8 +569,6 @@ void ppc_custom_CustomGetFile(void) {
 }
 
 void ppc_custom_CustomPutFile(void) {
-    /* CustomPutFile(prompt, defaultName, reply, dlgID, where, dlgHook, filterProc,
-       activeList, activateProc, yourDataPtr) */
     uint32_t prompt = ppc.r[3], defname = ppc.r[4], reply = ppc.r[5];
     char pr[256] = "", def[256] = "";
     if (prompt) pstr_to_c(prompt, pr, sizeof pr);
@@ -606,7 +581,6 @@ void ppc_custom_CustomPutFile(void) {
     ppc.r[3] = 0;
 }
 
-/* ---- printing (unused in the port) ----------------------------------------------- */
 void ppc_custom_PrOpen(void) {}
 void ppc_custom_PrClose(void) {}
 void ppc_custom_PrCloseDoc(void) {}
@@ -620,7 +594,6 @@ void ppc_custom_PrError(void) { ppc.r[3] = 0; }
 void ppc_custom_PrintDefault(void) {}
 void ppc_custom_PrDefault(void) { print_default_record(ppc.r[3]); }
 
-/* ---- AppleEvents (never delivered in the port) ----------------------------------- */
 void ppc_custom_AEInstallEventHandler(void) { ppc.r[3] = 0; }
 void ppc_custom_AEProcessAppleEvent(void) { ppc.r[3] = 0; }
 void ppc_custom_AEGetNthPtr(void) { ppc.r[3] = (uint32_t)(int32_t)fnfErr; }
@@ -631,10 +604,8 @@ void ppc_custom_AECountItems(void) {
 }
 void ppc_custom_AEDisposeDesc(void) { ppc.r[3] = 0; }
 
-/* ---- sound ----------------------------------------------------------------------- */
 void ppc_custom_SndDoImmediate(void) { ppc_bridge(t_SndDoImmediate, "LL", 'W'); }
 
-/* ---- misc ------------------------------------------------------------------------ */
 void ppc_custom_Delay(void) {
     cpu.a[0] = ppc.r[3];
     t_Delay(0);
@@ -645,7 +616,6 @@ void ppc_custom_FlushEvents(void) {
 }
 void ppc_custom_SetCurrentA5(void) {}
 void ppc_custom_NewRoutineDescriptor(void) {
-    /* Every ProcPtr in this PPC image is already a transition vector. */
     ppc.r[3] = ppc.r[3];
 }
 void ppc_custom_Gestalt(void) {

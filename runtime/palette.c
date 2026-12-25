@@ -1,4 +1,3 @@
-/* Palette Manager implementation shared by the 68k traps and PowerPC imports. */
 #include "palette.h"
 #include "wm.h"
 
@@ -71,7 +70,6 @@ static uint32_t ctab_entry_count(uint32_t ctab) {
     return (uint32_t)n;
 }
 
-/* Update one device CTab entry without invalidating the whole cache for every entry of a batch. */
 static int ctab_set_rgb(uint32_t ctab, int index, const uint16_t rgb[3]) {
     uint32_t p = palette_ptr(ctab);
     if (!p) return 0;
@@ -102,13 +100,10 @@ static int ctab_get_rgb(uint32_t ctab, int index, uint16_t rgb[3]) {
     return 1;
 }
 
-/* Palette Manager usage flags and the entry-to-device-CLUT allocation for the active palette.
- * pmCourteous is 0; pmBlack (0x0020) is a flag, not the animated bit. */
 #define PM_TOLERANT 0x0002
 #define PM_ANIMATED 0x0004
 #define PM_EXPLICIT 0x0008
 #define PAL_MAX_ENTRIES 256
-/* NSetPalette's update values without pmNoUpdates, the bit that tells them from a Boolean. */
 #define PM_BK_UPDATES 0x2000
 #define PM_FG_UPDATES 0x4000
 
@@ -132,8 +127,6 @@ static uint32_t rgb_distance(const uint16_t a[3], const uint16_t b[3]) {
     return d > db ? d : db;
 }
 
-/* Find the closest device CLUT colour. When skip_private is set, indexes already overwritten
- * or reserved by another palette entry are ignored so tolerant entries cannot alias them. */
 static int ctab_nearest(uint32_t ct, int cn, const uint16_t rgb[3], int skip_private,
                         uint32_t *distance) {
     int best = 0;
@@ -153,7 +146,6 @@ static int ctab_nearest(uint32_t ct, int cn, const uint16_t rgb[3], int skip_pri
     return best;
 }
 
-/* Indexes 0 and cn-1 hold the protected system white and black. */
 static int map_alloc_slot(int cn) {
     for (int i = 1; i < cn - 1; i++)
         if (!pmap.used[i]) return i;
@@ -204,8 +196,6 @@ static int palette_priority(uint16_t usage) {
     return 4; /* courteous */
 }
 
-/* Windows whose SetPalette asked for it are redrawn when another palette changes the display's
- * colours: what they drew with a colour that is gone would show the new one. */
 static void update_palette_windows(void) {
     uint32_t front = wm_front();
     for (int i = 0; i < n_win_palettes; i++) {
@@ -255,8 +245,6 @@ static void install_entries(uint32_t pal) {
     pmap.valid = 1;
     pmap.count = n;
     pmap.cn = cn;
-    /* An explicit entry n is device index n, which programs that write pixels directly rely on.
-     * Alone it only names the index; with tolerant or animated it also sets the colour there. */
     for (int prio = 0; prio < 5; prio++) {
         for (int i = 0; i < n; i++) {
             uint16_t rgb[3], usage = 0, tolerance = 0;
@@ -310,8 +298,6 @@ static void install_entries(uint32_t pal) {
     }
 }
 
-/* Update the device CLUT entry mapped to a palette entry. An entry sharing a protected or
- * pre-existing CLUT entry gets a dedicated free index when one is available. */
 static int map_update_entry(uint32_t ct, uint32_t pal, int entry, const uint16_t rgb[3]) {
     if (!pmap.valid || pmap.pal != pal || pmap.ctab != ct) return 0;
     if (entry < 0 || entry >= pmap.count) return 0;
@@ -409,11 +395,8 @@ void palette_dispose(uint32_t pal) {
         }
     }
     if (mm_is_handle(pal)) mm_dispose_handle(pal);
-    /* also drop any window mappings to this palette that were cleaned above */
 }
 
-/* The default palette is that of "window" -1: one the program has set, else its 'pltt' 0 resource.
- * Colour windows with no palette of their own use it. */
 static uint32_t default_palette(void) {
     static uint32_t from_resource;
     for (int i = n_win_palettes - 1; i >= 0; i--)
@@ -436,7 +419,6 @@ uint32_t palette_for_window(uint32_t win) {
 
 uint32_t palette_get(uint32_t win) { return palette_for_window(win); }
 
-/* SetPalette and NSetPalette are one trap: `update` is a Boolean or one of the pm...Updates values. */
 int palette_set(uint32_t win, uint32_t pal, int update) {
     int updates = update & 0x8000 ? update & (PM_BK_UPDATES | PM_FG_UPDATES)
                                   : PM_FG_UPDATES | (update ? PM_BK_UPDATES : 0);
@@ -521,7 +503,6 @@ void palette_get_entry_color(uint32_t pal, int index, uint32_t rgb_ptr) {
     }
 }
 
-/* The display follows at the next palette_activate, which reinstalls every entry. */
 void palette_set_entry_color(uint32_t pal, int index, uint32_t rgb_ptr) {
     if (!rgb_ptr) return;
     uint16_t rgb[3] = {(uint16_t)RD16(rgb_ptr), (uint16_t)RD16(rgb_ptr + 2), (uint16_t)RD16(rgb_ptr + 4)};
@@ -540,7 +521,6 @@ void palette_pm_color(uint32_t port, int index, int foreground) {
     WR16(at + 4, rgb[2]);
 }
 
-/* ---- 68k traps ------------------------------------------------------------------------- */
 void t_InitPalettes(uint32_t op) { (void)op; }
 void t_NewPalette(uint32_t op) {
     (void)op;
@@ -596,7 +576,6 @@ void t_SetEntryColor(uint32_t op) {
     uint32_t pal = pop_l();
     palette_set_entry_color(pal, index, rgb);
 }
-/* PROCEDURE GetEntryUsage(srcPalette: PaletteHandle; srcEntry: INTEGER; VAR dstUsage, dstTolerance: INTEGER); */
 void t_GetEntryUsage(uint32_t op) {
     (void)op;
     uint32_t tolerance = pop_l(), usage = pop_l();
@@ -606,8 +585,6 @@ void t_GetEntryUsage(uint32_t op) {
     if (usage) WR16(usage, RD16(e + 6));
     if (tolerance) WR16(tolerance, RD16(e + 8));
 }
-/* PROCEDURE SetEntryUsage(dstPalette: PaletteHandle; dstEntry, srcUsage, srcTolerance: INTEGER);
- * -1 leaves a field as it is. */
 void t_SetEntryUsage(uint32_t op) {
     (void)op;
     int tolerance = pop_w(), usage = pop_w(), index = pop_w();
@@ -617,7 +594,6 @@ void t_SetEntryUsage(uint32_t op) {
     if (usage != -1) WR16(e + 6, (uint16_t)usage);
     if (tolerance != -1) WR16(e + 8, (uint16_t)tolerance);
 }
-/* PROCEDURE CTab2Palette(srcCTab: CTabHandle; dstPalette: PaletteHandle; srcUsage, srcTolerance: INTEGER); */
 void t_CTab2Palette(uint32_t op) {
     (void)op;
     int tolerance = pop_w(), usage = pop_w();
@@ -638,7 +614,6 @@ void t_CTab2Palette(uint32_t op) {
         memset(mem + e + 10, 0, 6);
     }
 }
-/* PROCEDURE Palette2CTab(srcPalette: PaletteHandle; dstCTab: CTabHandle); */
 void t_Palette2CTab(uint32_t op) {
     (void)op;
     uint32_t ctab = pop_l(), pal = pop_l();
@@ -656,20 +631,15 @@ void t_Palette2CTab(uint32_t op) {
     }
     ctab_bump_seed(ctab);
 }
-/* MPW headers emit the selector in D0 as a 16-bit value (0x0A13/0x0A14); some callers build
- * the full 32-bit dispatch selector instead. Accept both, plus the bare 0x0013/0x0014 form. */
 void t_PaletteDispatch(uint32_t op) {
     (void)op;
     uint32_t sel = D(0);
     uint32_t short_sel = sel & 0xFFFFu;
-    /* GetGray(device: GDHandle; backGround: RGBColor; VAR foreGround: RGBColor): Boolean */
     if (sel == 0x000A0C19u || short_sel == 0x0C19u) {
         uint32_t fg = pop_l(), bg = pop_l(), gdh = pop_l();
         ret_bool(qd_get_gray(gdh, bg, fg));
         return;
     }
-    /* SaveFore, SaveBack, RestoreFore, RestoreBack(VAR c: ColorSpec): PmForeColor leaves an RGB
-     * colour in the port, so the record always holds one (value 0). */
     if (short_sel >= 0x040Du && short_sel <= 0x0410u) {
         uint32_t spec = pop_l(), port = qd_port();
         if (!spec || !port || !port_is_color(port)) return;

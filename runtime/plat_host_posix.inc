@@ -1,11 +1,3 @@
-/* POSIX SDL2 host platform: SDL windows and rendering, in-window menu bar, input,
- * file dialogs, timing and the shared headless script driver.
- *
- * Every Mac window is an SDL window showing that window's own pixels, scaled. The main window
- * reserves MBAR_H Mac pixels at the top for the game's menu bar; drop-down and pop-up menus
- * are drawn over the owning window so they work on X11 and Wayland alike. Mac global mouse
- * coordinates map onto each window's content directly, so native window placement is only
- * cosmetic. Headless runs use virtual time and match the Windows host's script behaviour. */
 #define SDL_MAIN_HANDLED 1
 #include <SDL.h>
 #include <dirent.h>
@@ -40,15 +32,12 @@ static int autokey_pending;
 
 static int floor_div(int a, int b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
 
-/* ---- time ---------------------------------------------------------------------------------- */
 static double host_uptime_ms(void) {
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
     return (double)t.tv_sec * 1000.0 + (double)t.tv_nsec / 1e6;
 }
 
-/* Headless runs use virtual time only: it advances when the game waits or polls, never with the
- * wall clock, so scripted runs behave the same on a fast and a slow machine. */
 static double now_ms(void) {
     if (plat_headless) return virtual_ms;
     return boot_ms + (host_uptime_ms() - host_t0_ms) + virtual_ms;
@@ -67,7 +56,6 @@ void plat_sleep_ms(int ms) {
     else SDL_Delay((Uint32)ms);
 }
 
-/* ---- input queue --------------------------------------------------------------------------- */
 static void push_full(int what, uint32_t msg, uint16_t mods, Point where, uint32_t win, int part, uint32_t result) {
     if (what == evKeyDown) rt_lag("host-key msg=%08X", msg);
     int n = (qtail + 1) % QSIZE;
@@ -146,7 +134,6 @@ void plat_set_data_dir(const char *dir) {
     snprintf(data_dir, sizeof data_dir, "%s", tmp);
 }
 
-/* ---- host file-system primitives for the File Manager ------------------------------------- */
 static uint32_t plat_fs_mactime(time_t t) {
     long long v = (long long)t + 2082844800LL;
     return v < 0 ? 0 : (uint32_t)v;
@@ -227,7 +214,6 @@ int plat_fs_chsize(FILE *f, uint64_t size) {
     return ftruncate(fileno(f), (off_t)size) == 0 ? noErr : ioErr;
 }
 
-/* ---- text and UTF-8 helpers ---------------------------------------------------------------- */
 static int utf8_put(char *out, int cap, int o, uint32_t cp) {
     if (cp < 0x80) {
         if (o + 1 >= cap) return o;
@@ -250,7 +236,6 @@ static uint32_t utf8_next(const char **pp) {
     const unsigned char *p = (const unsigned char *)*pp;
     uint32_t cp = *p++;
     if (cp < 0x80) {
-        /* one byte */
     } else if ((cp & 0xE0) == 0xC0 && (p[0] & 0xC0) == 0x80) {
         cp = ((cp & 0x1F) << 6) | (p[0] & 0x3F);
         p++;
@@ -276,7 +261,6 @@ static void mac_to_utf8(const char *s, char *out, int cap) {
         o = utf8_put(out, cap, o, mac_roman_unicode(*p));
 }
 
-/* ---- keyboard maps ------------------------------------------------------------------------- */
 static int mac_keycode_sc(SDL_Scancode sc) {
     static const struct { SDL_Scancode sc; int mac; } map[] = {
         {SDL_SCANCODE_A, 0x00}, {SDL_SCANCODE_S, 0x01}, {SDL_SCANCODE_D, 0x02}, {SDL_SCANCODE_F, 0x03},
@@ -331,7 +315,6 @@ static int special_char_sc(SDL_Scancode sc) {
     }
 }
 
-/* Character produced by a key with no Command modifier, as used for Command key equivalents. */
 static int command_char_sc(SDL_Scancode sc) {
     if (sc >= SDL_SCANCODE_A && sc <= SDL_SCANCODE_Z) return 'a' + (sc - SDL_SCANCODE_A);
     if (sc >= SDL_SCANCODE_1 && sc <= SDL_SCANCODE_9) return '1' + (sc - SDL_SCANCODE_1);
@@ -340,7 +323,6 @@ static int command_char_sc(SDL_Scancode sc) {
     return 0;
 }
 
-/* Control characters delivered as text on the Mac but not through SDL_TEXTINPUT. */
 static int control_char_sc(SDL_Scancode sc) {
     switch (sc) {
     case SDL_SCANCODE_RETURN: return 0x0D;
@@ -353,7 +335,7 @@ static int control_char_sc(SDL_Scancode sc) {
     }
 }
 
-static uint16_t script_mods;   /* modifier keys held by the script */
+static uint16_t script_mods;
 
 uint16_t plat_modifiers(void) {
     uint16_t m = script_mods;
@@ -374,7 +356,6 @@ static void set_key(int mac, int down) {
     else keymap[mac >> 3] &= (uint8_t)~(1 << (mac & 7));
 }
 
-/* ---- windows and menu geometry ------------------------------------------------------------- */
 #define MAXHOST 64
 typedef struct {
     SDL_Window *window;
@@ -387,12 +368,12 @@ typedef struct {
     uint32_t pixels;   /* Mac address of the pw x ph pixels at depth */
     int pw, ph, depth;
     uint32_t ctab;
-    int fullscreen;    /* borderless full-screen presentation */
+    int fullscreen;
     int texw, texh;
     uint32_t *conv;
     int conv_cap;
     int dirty;
-    int borderless;    /* untitled plainDBox panel without a close box */
+    int borderless;
     int enabled, visible;
     int pending_grow, pending_grow_w, pending_grow_h;
     Uint32 pending_grow_ms;
@@ -418,7 +399,6 @@ static HostWin *host_by_id(Uint32 wid) {
     return host_by_window(SDL_GetWindowFromID(wid));
 }
 
-/* ---- menu data and drawing ----------------------------------------------------------------- */
 #define LIST_MAX 64
 typedef struct {
     int n;
@@ -632,7 +612,6 @@ static void draw_menu_list_pixels(const MenuList *ml, int hover, uint32_t *buf, 
     }
 }
 
-/* ---- window presentation ------------------------------------------------------------------- */
 static int ensure_texture(HostWin *hw, int tw, int th) {
     if (!hw->renderer || tw <= 0 || th <= 0) return 0;
     if (hw->texture && hw->texw == tw && hw->texh == th) return 1;
@@ -648,14 +627,12 @@ static int ensure_texture(HostWin *hw, int tw, int th) {
     return 1;
 }
 
-/* The rows of a window's own buffer or display page, NULL when the span is out of range. */
 static const uint8_t *host_pixel_base(HostWin *hw, int depth, int *row_bytes) {
     int rb = display_pixmap_row_bytes(hw->pw, depth);
     *row_bytes = rb;
     return px_span(hw->pixels, (uint64_t)(uint32_t)rb * (uint64_t)hw->ph);
 }
 
-/* Fit a tw x th image into cw x ch keeping its aspect ratio (borderless full-screen view). */
 static int fit_rect(int tw, int th, int cw, int ch, int *dx, int *dy, int *dw, int *dh) {
     if (tw <= 0 || th <= 0 || cw <= 0 || ch <= 0) return 0;
     double sx = (double)cw / tw, sy = (double)ch / th;
@@ -676,8 +653,6 @@ typedef struct {
     int tw, th, bar;          /* texture size in Mac pixels and menu bar rows in it */
 } WindowMetrics;
 
-/* The texture holds the window content below the main window's menu bar; it is scaled by the
- * integer UI scale when windowed, or fitted to the full-screen window. */
 static int window_metrics(const HostWin *hw, WindowMetrics *m) {
     if (!hw->window || hw->pw <= 0 || hw->ph <= 0) return 0;
     m->bar = main_bar(hw);
@@ -770,9 +745,6 @@ static void present_window(HostWin *hw) {
     if (hw->redraws > 0) hw->redraws--;
 }
 
-/* The window system applies a new size when it gets to it, and an accelerated renderer may only
- * notice on the present after that: until then a frame covers the old size. A window that is not
- * drawn again would stay that way, so present a few more times. */
 static void redraw_after_resize(HostWin *hw) {
     hw->dirty = 1;
     hw->redraws = 4;
@@ -804,7 +776,6 @@ static void place(HostWin *hw) {
     if (wx != xa || wy != ya) SDL_SetWindowPosition(hw->window, xa, ya);
     syncing--;
     if (is_main && (xa != x || ya != y)) {
-        /* Native chrome or the desktop edge pushed the main window: move the Mac screen origin. */
         int nsx = xa - hw->content.left * scale;
         int nsy = ya + bar * scale - hw->content.top * scale;
         if (nsx != screen_x || nsy != screen_y) {
@@ -838,7 +809,6 @@ static void apply_title(HostWin *hw) {
     SDL_SetWindowTitle(hw->window, utf8);
 }
 
-/* Untitled plainDBox panels have no native title bar; main and ordinary windows keep theirs. */
 static void apply_style(HostWin *hw) {
     int borderless = panel_window(hw);
     if (hw->borderless != borderless) {
@@ -852,7 +822,6 @@ static void apply_style(HostWin *hw) {
     apply_title(hw);
 }
 
-/* ---- menu list interaction ----------------------------------------------------------------- */
 typedef struct MenuTrack {
     HostWin *hw;
     const MenuList *ml;
@@ -867,7 +836,6 @@ typedef struct MenuTrack {
     const struct MenuTrack *parent; /* the list this submenu was opened from, or NULL */
 } MenuTrack;
 
-/* Window pixels to texture (Mac) pixels, through the integer scale or full-screen fit. */
 static void window_to_texture_pixels(const MenuTrack *mt, int mpx, int mpy, int *tx, int *ty) {
     *tx = floor_d((mpx - mt->offx) / mt->sx);
     *ty = floor_d((mpy - mt->offy) / mt->sy);
@@ -900,7 +868,6 @@ static int bar_hit_window_pixels(const MenuTrack *mt, int mpx, int mpy) {
     return menu_bar_entry_at_x(tx);
 }
 
-/* The nearest list under the pointer that this submenu was opened from. */
 static const MenuTrack *ancestor_at(const MenuTrack *mt, int mpx, int mpy) {
     if (in_menu_list(mt, mpx, mpy)) return NULL;
     const MenuTrack *a = mt->parent;
@@ -941,8 +908,6 @@ static void request_close(HostWin *hw) {
     }
 }
 
-/* While the button is down SDL reports the mouse relative to the window with the keyboard focus,
- * which need not be the one with the menu. */
 static void menu_mouse(const HostWin *hw, Uint32 from, int x, int y, int *mpx, int *mpy) {
     SDL_Window *w = SDL_GetWindowFromID(from);
     int fx = 0, fy = 0, tx = 0, ty = 0;
@@ -957,7 +922,7 @@ static void menu_mouse(const HostWin *hw, Uint32 from, int x, int y, int *mpx, i
 /* Returns the chosen item (1-based), 0 for cancel, -2 to switch to another bar menu (in
  * *switch_to), -3 when the window was asked to close, or -4 to go back from a submenu to the list
  * it was opened from. */
-#define SUBMENU_LEAVE_MS 200 /* long enough to cross a corner of the parent on the way to the submenu */
+#define SUBMENU_LEAVE_MS 200
 static int show_menu_list(MenuTrack *mt, int *mouse_px, int *mouse_py, int *switch_to) {
     HostWin *hw = mt->hw;
     Uint32 wid = SDL_GetWindowID(hw->window);
@@ -1018,7 +983,7 @@ static int show_menu_list(MenuTrack *mt, int *mouse_px, int *mouse_py, int *swit
                         break;
                     }
                 }
-                if (ancestor_at(mt, *mouse_px, *mouse_py)) break; /* its release decides */
+                if (ancestor_at(mt, *mouse_px, *mouse_py)) break;
                 return 0;
             case SDL_MOUSEBUTTONUP:
                 if (ev.button.button != SDL_BUTTON_LEFT) break;
@@ -1030,7 +995,7 @@ static int show_menu_list(MenuTrack *mt, int *mouse_px, int *mouse_py, int *swit
                     if (up) {
                         it = item_at_window_pixels(up, *mouse_px, *mouse_py);
                         if (it > 0 && it != up->open && up->ml->enabled[it - 1]) {
-                            SDL_PushEvent(&ev); /* the list it belongs to takes the choice */
+                            SDL_PushEvent(&ev);
                             return -4;
                         }
                         break;
@@ -1068,7 +1033,7 @@ static int show_menu_list(MenuTrack *mt, int *mouse_px, int *mouse_py, int *swit
             default:
                 break;
             }
-            if (ev.type == SDL_MOUSEMOTION) break; /* a quick move must not skip a submenu item */
+            if (ev.type == SDL_MOUSEMOTION) break;
         } while (SDL_PollEvent(&ev));
     }
 }
@@ -1154,7 +1119,6 @@ static void menu_bar_track(HostWin *hw, int entry_idx, int start_px, int start_p
     if (host(main_id)) host(main_id)->dirty = 1;
 }
 
-/* An enabled item of the named menu (by its Mac text), as a menu choice result, or 0. */
 static uint32_t named_menu_choice(const char *menu_title, const char *item) {
     for (int i = 0; i < menu_bar_count(); i++) {
         uint32_t m = menu_bar_get(i);
@@ -1180,7 +1144,6 @@ static uint32_t game_menu_choice(const char *item) {
     return choice;
 }
 
-/* ---- application icon ---------------------------------------------------------------------- */
 static SDL_Surface *app_icon_surface;
 
 static void create_app_icon_surface(void) {
@@ -1206,7 +1169,6 @@ static void create_app_icon_surface(void) {
                                                best->width * 4, rmask, gmask, bmask, amask);
 }
 
-/* ---- window management --------------------------------------------------------------------- */
 int plat_win_create(uint32_t macw, int proc, int go_away, const char *title) {
     if (plat_headless) return 0;
     int id = 0;
@@ -1358,7 +1320,6 @@ int plat_win_read_pixel(int id, int x, int y, uint32_t *rgb) {
     return 1;
 }
 
-/* ---- pop-up menus and native resizing ------------------------------------------------------ */
 int plat_popup_menu(uint32_t m, Rect control, int cur) {
     if (plat_headless) return -1;
     MenuList ml;
@@ -1448,7 +1409,6 @@ int plat_win_track_grow(int id, int *width, int *height) {
     return 1;
 }
 
-/* ---- SDL input events ---------------------------------------------------------------------- */
 static int key_host_enabled(void) {
     HostWin *hw = host_by_window(SDL_GetKeyboardFocus());
     if (!hw) hw = host(active_id);
@@ -1506,8 +1466,6 @@ static void handle_sdl_event(const SDL_Event *ev) {
             int ew = hw->pw * scale, eh = (hw->ph + bar) * scale;
             if (plat_headless || !hw->visible) break;
             if (ev->window.data1 == ew && ev->window.data2 == eh) {
-                /* X can report a size the window had before the program's own resize, late enough
-                 * to look like the user's. The size expected then follows and settles it. */
                 hw->pending_grow = 0;
                 break;
             }
@@ -1619,7 +1577,6 @@ static void handle_sdl_event(const SDL_Event *ev) {
     }
 }
 
-/* ---- screen, startup and shutdown ---------------------------------------------------------- */
 static void choose_screen_size(void) {
     if (!plat_headless) {
         SDL_Rect wa;
@@ -1709,9 +1666,6 @@ void plat_init(bool headless, int sc) {
     plat_headless = headless;
     scale = sc >= 1 ? sc : 2;
     host_t0_ms = host_uptime_ms();
-    /* TickCount counts 60 Hz ticks since boot on the Mac; the game seeds its RNG from it.
-     * Windowed runs start from system uptime so separate launches get different seeds;
-     * headless runs keep virtual time zero-based for repeatable scripted tests. */
     boot_ms = headless ? 0.0 : host_t0_ms;
     if (!data_dir[0]) {
         char exe[RT_PATH_MAX];
@@ -1756,7 +1710,6 @@ void plat_shutdown(void) {
     if (SDL_WasInit(SDL_INIT_VIDEO)) SDL_Quit();
 }
 
-/* Look for drawing done straight into screen memory, at most once a frame. */
 static void note_screen_writes(void) {
     static uint32_t last;
     uint32_t now = plat_uptime_ms();
@@ -1799,15 +1752,10 @@ void plat_maybe_present(void) {
     if (!plat_headless && plat_uptime_ms() - last_present_ms >= 15) plat_present();
 }
 
-/* What a poll or a Toolbox call costs in a headless run. A millisecond keeps polling loops
- * short; a program that makes thousands of calls a frame needs less (script command "pace"). */
 static double poll_ms = 1.0;
 
 void plat_pump(int wait_ms) {
     if (plat_headless) {
-        /* Polling loops still consume a little virtual time so delays and scripts progress.
-         * A zero-time poll inside an atomic definition call is only a query, though, and
-         * must not perturb the outer operation's timing. */
         if (wait_ms > 0 || !rt_poll_suspended()) virtual_ms += wait_ms > 0 ? wait_ms : poll_ms;
         script_tick();
         return;
@@ -1838,7 +1786,6 @@ void plat_pump(int wait_ms) {
     script_tick();
 }
 
-/* ---- file dialogs -------------------------------------------------------------------------- */
 static int run_tool(char *const argv[], char *out, int outlen) {
     int fds[2];
     if (pipe(fds) != 0) return 127;
@@ -1894,8 +1841,6 @@ static int run_tool(char *const argv[], char *out, int outlen) {
 
 static char **script_lines;
 
-/* The answer when nobody can be asked: the suggested or default name in the data folder. As in
- * the dialog, only a file that exists can be opened; otherwise it counts as cancelled. */
 static int scripted_file(int save, const char *defname, char *out, int outlen) {
     snprintf(out, outlen, "%s%c%s", data_dir, RT_PATH_SEP, defname && *defname ? defname : rt_game.default_save);
     PlatFsInfo info;
@@ -1953,12 +1898,10 @@ int plat_file_dialog(int save, const char *prompt, const char *defname, char *ou
             return 0;
         }
     }
-    /* No dialog tool available: behave like a scripted/headless save in the data folder. */
     button = 0;
     return scripted_file(save, defname, out, outlen);
 }
 
-/* ---- input scripts ------------------------------------------------------------------------- */
 static int script_n, script_pos;
 static double script_wait_until;
 static int script_wait_line = -1;
@@ -1987,8 +1930,6 @@ static void script_add(char *line) {
     script_lines[script_n++] = rt_strdup(line);
 }
 
-/* "-" reads the commands from standard input while the program runs. Virtual time stands still until
- * the next line arrives, so typing a session by hand gives the same run as a script file with it. */
 void script_load(const char *path) {
     for (int i = 0; i < script_n; i++) free(script_lines[i]);
     script_n = script_pos = 0;
@@ -2024,7 +1965,6 @@ static uint32_t script_window(const char *title) {
     return w;
 }
 
-/* One line per native window, for tests: fields separated by '|'. */
 static void dump_windows(const char *path) {
     FILE *f = fopen(path, "w");
     if (!f) return;
@@ -2079,7 +2019,6 @@ static void dump_windows(const char *path) {
     fclose(f);
 }
 
-/* Translate a script key name to a Mac virtual key code and character code. */
 static int script_key(const char *name, int *keycode, int *charcode) {
     static const struct { const char *name; int key, ch; } named[] = {
         {"space", 0x31, 0x20}, {"return", 0x24, 0x0D}, {"enter", 0x4C, 0x03},
@@ -2109,7 +2048,6 @@ static int script_key(const char *name, int *keycode, int *charcode) {
     return 0;
 }
 
-/* A modifier key changes the state later events carry; like on a Mac it is not an event itself. */
 static int script_modifier(const char *name, int down) {
     static const struct { const char *name; int key; uint16_t bit; } mods[] = {
         {"command", 0x37, modCmdKey}, {"shift", 0x38, modShiftKey}, {"capslock", 0x39, modAlphaLock},
@@ -2273,8 +2211,6 @@ void script_tick(void) {
     }
 }
 
-/* ---- screenshot and clipboard -------------------------------------------------------------- */
-/* The Mac screen as a Mac would show it: windows in their stacking order over the desktop. */
 void plat_screenshot(const char *path) {
     FILE *f = fopen(path, "wb");
     if (!f) return;
@@ -2302,7 +2238,6 @@ void plat_screenshot(const char *path) {
     rt_log("script: screenshot %s", path);
 }
 
-/* Clipboard text: Mac Roman CR <-> UTF-8 LF (the Linux desktop clipboard). */
 void plat_clipboard_set(const char *mac_text, int n) {
     if (plat_headless) return;
     char *out = (char *)malloc((size_t)n * 3 + 1);

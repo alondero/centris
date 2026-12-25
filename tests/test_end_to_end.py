@@ -15,9 +15,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from centris import build, cli, config  # noqa: E402
-from centris.render import read_bmp  # noqa: E402
-from tests import sample_programs  # noqa: E402
+import capstone
+
+from centris import build, cli, config
+from centris.render import read_bmp
+from tests import sample_programs
 
 SCRIPT = """wait 60
 screenshot before.bmp
@@ -79,6 +81,16 @@ class EndToEnd:
     def test_key_ends_the_program(self):
         self.assertEqual(self.run_result.returncode, 0, self.run_result.stderr[-3000:])
         self.assertFalse(os.path.exists(os.path.join(self.dir, "still_running.bmp")))
+
+
+class SampleListingTest(unittest.TestCase):
+    def test_68k_words_are_the_instructions_they_are_listed_as(self):
+        code = sample_programs.m68k_code()
+        disassembler = capstone.Cs(capstone.CS_ARCH_M68K, capstone.CS_MODE_M68K_020 | capstone.CS_MODE_BIG_ENDIAN)
+        labels = {name: f"${offset:x}" for name, offset in code.labels.items()}
+        for offset, text in code.listing:
+            found = next(disassembler.disasm(bytes(code.out[offset:]), offset))
+            self.assertEqual(f"{found.mnemonic} {found.op_str}", text.format(**labels), f"at {offset:#x}")
 
 
 class M68kEndToEndTest(EndToEnd, unittest.TestCase):

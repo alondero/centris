@@ -15,6 +15,7 @@ Run these before you open a pull request:
 ```powershell
 .venv\Scripts\python -m unittest discover -s tests -v
 .venv\Scripts\python -m ruff check .
+.venv\Scripts\python scripts\lint_comments.py
 .venv\Scripts\python -m centris check-runtime
 ```
 
@@ -40,6 +41,11 @@ every project.
 - **Never commit program files.** That includes archives, extracted resources, built executables,
   data files and screenshots taken from a program. The `.gitignore` covers the usual cases; check
   `git status` before you commit.
+- **No code comments.** Say it with a name, a type, a constant or a test. If a comment would record a
+  non-obvious decision, put it in [docs/adr](docs/adr/README.md). If it would excuse a shortcut, open
+  an issue instead. `scripts/lint_comments.py` rejects new comments. The ones that already existed are
+  listed in `scripts/comment_baseline.txt`; that list may only shrink. After removing one, run the
+  script with `--update` and commit the shorter list.
 - **Use the layout module for addresses.** Addresses shared by the recompiler and the runtime come
   from `centris/layout.py`; never hard-code one in C.
 

@@ -18,18 +18,18 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from centris import build, config, extract, gen, scaffold, survey, traps  # noqa: E402
-from centris.formats import archive, rsrc  # noqa: E402
-from centris.layout import Layout  # noqa: E402
-from centris.m68k import decode as m68k  # noqa: E402
-from centris.m68k import gen as m68k_gen  # noqa: E402
-from centris.m68k.analyze import THINK_SWITCH_HELPERS, Analysis, Function  # noqa: E402
-from centris.m68k.emit import emit_function  # noqa: E402
-from centris.m68k.program import Program  # noqa: E402
-from centris.m68k.unpack import ciphered_lzss  # noqa: E402
-from centris.ppc.decode import decode as ppc_decode  # noqa: E402
-from centris.ppc.emit import emit_function as ppc_emit_function  # noqa: E402
-from centris.ppc.emit import fname as ppc_fname  # noqa: E402
+from centris import build, config, extract, gen, scaffold, survey, traps
+from centris.formats import archive, rsrc
+from centris.layout import Layout
+from centris.m68k import decode as m68k
+from centris.m68k import gen as m68k_gen
+from centris.m68k.analyze import THINK_SWITCH_HELPERS, Analysis, Function
+from centris.m68k.emit import emit_function
+from centris.m68k.program import Program
+from centris.m68k.unpack import ciphered_lzss
+from centris.ppc.decode import decode as ppc_decode
+from centris.ppc.emit import emit_function as ppc_emit_function
+from centris.ppc.emit import fname as ppc_fname
 
 MINIMAL = '[game]\nname = "Test Game"\nexe = "testgame"\n'
 
@@ -499,7 +499,7 @@ class FormatTest(unittest.TestCase):
         art = machfs.File()
         art.type, art.creator = b"3<>4", b"TEST"
         art.rsrc = resource_fork([(b"PICT", 128, b"\x00" * 10)])
-        volume["art"] = art                      # no data fork: a document that only holds resources
+        volume["art"] = art
         image = volume.write(size=400 * 1024, desktopdb=False, bootable=False)
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -590,32 +590,26 @@ class DecoderTest(unittest.TestCase):
         ins = self.decode68k("f23c900040000000")  # fmove.l #$40000000,fpcr
         self.assertEqual((ins.op, ins.length), ("fmovectl", 8))
 
-        # Register-direct control moves are legal; An is legal for FPIAR.
         self.assertEqual(self.decode68k("f2009000").op, "fmovectl")  # fmove.l d0,fpcr
         self.assertEqual(self.decode68k("f200b000").op, "fmovectl")  # fmove.l fpcr,d0
         self.assertEqual(self.decode68k("f2088400").op, "fmovectl")  # fmove.l a0,fpiar
 
-        # A multi-register immediate control move has one longword per selected register.
         ins = self.decode68k("f23c9c00" + "00000001" + "00000002" + "00000003")
         self.assertEqual((ins.op, ins.length), ("fmovectl", 16))
 
     def test_m68k_fpu_decode_rejects_invalid_forms(self):
-        # FMOVEM memory-to-register cannot use predecrement addressing or ordering.
         with self.assertRaises(m68k.DecodeError):
             self.decode68k("f220c000ff")
         with self.assertRaises(m68k.DecodeError):
             self.decode68k("f210c000")
-        # Direct control-register moves select exactly one register; An is only valid for FPIAR.
         with self.assertRaises(m68k.DecodeError):
             self.decode68k("f2009400")  # two control registers to d0
         with self.assertRaises(m68k.DecodeError):
             self.decode68k("f2089000")  # FPCR to a0
-        # FSAVE requires control-alterable or predecrement; FRESTORE requires control or postincrement.
         with self.assertRaises(m68k.DecodeError):
             self.decode68k("f318")  # fsave (a0)+
         with self.assertRaises(m68k.DecodeError):
             self.decode68k("f360")  # frestore -(a0)
-        # The conditional predicate is five bits; bit five of the opcode/extension is reserved.
         with self.assertRaises(m68k.DecodeError):
             self.decode68k("f2a00004")
         with self.assertRaises(m68k.DecodeError):
@@ -1029,7 +1023,6 @@ int main(void) {
     if (ppc.r[0] != 0x55667788u) return 29;      /* lswi wrapped r31->r0 */
     return 0;
 '''
-        # note: lwarx r18 executes before stwcx, so r18 holds the pre-store value
         body = body.replace("if (ppc.r[18] != 0xCAFEBABEu) return 10;    /* lwarx before stwcx overwrite? checked below */",
                             "if (ppc.r[18] != 0x11223344u) return 10;")
         self.run_case(words, body)
@@ -1042,7 +1035,6 @@ int main(void) {
         bclrl = (19 << 26) | (20 << 21) | (16 << 1) | 1
         addi = (14 << 26) | (4 << 21) | (4 << 16) | 7
         ret = (19 << 26) | (20 << 21) | (16 << 1)
-        # bctrl (bcctr with LK=1) calls the target, sets LR to the next insn, then continues.
         body = r'''
     memset(&ppc, 0, sizeof ppc);
     ppc_last_call = 0u;
@@ -1054,7 +1046,6 @@ int main(void) {
     return 0;
 '''
         self.run_case([mtctr, bctrl, addi, ret], body)
-        # bctr (LK=0) is an indirect tail jump: call target and leave the function.
         body2 = r'''
     memset(&ppc, 0, sizeof ppc);
     ppc_last_call = 0u;
@@ -1067,7 +1058,6 @@ int main(void) {
     return 0;
 '''
         self.run_case([mtctr, bctr, addi, ret], body2)
-        # blrl (bclr with LK=1) calls through LR and continues after the call.
         body3 = r'''
     memset(&ppc, 0, sizeof ppc);
     ppc_last_call = 0u;
@@ -1086,7 +1076,6 @@ int main(void) {
         def b_word(li, aa=0, lk=0):
             return (18 << 26) | (li & 0x03FFFFFC) | (aa << 1) | lk
 
-        # bcl (bc with LK=1) conditionally calls a function and falls through either way.
         bcl_fn = bc_word(12, 0, 8, lk=1)
         an_bcl = self.AnalysisStub()
         an_bcl.entry_set = {8}
@@ -1112,7 +1101,6 @@ int main(void) {
 '''
         self.run_case([bcl_fn, addi, ret], body4, declarations=decl_bcl, analysis=an_bcl)
 
-        # bcl 20,31,$+4 is the get-PC idiom: set LR to the next instruction and fall through.
         getpc = bc_word(20, 31, 4, lk=1)
         body5 = r'''
     memset(&ppc, 0, sizeof ppc);
@@ -1125,7 +1113,6 @@ int main(void) {
 '''
         self.run_case([getpc, addi, ret], body5)
 
-        # aa=1 absolute branches resolve targets against CODE_BASE.
         ba = b_word(0x00020008, aa=1)
         bla = b_word(0x00020008, aa=1, lk=1)
         an_abs = self.AnalysisStub()
@@ -1151,8 +1138,6 @@ int main(void) {
 '''
         self.run_case([bla, addi, ret], body7, declarations=decl_abs, analysis=an_abs)
 
-        # With a low code base, absolute BC targets fit the 14-bit BD field: bcla conditional call
-        # and the bcla $+4 get-PC form.
         an_low = self.AnalysisStub()
         an_low.layout = Layout(CODE_BASE=0x1000)
         an_low.entry_set = {8}
@@ -1217,7 +1202,6 @@ int main(void) {
 
             return Analysis(PefStub(), layout)
 
-        # A relative bcl target becomes a function entry; bcl 20,31,$+4 does not.
         words = [
             (16 << 26) | (12 << 21) | (0 << 16) | 16 | 1,      # bcl 12,0,+16
             (16 << 26) | (20 << 21) | (31 << 16) | 4 | 1,      # bcl 20,31,$+4
@@ -1228,7 +1212,6 @@ int main(void) {
         self.assertEqual([f["entry"] for f in an.functions], [0, 16])
         self.assertEqual([len(f["insns"]) for f in an.functions], [4, 1])
 
-        # Absolute bcla targets likewise become entries, and bcla $+4 does not.
         low = Layout(CODE_BASE=0x1000)
         words = [
             (16 << 26) | (12 << 21) | (0 << 16) | 0x1010 | (1 << 1) | 1,   # bcla 12,0,0x1010,+16
@@ -2458,10 +2441,8 @@ class FarModelProgramTest(unittest.TestCase):
         seg[:2] = b"\xff\xff"
         struct.pack_into(">I", seg, 0x14, 0x80)
         struct.pack_into(">I", seg, 0x1C, 0x90)
-        # A far intersegment call is JSR absolute-long. Its operand is relocated by adding A5.
         seg[0x28:0x2A] = b"\x4e\xb9"
         struct.pack_into(">I", seg, 0x2A, 0x2A)
-        # Global data lies below A5: the operand is a negative offset, relocated the same way.
         struct.pack_into(">i", seg, 0x34, -4)
         seg[0x80:0x84] = bytes((0x15, 0x05, 0, 0))  # relocate 0x2A, then 0x34
         seg[0x90:0x92] = b"\0\0"
@@ -2621,9 +2602,7 @@ class FarModelProgramTest(unittest.TestCase):
         seg[:2] = b"\xff\xff"
         struct.pack_into(">I", seg, 0x14, 0x80)
         struct.pack_into(">I", seg, 0x1C, 0x90)
-        # Main calls the second far jump-table entry (A5 offset 0x32), then returns.
         seg[0x28:0x30] = bytes.fromhex("4eb9000000324e75")
-        # The callee leaves a visible value in d0.
         seg[0x30:0x34] = bytes.fromhex("702a4e75")
         seg[0x80:0x83] = bytes((0x15, 0, 0))  # relocate the JSR operand at 0x2A
         seg[0x90:0x92] = b"\0\0"
@@ -2781,18 +2760,18 @@ int main(void) {
 
 class SurveyTest(unittest.TestCase):
     def test_trap_numbers_are_normalised_like_the_dispatcher(self):
-        self.assertEqual(survey.normalise(0xA9F4), 0xA9F4)     # Toolbox: low 10 bits
-        self.assertEqual(survey.normalise(0xADF4), 0xA9F4)     # auto-pop flag ignored
-        self.assertEqual(survey.normalise(0xA31E), 0xA01E)     # OS: flags above the low 8 bits ignored
-        self.assertEqual(survey.normalise(0xA458), 0xA058)     # InsXTime shares the InsTime dispatch slot
+        self.assertEqual(survey.normalise(0xA9F4), 0xA9F4)
+        self.assertEqual(survey.normalise(0xADF4), 0xA9F4)
+        self.assertEqual(survey.normalise(0xA31E), 0xA01E)
+        self.assertEqual(survey.normalise(0xA458), 0xA058)
         self.assertEqual(traps.trap_name(0xA458), "InsXTime")
 
     def test_runtime_registrations_are_found_in_the_sources(self):
         with tempfile.TemporaryDirectory() as tmp:
             g = config.load(game_dir(tmp))
             traps, imports = survey.implemented_traps(g), survey.implemented_imports(g)
-        self.assertIn(0xA9F4, traps)           # ExitToShell
-        self.assertIn(0xA873, traps)           # SetPort
+        self.assertIn(0xA9F4, traps)
+        self.assertIn(0xA873, traps)
         self.assertGreater(len(traps), 300)
         self.assertIn("WaitNextEvent", imports)
         self.assertIn("NewPtr", imports)
@@ -2907,7 +2886,7 @@ void r(void) { TB(0xA801, t_Nothing); TB(0xA802, t_Fixed); TB(0xA803, t_Works); 
 
     def test_survey_lists_the_do_nothing_handlers_a_game_uses(self):
         out = io.StringIO()
-        details = ("m68k", {0xA94C: set(), 0xA873: set()}, [], {})  # FlashMenuBar, SetPort
+        details = ("m68k", {0xA94C: set(), 0xA873: set()}, [], {})
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(survey, "analyse_details", return_value=details):
             g = config.load(game_dir(tmp))
             with contextlib.redirect_stdout(out):
@@ -2976,7 +2955,7 @@ class DependencyFileTest(unittest.TestCase):
                 with open(p, "w") as f:
                     f.write("")
                 os.utime(p, (1000, 1000))
-            self.assertFalse(build._up_to_date(src, obj, []))       # nothing recorded yet
+            self.assertFalse(build._up_to_date(src, obj, []))
             with open(os.path.join(tmp, "a.d"), "w") as f:
                 f.write("{}: {} \\\n {}\n".format(obj, src, used.replace(" ", "\\ ")))
             self.assertEqual(build._included_files(os.path.join(tmp, "a.d")), [src, used])
@@ -3482,8 +3461,6 @@ class M68kAnalysisTest(unittest.TestCase):
             self.assertIn(target, f.branch_targets)
 
     def test_pc_indexed_word_offset_jump_table_with_carry_clear_bound(self):
-        # cmp.w #3,d0; bcc default means unsigned d0 >= 3, so the table has
-        # exactly entries 0..2 (unlike bhi, where the comparison value itself is valid).
         base = 0x20000
         code = bytearray(0x80)
         code[0x00:0x10] = bytes.fromhex("0c400003 6410 d040 303b0006 4efb0002")
@@ -3637,7 +3614,6 @@ class M68kAnalysisTest(unittest.TestCase):
         data = base + 0x06
         func = base + 0x0A
         code[0x00:0x06] = bytes.fromhex("487a0004 4e75")
-        # Passes weak-entry plausibility (register-save prologue) but falls into func.
         code[0x06:0x0A] = bytes.fromhex("2f00 4e71")  # move.l d0,-(sp) ; nop
         code[0x0A:0x10] = bytes.fromhex("4e560000 4e75")
 
@@ -3657,7 +3633,6 @@ class M68kAnalysisTest(unittest.TestCase):
         data = base + 0x0A
         func = base + 0x0E
         code[0x00:0x0A] = bytes.fromhex("487a0008 487a0008 4e75")
-        # Passes weak-entry plausibility but falls through into the framed weak function.
         code[0x0A:0x0E] = bytes.fromhex("2f00 4e71")  # move.l d0,-(sp) ; nop
         code[0x0E:0x14] = bytes.fromhex("4e560000 4e75")
 
@@ -3717,7 +3692,6 @@ class M68kAnalysisTest(unittest.TestCase):
         code = bytearray(0x80)
         data = base + 0x06
         code[0x00:0x06] = bytes.fromhex("487a0004 4e75")
-        # 0x4e 'V' decodes as link.w #$5656,a6, but is really a 78-byte printable string.
         payload = bytes([0x4E]) + b"V" + b" " * 77 + b"\x00"
         code[0x06:0x06 + len(payload)] = payload
         code[0x56:0x5C] = bytes.fromhex("4e560000 4e75")

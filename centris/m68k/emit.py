@@ -45,7 +45,6 @@ class FuncEmitter:
         self.t += 1
         return f"t{self.t}"
 
-    # ---- operands -----------------------------------------------------------------
     def idx(self, ea):
         r = ea.xreg
         base = f"D({r[1]})" if r[0] == "d" else f"A({r[1]})"
@@ -277,7 +276,6 @@ class FuncEmitter:
         else:
             out.append(f"D({d.reg}) = bf_insert32(D({d.reg}), {ov}, {wv}, {newvalue});")
 
-    # ---- instructions ---------------------------------------------------------------
     def call_static(self, target, ret, out, returns=True):
         out.append(f"PUSH32({self.ax(ret)});")
         if target in self.all:
@@ -723,7 +721,6 @@ class FuncEmitter:
         out.append(f"default: {dflt}")
         out.append("}")
 
-    # ---- function -----------------------------------------------------------------
     def emit(self):
         f = self.f
         L = self.lines
@@ -758,7 +755,6 @@ class FuncEmitter:
                     self.labels.add(nxt)
                 else:
                     L.append(f"    rt_fatal_at({self.ax(nxt)}, \"fell off decoded code\"); return;")
-        # resync: a callee returned somewhere other than its call site (longjmp-like)
         L.append("resync_jmp:")
         L.append("    tail = 1;")
         L.append("resync:")
@@ -771,7 +767,6 @@ class FuncEmitter:
         L.append("    }")
         L.append("    if (tail) rt_tail_jump(cpu.pc);")
         L.append("}")
-        # labels referenced by fallthrough gotos must exist: re-render if new ones appeared
         return "\n".join(L)
 
 
@@ -788,8 +783,6 @@ def _pd(r):
 def emit_function(an, func, all_funcs):
     fe = FuncEmitter(an, func, all_funcs)
     fe.emit()
-    # A goto added for a non-contiguous fallthrough may target an address that wasn't
-    # labelled during the first pass; a second pass with the final label set fixes it.
     fe2 = FuncEmitter(an, func, all_funcs)
     fe2.labels = fe.labels
     return fe2.emit()

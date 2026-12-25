@@ -1,4 +1,3 @@
-/* Display model: mode list, screen pages, double buffering and vblank-locked page flips. */
 #include "display.h"
 #include "pixels.h"
 #include "qd.h"
@@ -71,7 +70,6 @@ int display_init(int native_w_, int native_h_, int initial_depth, uint32_t *err)
     native_w = native_w_;
     native_h = native_h_;
     nmodes = 0;
-    /* The host's native geometry, with standard Macintosh resolutions that fit inside it. */
     Geom geoms[32];
     int ng = 0;
     for (size_t i = 0; i < sizeof standard_geoms / sizeof standard_geoms[0]; i++) {
@@ -82,7 +80,6 @@ int display_init(int native_w_, int native_h_, int initial_depth, uint32_t *err)
     for (int i = 0; i < ng; i++)
         if (geoms[i].w == native_w && geoms[i].h == native_h) have_native = 1;
     if (!have_native && ng < 32) geoms[ng++] = (Geom){native_w, native_h};
-    /* sort by width, then height */
     for (int i = 1; i < ng; i++) {
         Geom g = geoms[i];
         int j = i - 1;

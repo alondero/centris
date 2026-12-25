@@ -16,14 +16,14 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-import unicorn  # noqa: E402
-from unicorn import m68k_const as mc  # noqa: E402
-from unicorn import ppc_const as pc  # noqa: E402
+import unicorn
+from unicorn import m68k_const as mc
+from unicorn import ppc_const as pc
 
-from centris.build import BuildError, find_gcc  # noqa: E402
-from centris.ppc.decode import decode as ppc_decode  # noqa: E402
-from centris.ppc.emit import emit_function as ppc_emit_function  # noqa: E402
-from tests import test_library as library  # noqa: E402
+from centris.build import BuildError, find_gcc
+from centris.ppc.decode import decode as ppc_decode
+from centris.ppc.emit import emit_function as ppc_emit_function
+from tests import test_library as library
 
 CODE, MEMORY, MEMORY_SIZE = 0x20000, 0x5000, 64
 EDGES = (0, 1, 0x7F, 0x80, 0xFF, 0x7FFF, 0x8000, 0xFFFF, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF)
@@ -86,7 +86,8 @@ class Differential:
 MEMORY_NAMES = [f"mem+{i:02X}" for i in range(0, MEMORY_SIZE, 4)]
 
 
-# ---- 68k ----------------------------------------------------------------------------------------
+UNICORN_GETS_WRONG = (("as", 1), ("ls", 0))
+
 
 def m68k_cases():
     cases = []
@@ -118,7 +119,7 @@ def m68k_cases():
                     add(f"{name}.{size} #{count},d1", op | (count & 7) << 9)
     for kind, letters in enumerate(("as", "ls", "rox", "ro")):
         for left in (0, 1):
-            if (letters, left) not in (("as", 1), ("ls", 0)):       # Unicorn gets these wrong; see below
+            if (letters, left) not in UNICORN_GETS_WRONG:
                 add(f"{letters}{'rl'[left]}.w (a0)", 0xE0D0 | kind << 9 | left << 8)
     for name, op in (("btst", 0x0100), ("bchg", 0x0140), ("bclr", 0x0180), ("bset", 0x01C0)):
         add(f"{name} d0,d1", op | 1)
@@ -139,7 +140,8 @@ def m68k_cases():
             n, d = n - (n >> 31 << 32), d - (d >> bits - 1 << bits)
         return abs(n) // abs(d) * (1 if (n < 0) == (d < 0) else -1) if d else None
 
-    def undefined(signed, bits):                # a zero divisor traps; an overflow leaves N and Z undefined
+    def undefined(signed, bits):
+        """A zero divisor traps; an overflow leaves N and Z undefined."""
         def skip(words):
             q = quotient(words, signed, bits)
             low, high = (-(1 << bits - 1), (1 << bits - 1) - 1) if signed else (0, (1 << bits) - 1)
@@ -251,24 +253,28 @@ int main(void) {
 ''')
 
 
-# ---- PowerPC ------------------------------------------------------------------------------------
-
 def ppc_cases():
+    """Results go to r5; the operands are r3 and r4."""
     cases = []
 
     def add(name, *words, skip=None):
         cases.append((name, struct.pack(f">{len(words)}I", *words), skip))
 
-    X, D = library.PowerPcIsaTest.X, library.PowerPcIsaTest.D       # results go to r5, operands are r3 and r4
-    zero = lambda w: w[4] == 0                      # noqa: E731  undefined by the architecture
-    overflow = lambda w: w[4] == 0 or (w[3] == 0x80000000 and w[4] == 0xFFFFFFFF)     # noqa: E731
+    X, D = library.PowerPcIsaTest.X, library.PowerPcIsaTest.D
+
+    def zero_divisor(words):
+        return words[4] == 0
+
+    def undefined_quotient(words):
+        return zero_divisor(words) or (words[3] == 0x80000000 and words[4] == 0xFFFFFFFF)
+
     for rc in (0, 1):
         dot = "." * rc
         for name, xo in (("add", 266), ("addc", 10), ("adde", 138), ("subf", 40), ("subfc", 8), ("subfe", 136), ("mullw", 235),
                          ("mulhw", 75), ("mulhwu", 11)):
             add(f"{name}{dot} r5,r3,r4", X(31, 5, 3, 4, xo, rc))
-        add(f"divw{dot} r5,r3,r4", X(31, 5, 3, 4, 491, rc), skip=overflow)
-        add(f"divwu{dot} r5,r3,r4", X(31, 5, 3, 4, 459, rc), skip=zero)
+        add(f"divw{dot} r5,r3,r4", X(31, 5, 3, 4, 491, rc), skip=undefined_quotient)
+        add(f"divwu{dot} r5,r3,r4", X(31, 5, 3, 4, 459, rc), skip=zero_divisor)
         for name, xo in (("addze", 202), ("addme", 234), ("subfze", 200), ("subfme", 232), ("neg", 104)):
             add(f"{name}{dot} r5,r3", X(31, 5, 3, 0, xo, rc))
         for name, xo in (("and", 28), ("andc", 60), ("or", 444), ("orc", 412), ("xor", 316), ("nand", 476), ("nor", 124), ("eqv", 284),

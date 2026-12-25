@@ -1,16 +1,3 @@
-/* The PowerPC imports the runtime implements, by name. Included twice by core_ppc.c: once to
- * declare the functions, once to build the lookup table.
- *
- *   IMPORT_BRIDGE(Name, "args", 'ret')   call the Toolbox trap handler t_Name with the register
- *                                        arguments laid out as its Pascal stack frame. One letter
- *                                        per argument: L 32 bits (pointers, handles, longs),
- *                                        W 16 bits, B Boolean, C a character.
- *                                        ret: V none, L, W, B or C.
- *   IMPORT_BRIDGE_AS(Name, Trap, ...)    the same when the trap handler is named t_Trap.
- *   IMPORT_NATIVE(Name)                  call ppc_custom_Name (ppc_custom.c), which reads its
- *                                        arguments from ppc.r[3..] and leaves its result in ppc.r[3].
- *
- * A game binds further imports from its init hook: ppc_import_bridge / ppc_import_register. */
 IMPORT_NATIVE(ActivatePalette)
 IMPORT_BRIDGE(AddResource, "LLWL", 'V')
 IMPORT_NATIVE(AECountItems)
@@ -372,7 +359,6 @@ IMPORT_NATIVE(VInstall)
 IMPORT_NATIVE(VRemove)
 IMPORT_BRIDGE(WaitNextEvent, "WLLL", 'B')
 
-/* QuickDraw / Color QuickDraw functions added for parity with the 68k traps. */
 IMPORT_BRIDGE(AddPt, "LL", 'V')
 IMPORT_BRIDGE(AngleFromSlope, "L", 'W')
 IMPORT_BRIDGE(AllocCursor, "", 'V')
@@ -520,7 +506,6 @@ IMPORT_NATIVE(X2Fix)
 IMPORT_NATIVE(X2Frac)
 IMPORT_BRIDGE(XorRgn, "LLL", 'V')
 
-/* Offscreen Graphics Worlds (QDExtensions), native register-ABI wrappers. */
 IMPORT_NATIVE(AllowPurgePixels)
 IMPORT_NATIVE(DisposeGWorld)
 IMPORT_NATIVE(DisposeScreenBuffer)
@@ -541,7 +526,6 @@ IMPORT_NATIVE(SetPixelsState)
 IMPORT_NATIVE(UnlockPixels)
 IMPORT_NATIVE(UpdateGWorld)
 
-/* Colour search, device change notifications and Picture Utilities, native register-ABI wrappers. */
 IMPORT_NATIVE(CTabChanged)
 IMPORT_NATIVE(DisposePictInfo)
 IMPORT_NATIVE(DisposPictInfo)
@@ -559,7 +543,6 @@ IMPORT_NATIVE(RetrievePictInfo)
 IMPORT_BRIDGE(MakeITable, "LLW", 'V')
 IMPORT_BRIDGE(SetResAttrs, "LW", 'V')
 
-/* Palette Manager, native register-ABI wrappers. */
 IMPORT_BRIDGE(CTab2Palette, "LLWW", 'V')
 IMPORT_BRIDGE(GetEntryUsage, "LWLL", 'V')
 IMPORT_BRIDGE(Palette2CTab, "LL", 'V')

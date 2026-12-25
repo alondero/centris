@@ -1,4 +1,3 @@
-/* QuickDraw / Color QuickDraw reimplementation drawing into emulated memory. */
 #include <math.h>
 #include "qd.h"
 #include "pixels.h"
@@ -14,8 +13,6 @@ static uint32_t make_empty_ctab(void);
 static uint32_t make_ctab(int depth);
 static int ctab_index(uint32_t ctab, int depth, uint32_t rgb);
 
-/* Bit 7 of HiliteMode (hiliteBit; BitClr, which counts from the top, calls it pHiliteBit 0). Clear
- * makes the next inversion a highlight, which sets the bit again. */
 #define HILITE_OFF 0x80
 
 typedef struct {
@@ -40,7 +37,6 @@ static uint32_t host_ctab_for_depth(int depth) {
     return make_empty_ctab();
 }
 
-/* ---- colour tables ----------------------------------------------------------------- */
 static const uint32_t clut4[16] = {
     0xFFFFFF, 0xFCF305, 0xFF6402, 0xDD0806, 0xF20884, 0x4600A5, 0x0000D4, 0x02ABEA,
     0x1FB714, 0x006411, 0x562C05, 0x90713A, 0xC0C0C0, 0x808080, 0x404040, 0x000000};
@@ -204,13 +200,9 @@ static int ctab_index(uint32_t ctab, int depth, uint32_t rgb) {
     uint32_t key = (uint32_t)depth << 24 | (rgb & 0xFFFFFF);
     uint32_t slot = (rgb ^ rgb >> 7 ^ rgb >> 15) % CTAB_RECENT;
     if (c->recent_key[slot] == key) return c->recent_index[slot];
-    /* Compare all 16 bits: an entry that only looks the same at 8 bits must not win over the
-     * exact one, because the program may give it another colour later. */
     int n = 1 << depth, best = 0;
     int r = (int)((rgb >> 16) & 0xFF) * 0x101, g = (int)((rgb >> 8) & 0xFF) * 0x101, b = (int)(rgb & 0xFF) * 0x101;
     int64_t bd = INT64_MAX;
-    /* Black is the last entry when that is black, even if an earlier one is too, so that inverting
-     * black gives white. */
     if (!(rgb & 0xFFFFFF) && !(c->rgb16[n - 1][0] | c->rgb16[n - 1][1] | c->rgb16[n - 1][2])) best = n - 1, bd = 0;
     for (int i = 0; bd && i < n; i++) {
         int64_t dr = r - c->rgb16[i][0], dg = g - c->rgb16[i][1], db = b - c->rgb16[i][2];
@@ -236,12 +228,8 @@ uint32_t classic_color(int32_t c) {
     }
 }
 
-/* ---- surfaces ---------------------------------------------------------------------- */
 static void qd_init_screen(void);
 
-/* Window, display and offscreen-GDevice pixels live in the pixel arena past the 24-bit
- * Mac address space, so keep those addresses whole. Other guest addresses are masked like
- * RD/WR. */
 static uint32_t guest_addr(uint32_t a) {
     return (a >= LAYOUT_PIXELS_START && a < LAYOUT_PIXELS_END) ? a : (a & ADDR_MASK);
 }
@@ -272,8 +260,6 @@ static Surface surface_from_bits(uint32_t bm) {
         s.depth = 1;
         s.ctab = 0;
     }
-    /* A window's port bitmap record is a copy of the screen's; drawing reaches the window's
-     * own pixels through wm_window_surface(), which also knows its depth and colour table. */
     if (wm_window_surface(bm, &s)) return s;
     qd_init_screen();
     if (s.base == display_draw_page() || s.base == display_front_page()) {
@@ -298,8 +284,6 @@ Surface port_surface(uint32_t port) {
 
 Rect port_rect(uint32_t port) { return rd_rect(port + PORT_RECT); }
 
-/* From the Mac bitmap's own bounds: a window's surface is its private pixels, but local and
- * global coordinates still relate through the screen-shaped bounds the Mac sees. */
 Point port_origin(uint32_t port) {
     uint32_t bm = port_is_color(port) ? deref(RD32(port + CPORT_PIXMAP)) : port + 2;
     Rect b = rd_rect(bm + 6);
@@ -358,10 +342,6 @@ static void surf_invert(const Surface *s, int px, int py) {
     surf_put_raw(s, px, py, v ^ m);
 }
 
-/* Transfer mode decoding. Modes 0..7 are source modes, 8..15 are the matching
- * pattern modes (for a 1-bit source or pattern both select the same action).
- * 32..39 are the arithmetic modes, 49 is grayishTextOr, 50..63 are hilite added
- * to a source/pattern mode, and 64 (ditherCopy) is a flag. */
 static int rgb_dark(uint32_t rgb) {
     int l = (int)(((rgb >> 16) & 0xFF) * 3 + ((rgb >> 8) & 0xFF) * 6 + (rgb & 0xFF));
     return l < 128 * 10;
@@ -497,7 +477,7 @@ void ctx_put_rgb(DrawCtx *c, int x, int y, uint32_t rgb, int mode) {
         }
         return;
     }
-    if (m == 49) { /* grayishTextOr: draw through a 50% checker mask with srcOr */
+    if (m == 49) {
         if (rgb_dark(rgb) && (((x + y) & 1) == 0)) {
             uint32_t d = raw_to_rgb(s, surf_get_raw(s, px, py));
             put_rgb_raw(c, px, py, source_mode_rgb(c, 1, rgb, d));
@@ -543,8 +523,6 @@ void ctx_put_bit(DrawCtx *c, int x, int y, int bit, int mode) {
     int m = decode_mode(mode, &dither, &hilite);
     (void)dither;
     if (s->depth <= 1) {
-        /* On a bitmap/1-bit pixel map the arithmetic modes revert to Boolean
-         * source modes; hilite likewise becomes an inversion. */
         if (hilite || m == 49) m = 2;
         else if (m >= 32 && m <= 39) m = arith_revert_1bit(m);
         if (m >= 8 && m <= 15) m -= 8;
@@ -600,7 +578,6 @@ void ctx_put_bit(DrawCtx *c, int x, int y, int bit, int mode) {
     }
 }
 
-/* ---- patterns ---------------------------------------------------------------------- */
 Pat pat_solid_black(void) {
     Pat p;
     memset(&p, 0, sizeof p);
@@ -685,10 +662,6 @@ static uint32_t new_pixpat_bw(const uint8_t bits[8]) {
     return h;
 }
 
-/* NewPixPat: a colour (patType 1) PixPat measuring 8x8 is described by patMap
- * (initialised from the current GDevice's gdPMap) and patData. The data,
- * expanded data, expanded map and colour table handles are allocated but only
- * the pat1Data fallback is initialised (50% gray). */
 static uint32_t new_pixpat_color(void) {
     qd_init_screen();
     uint32_t gd = deref(g_cur_gdevice_h ? g_cur_gdevice_h : g_main_gdevice_h);
@@ -706,7 +679,7 @@ static uint32_t new_pixpat_color(void) {
     if (pmp) {
         if (gdpmp) memcpy(mem + pmp, mem + gdpmp, 50);
         else memset(mem + pmp, 0, 50);
-        WR32(pmp, 0); /* baseAddr ignored for pixel patterns */
+        WR32(pmp, 0);
         uint32_t ct = mm_new_handle(8);
         if (ct) {
             uint32_t ctp = deref(ct);
@@ -739,7 +712,6 @@ static void set_pixpat_bw(uint32_t pph, uint32_t patAddr) {
     for (int i = 0; i < 8; i++) WR8(p + 20 + i, RD8(patAddr + i));
 }
 
-/* ---- ports --------------------------------------------------------------------------- */
 uint32_t qd_globals(void) { return RD32(LAYOUT_A5); }
 
 uint32_t qd_port(void) {
@@ -810,7 +782,6 @@ static void qd_init_lowmem_colors(void) {
     if (!RD8(LM_HiliteMode)) WR8(LM_HiliteMode, 0xFF);
 }
 
-/* The main GDevice's pixel map and the ScrnBase global: the display page that is drawn to. */
 static void write_screen_pixmap(void) {
     write_pixmap(deref(g_screen_pixmap_h), display_draw_page(), display_row_bytes(), display_bounds(),
                  display_depth(), g_device_ctab_h);
@@ -910,7 +881,6 @@ void port_init(uint32_t port, int color) {
         uint32_t gv = gvh ? deref(gvh) : 0;
         if (gv) {
             memset(mem + gv, 0, 36);
-            /* rgbOpColor starts black; rgbHiliteColor comes from HiliteRGB */
             for (int i = 0; i < 6; i++) WR8(gv + 6 + (uint32_t)i, RD8(LM_HiliteRGB + (uint32_t)i));
         }
         WR16(port + CPORT_CHEXTRA, 0);
@@ -961,7 +931,6 @@ uint32_t port_bk(uint32_t port) {
     return classic_color((int32_t)RD32(port + PORT_BKCOLOR));
 }
 
-/* ---- draw contexts ------------------------------------------------------------------- */
 static uint32_t hilite_rgb_default(void) {
     if (RD16(LM_HiliteRGB) | RD16(LM_HiliteRGB + 2) | RD16(LM_HiliteRGB + 4))
         return rgb_from_mac(LM_HiliteRGB);
@@ -1028,7 +997,7 @@ void ctx_fill(DrawCtx *c, const HRgn *shape, const Pat *p, int mode) {
     int dither = 0, hilite = 0;
     int base = decode_mode(mode, &dither, &hilite);
     (void)dither;
-    if (base < 8) base += 8; /* a source mode used as a pattern mode acts as its pat counterpart */
+    if (base < 8) base += 8;
     for (int y = r.top; y < r.bottom; y++) {
         const int16_t *xs;
         int n = hr_row(&r, y, &xs);
@@ -1038,8 +1007,6 @@ void ctx_fill(DrawCtx *c, const HRgn *shape, const Pat *p, int mode) {
                 int px = x - c->s.bounds.left;
                 if (p->type == 1) {
                     uint32_t rgb = p->rgb[((py % p->h + p->h) % p->h) * p->w + ((px % p->w + p->w) % p->w)];
-                    /* A pixel pattern already carries colour, so Color QuickDraw ignores the
-                     * port's foreground and background colours when filling with one. */
                     if (hilite || (base >= 32 && base <= 39) || base == 36 || base == 49 || c->s.depth <= 1) {
                         ctx_put_rgb(c, x, y, rgb, mode);
                     } else {
@@ -1200,10 +1167,6 @@ void ctx_round_rect(DrawCtx *c, Rect r, int ow, int oh, const Pat *p, int mode, 
     hr_free(&i);
 }
 
-/* ---- CopyBits ------------------------------------------------------------------------- */
-/* Colour tables with the same seed count as the same table, whatever they hold. QuickDraw then copies
- * the pixel values as they are, which is how a program puts a picture on the screen before (or while)
- * it gives the palette the picture's colours. */
 static int same_ctab(const Surface *src, const Surface *dst) {
     if (src->depth != dst->depth || src->depth < 2 || src->depth > 8) return 0;
     if (src->ctab == dst->ctab) return 1;
@@ -1211,7 +1174,6 @@ static int same_ctab(const Surface *src, const Surface *dst) {
     return a && b && RD32(a) == RD32(b);
 }
 
-/* Whether a transfer moves pixel values unchanged between surfaces that share a colour table. */
 static int copies_raw(const DrawCtx *dst, const Surface *src, int mode) {
     int m = mode & ~64;
     return (m == 0 || (m == 36 && dst->s.depth > 1)) && same_ctab(src, &dst->s) &&
@@ -1233,7 +1195,6 @@ void draw_bits_from_surface(DrawCtx *dst, const Surface *src, Rect sr, Rect dr, 
     if (mask) hr_op(&area, &area, mask, HR_SECT);
     int raw_copy = copies_raw(dst, src, mode);
     int sw = sr.right - sr.left, sh = sr.bottom - sr.top, dw = dr.right - dr.left, dh = dr.bottom - dr.top;
-    /* reading and writing the same surface (scrolling) needs a snapshot */
     uint32_t *snap = NULL;
     if (src->base == dst->s.base) {
         snap = (uint32_t *)malloc(sizeof(uint32_t) * sw * sh);
@@ -1349,7 +1310,6 @@ void draw_mask_bits_mode(DrawCtx *dst, const Surface *src, const Surface *mask, 
     hr_free(&area);
 }
 
-/* ---- colour icons (cicn) ------------------------------------------------------------- */
 /* CIcon: iconPMap(0,50) iconMask(50,14) iconBMap(64,14) iconData(78,4) iconMaskData(82..) */
 static uint32_t make_cicn(const uint8_t *d, uint32_t len) {
     uint32_t h = mm_new_handle_from(d, len);
@@ -1456,7 +1416,6 @@ void qd_plot_cicn(uint32_t h, Rect dst) {
     ctx_free(&c);
 }
 
-/* ---- pixel patterns (ppat) ------------------------------------------------------------- */
 uint32_t qd_get_pixpat(int16_t id) {
     uint32_t len;
     const uint8_t *d = rsrc_raw(FOURCC('p', 'p', 'a', 't'), id, &len);
@@ -1519,14 +1478,12 @@ static void dispose_pixpat(uint32_t pp) {
     mm_dispose_handle(pp);
 }
 
-/* A pattern the port made for itself, unlike one the program set with PenPixPat or BackPixPat. */
 static void dispose_own_pixpat(uint32_t pp) {
     if (!mm_is_handle(pp) || !deref(pp) || RD16(deref(pp)) != 0) return;
     if (rsrc_info_by_handle(pp, NULL, NULL)) return;
     dispose_pixpat(pp);
 }
 
-/* Frees what port_init allocated: everything but the port record and the pixels. */
 void port_close(uint32_t p) {
     rgn_dispose(RD32(p + PORT_VIS));
     rgn_dispose(RD32(p + PORT_CLIP));
@@ -1771,7 +1728,6 @@ static int pict_read_pixpat(Pat *out, uint32_t p, uint32_t end, uint32_t *next) 
     return 1;
 }
 
-/* ---- Picture Utilities survey state ------------------------------------------------- */
 typedef struct {
     int16_t pict_id;
     int16_t sys_id;
@@ -1936,7 +1892,7 @@ static int pict_bits(DrawCtx *c, uint32_t *pp, uint32_t end, int op, Rect picFra
         return 0;
     }
     int pack = packType;
-    if (op == 0x90 || op == 0x91) pack = 1; /* BitsRect/BitsRgn are always unpacked */
+    if (op == 0x90 || op == 0x91) pack = 1;
     else if (!is_pm) pack = 3;              /* bitmap PackBits scanlines */
     else if (pack == 0) pack = depth == 32 ? 4 : 3;
     uint8_t *pix = (uint8_t *)calloc((size_t)alloc + 16, 1);
@@ -2013,7 +1969,6 @@ static int pict_bits(DrawCtx *c, uint32_t *pp, uint32_t end, int op, Rect picFra
         return 0;
     }
     *pp = p;
-    /* stage the pixels in emulated memory so the generic surface code can read them */
     uint32_t tmp = mm_new_handle((uint32_t)alloc);
     if (!tmp) {
         free(pix);
@@ -2262,7 +2217,7 @@ void qd_draw_picture(uint32_t pich, Rect dst) {
     uint32_t p = base + 10, end = base + size;
     DrawCtx c;
     ctx_from_port(&c, qd_port());
-    c.fg = 0;               /* a picture starts in black on white, whatever the port's colours are */
+    c.fg = 0;
     c.bk = 0xFFFFFF;
     int v1 = RD16(p) == 0x1101;
     int v2 = RD16(p) == 0x0011;
@@ -2612,7 +2567,6 @@ void qd_draw_picture(uint32_t pich, Rect dst) {
                 last_poly_n = 0;
             }
             if (last_poly && last_poly_n >= 2) {
-                /* reusable copy is passed to the action; the action only reads it */
                 pict_poly_act(&c, last_poly, last_poly_n, op - 0x0070, &penpat, &bkpat,
                               &fillpat, penw, penh, penmode);
             }
@@ -2729,9 +2683,7 @@ void qd_draw_picture(uint32_t pich, Rect dst) {
             goto done;
         }
         if (op == 0x001C) {
-            /* armed by the HiliteMode opcode; the next drawing operation consumes it */
         } else if ((RD8(LM_HiliteMode) & HILITE_OFF) == 0) {
-            /* a drawing operation consumed the armed highlight mode */
             WR8(LM_HiliteMode, (uint8_t)(RD8(LM_HiliteMode) | HILITE_OFF));
             c.hilite_used = 0;
         }
@@ -2746,7 +2698,6 @@ done:
 }
 
 
-/* ---- open region capture (OpenRgn / CloseRgn) --------------------------------------- */
 static int rgn_open_flag;
 static HRgn rgn_open_shape;
 static Point rgn_open_pts[4096];
@@ -2843,7 +2794,6 @@ void qd_rgn_close(uint32_t dest) {
 
 int qd_rgn_is_open(void) { return rgn_open_flag; }
 
-/* ---- trap helpers --------------------------------------------------------------------- */
 static uint32_t cur_port_checked(void) {
     uint32_t p = qd_port();
     if (!p) rt_fatal("QuickDraw call with no current port");
@@ -2907,9 +2857,6 @@ static void frame_rect_port(Rect r) {
 }
 
 
-/* ---- extended QuickDraw helpers ------------------------------------------------------- */
-
-/* Polygon being defined by OpenPoly/MoveTo/LineTo. */
 static int poly_building;
 static uint32_t poly_building_h;
 static Point poly_pts[4096];
@@ -3042,7 +2989,6 @@ static Point scale_point(Point p, Rect src, Rect dst) {
     return out;
 }
 
-/* ---- seed fills and masks ------------------------------------------------------------ */
 static uint8_t bm_get_bit(uint32_t base, int rowBytes, int x, int y) {
     return (uint8_t)((RD8(base + (uint32_t)(y * rowBytes) + (uint32_t)(x >> 3)) >> (7 - (x & 7))) & 1);
 }
@@ -3063,7 +3009,6 @@ static uint8_t *bm_read_grid(uint32_t base, int rowBytes, int x0, int y0, int w,
     return g;
 }
 
-/* SeedFill fills the connected region of white (0) pixels containing the seed. */
 static void seed_fill_region(const uint8_t *src, int w, int h, int sx, int sy, uint8_t *out) {
     memset(out, 0, (size_t)w * (size_t)h);
     if (sx < 0 || sx >= w || sy < 0 || sy >= h) return;
@@ -3090,7 +3035,6 @@ static void seed_fill_region(const uint8_t *src, int w, int h, int sx, int sy, u
     free(queue);
 }
 
-/* CalcMask: 1 where paint could not reach from the border through white (0) pixels. */
 static void calc_mask_grid(const uint8_t *src, int w, int h, uint8_t *out) {
     uint8_t *reach = (uint8_t *)calloc((size_t)w * (size_t)h, 1);
     int *queue = (int *)malloc(sizeof(int) * (size_t)w * (size_t)h);
@@ -3113,7 +3057,6 @@ static void calc_mask_grid(const uint8_t *src, int w, int h, uint8_t *out) {
     free(queue);
 }
 
-/* ---- picture recording --------------------------------------------------------------- */
 #define PICREC_OK 1
 static uint32_t picrec_handle;
 static uint8_t *picrec_buf;
@@ -3158,7 +3101,6 @@ static void picrec_rect_data(Rect r) {
 }
 static void picrec_rect(int op, Rect r) { picrec_op(op); picrec_rect_data(r); }
 static void picrec_rrect(int op, Rect r, int ow, int oh) {
-    /* RRect opcodes carry only a Rect; the oval size comes from the OvSize state opcode. */
     picrec_op(0x000B);
     picrec_u16((uint16_t)oh);
     picrec_u16((uint16_t)ow);
@@ -3215,8 +3157,6 @@ static uint32_t port_pattern_pixpat(uint32_t port, int which) {
     return RD32(port + (which == 0 ? CPORT_PNPIXPAT : which == 1 ? CPORT_BKPIXPAT : CPORT_FILLPIXPAT));
 }
 
-/* Serialize a PixPat as a PICT pixel-pattern opcode (Listing A-1). Monochrome
- * patterns fall back to the matching old-style pattern opcode. */
 static void picrec_pixpat_op(int mono_op, int pix_op, uint32_t pp) {
     uint32_t r = pp ? deref(pp) : 0;
     int type = r ? (int16_t)RD16(r) : 0;
@@ -3358,7 +3298,6 @@ static uint32_t picrec_begin(Rect frame, int extended, uint32_t hRes, uint32_t v
         picrec_u32(hRes); picrec_u32(vRes);
         picrec_bytes(fb, 8);
     } else {
-        /* version 2 header: fixed-point bounding box at 72 dpi */
         picrec_u32((uint32_t)(uint16_t)frame.top << 16);
         picrec_u32((uint32_t)(uint16_t)frame.left << 16);
         picrec_u32((uint32_t)(uint16_t)frame.bottom << 16);
@@ -3394,7 +3333,6 @@ void qd_pict_text_word(int op, int value) { if (picrec_active) picrec_word(op, v
 void qd_pict_text_byte(int op, int value) { if (picrec_active) picrec_byte(op, value); }
 void qd_pict_text_long(int op, uint32_t value) { if (picrec_active) picrec_long(op, value); }
 
-/* ---- traps: ports and globals ------------------------------------------------------------ */
 void t_InitGraf(uint32_t op) {
     (void)op;
     uint32_t g = pop_l();
@@ -3416,7 +3354,6 @@ void t_InitGraf(uint32_t op) {
         WR16(LM_HiliteRGB + 4, 0x0000);
     }
     WR8(LM_HiliteMode, 0xFF);
-    /* arrow cursor at g-108 (68 bytes) left zero except hotspot */
     qd_write_screen_bits(g);
     WR32(g - 126, 1);
 }
@@ -3473,7 +3410,6 @@ void t_SetOrigin(uint32_t op) {
     rgn_offset(RD32(port + PORT_VIS), dh, dv);
 }
 
-/* SetPortBits(bm: BitMap): copy a caller's BitMap record into the current port. */
 void t_SetPortBits(uint32_t op) {
     (void)op;
     uint32_t bm = pop_l();
@@ -3488,7 +3424,6 @@ void t_SetPortBits(uint32_t op) {
     }
 }
 
-/* PortSize(width, height): resize the current port rectangle keeping its top-left corner. */
 void t_PortSize(uint32_t op) {
     (void)op;
     int16_t height = pop_w(), width = pop_w();
@@ -3563,7 +3498,6 @@ void t_RGBBackColor(uint32_t op) {
 void t_GetForeColor(uint32_t op) { (void)op; rgb_to_mac(port_fg(cur_port_checked()), pop_l()); }
 void t_GetBackColor(uint32_t op) { (void)op; rgb_to_mac(port_bk(cur_port_checked()), pop_l()); }
 
-/* pen */
 void t_PenPat(uint32_t op) {
     (void)op;
     uint32_t pat = pop_l(), p = cur_port_checked();
@@ -3732,7 +3666,6 @@ void t_SetPenState(uint32_t op) {
     else memcpy(mem + p + PORT_PNPAT, mem + a + 10, 8);
 }
 
-/* rect maths */
 void t_SetRect(uint32_t op) {
     (void)op;
     int16_t b = pop_w(), r = pop_w(), t = pop_w(), l = pop_w();
@@ -3811,7 +3744,6 @@ void t_SubPt(uint32_t op) {
     wr_pt(d, p);
 }
 
-/* DeltaPoint(ptA, ptB) returns ptA - ptB packed as a Point (vertical high word, horizontal low word). */
 void t_DeltaPoint(uint32_t op) {
     (void)op;
     Point b = pt_from_l(pop_l()), a = pt_from_l(pop_l());
@@ -3819,7 +3751,6 @@ void t_DeltaPoint(uint32_t op) {
     ret_l(pt_to_l(d));
 }
 
-/* shapes */
 void t_FrameRect(uint32_t op) {
     (void)op;
     Rect r = rd_rect(pop_l());
@@ -4052,7 +3983,6 @@ void t_StdRgn(uint32_t op) {
     if (k >= 0) rgn_apply(h, k);
 }
 
-/* regions */
 void t_NewRgn(uint32_t op) { (void)op; ret_l(rgn_new()); }
 void t_DisposeRgn(uint32_t op) { (void)op; rgn_dispose(pop_l()); }
 void t_CopyRgn(uint32_t op) { (void)op; uint32_t d = pop_l(), s = pop_l(); rgn_copy(s, d); }
@@ -4114,7 +4044,6 @@ void t_EqualRgn(uint32_t op) {
     hr_free(&y);
 }
 
-/* BitMapToRegion(region, bMap): convert the 1-bits of a BitMap (or 1-bit PixMap) to a region. */
 int qd_bitmap_to_region(uint32_t rgnh, uint32_t bm) {
     if (!rgnh || !deref(rgnh) || !bm) return paramErr;
     uint32_t rec = bm;
@@ -4149,7 +4078,6 @@ void t_BitMapToRegion(uint32_t op) {
     ret_w((uint16_t)qd_bitmap_to_region(rgn, bmap));
 }
 
-/* bits */
 static void copy_bits_common(uint32_t srcBits, uint32_t srcR, uint32_t dstBits, uint32_t dstR,
                              int mode, uint32_t maskRgn) {
     Surface src = surface_from_bits(srcBits);
@@ -4159,7 +4087,6 @@ static void copy_bits_common(uint32_t srcBits, uint32_t srcR, uint32_t dstBits, 
     Surface dst = surface_from_bits(dstBits);
     Surface ps = c.s;
     if (dst.base != ps.base || dst.rowBytes != ps.rowBytes) {
-        /* drawing into a bitmap that is not the current port's: clip only to its bounds */
         hr_free(&c.clip);
         hr_from_rect(&c.clip, dst.bounds);
         c.s = dst;
@@ -4193,7 +4120,7 @@ void t_StdBits(uint32_t op) {
 void t_CopyMask(uint32_t op) {
     (void)op;
     uint32_t dstR = pop_l(), maskR = pop_l(), srcR = pop_l(), dstBits = pop_l(), maskBits = pop_l(), srcBits = pop_l();
-    if (!maskBits) {                    /* Color QuickDraw takes no mask as all of the source */
+    if (!maskBits) {
         copy_bits_common(srcBits, srcR, dstBits, dstR, 0, 0);
         return;
     }
@@ -4223,7 +4150,6 @@ void t_ScrollRect(uint32_t op) {
     ctx_from_port(&c, port);
     hr_sect_rect(&c.clip, r);
     Surface s = c.s;
-    /* Shift raw pixels directly: scrolling preserves colours regardless of fg/bk. */
     Rect sr = rect_sect(r, s.bounds);
     int sw = sr.right - sr.left, sh = sr.bottom - sr.top;
     uint32_t *snap = NULL;
@@ -4256,7 +4182,6 @@ void t_ScrollRect(uint32_t op) {
     }
     free(snap);
     hr_free(&area);
-    /* exposed area */
     HRgn a, b;
     hr_init(&a);
     hr_init(&b);
@@ -4285,7 +4210,6 @@ void t_GetPixel(uint32_t op) {
     ret_bool(bit);
 }
 
-/* pictures and icons */
 void t_GetPicture(uint32_t op) { (void)op; int16_t id = pop_w(); ret_l(rsrc_get(FOURCC('P', 'I', 'C', 'T'), id)); }
 void t_DrawPicture(uint32_t op) {
     (void)op;
@@ -4347,7 +4271,6 @@ void t_NewPixPat(uint32_t op) {
 }
 void t_GetPattern(uint32_t op) { (void)op; int16_t id = pop_w(); ret_l(rsrc_get(FOURCC('P', 'A', 'T', ' '), id)); }
 
-/* devices */
 static int depth_valid(int d) { return d == 1 || d == 2 || d == 4 || d == 8 || d == 16 || d == 32; }
 
 uint32_t qd_get_device_list(void) {
@@ -4379,8 +4302,6 @@ uint32_t qd_get_max_device(uint32_t rectp) {
     }
     return best ? best : g_main_gdevice_h;
 }
-
-/* ---- device colour helpers, GetGray and DeviceLoop ------------------------------------ */
 
 static uint16_t expand5(int v) {
     v &= 31;
@@ -4456,7 +4377,6 @@ int qd_get_gray(uint32_t gdh, uint32_t bg_ptr, uint32_t fg_ptr) {
                 rgb[i][1] = (uint16_t)RD16(entry + 4);
                 rgb[i][2] = (uint16_t)RD16(entry + 6);
             }
-            /* Map the background and foreground to the table entries they appear as on this device. */
             long long bd = -1, fd = -1;
             int bi = 0, fi = 0;
             for (int i = 0; i < n; i++) {
@@ -4547,7 +4467,6 @@ int qd_get_gray(uint32_t gdh, uint32_t bg_ptr, uint32_t fg_ptr) {
     return 1;
 }
 
-/* DeviceLoop(drawingRgn, drawingProc, userData, flags) */
 void qd_device_loop(uint32_t drawing_rgn, uint32_t proc, uint32_t user_data, uint32_t flags) {
     if (!proc) return;
     qd_init_screen();
@@ -4612,7 +4531,6 @@ void t_DeviceLoop(uint32_t op) {
     qd_device_loop(drawing_rgn, proc, user_data, flags);
 }
 
-/* Colour QuickDraw data-structure change notifications. */
 void qd_ctab_changed(uint32_t ctab) {
     for (int i = 0; i < 16; i++) {
         if (!ctab || ctcache[i].h == ctab) {
@@ -4623,12 +4541,10 @@ void qd_ctab_changed(uint32_t ctab) {
 }
 
 void qd_pixpat_changed(uint32_t pixpat) {
-    /* Pixel patterns are read from their handles at drawing time; nothing is cached. */
     (void)pixpat;
 }
 
 void qd_port_changed(uint32_t port) {
-    /* Port surfaces are derived from the current port/PixMap records on each draw. */
     (void)port;
 }
 
@@ -4695,7 +4611,7 @@ short qd_has_depth(uint32_t gdh, int depth, int which_flags, int flags) {
     if (mask & ~1) {
         if ((int)(cur & (uint16_t)(mask & ~1)) != (flags & mask & ~1)) return 0;
     }
-    if ((mask & 1) && !(flags & 1) && d > 8) return 0; /* monochrome only up to 8 bits */
+    if ((mask & 1) && !(flags & 1) && d > 8) return 0;
     if (is_main) {
         short mode = display_mode_id_for(width, height, d);
         if (!mode) return 0;
@@ -4825,7 +4741,6 @@ uint32_t qd_new_gdevice(int16_t ref_num, uint32_t mode) {
         mm_dispose_handle(gdh);
         return 0;
     }
-    /* append to the main display's device list */
     uint32_t tail = g_main_gdevice_h;
     while (tail) {
         uint32_t tg = deref(tail);
@@ -4843,7 +4758,6 @@ void qd_init_gdevice(uint32_t gdh, int16_t ref_num, uint32_t mode) {
     uint32_t gd = deref(gdh);
     if (!gd) {
         if (!mm_is_handle(gdh)) return;
-        /* an empty handle: allocate a record if the handle has room */
         if (mm_set_handle_size(gdh, 62) == noErr) gd = deref(gdh);
         if (!gd) return;
     }
@@ -4866,7 +4780,6 @@ void qd_init_gdevice(uint32_t gdh, int16_t ref_num, uint32_t mode) {
     uint32_t mode_id;
     resolve_gdevice_mode(mode, &w, &h, &d, &mode_id);
     offscreen_set_layout(gi, w, h, d, mode_id);
-    /* make sure it is reachable from the device list exactly once */
     int listed = 0;
     for (uint32_t x = g_main_gdevice_h; x; x = qd_get_next_device(x))
         if (x == gdh) { listed = 1; break; }
@@ -4884,7 +4797,6 @@ void qd_init_gdevice(uint32_t gdh, int16_t ref_num, uint32_t mode) {
 void qd_dispose_gdevice(uint32_t gdh) {
     qd_init_screen();
     if (!gdh || gdh == g_main_gdevice_h) return;
-    /* unlink from the device list */
     uint32_t prev = 0;
     for (uint32_t x = g_main_gdevice_h; x; x = qd_get_next_device(x)) {
         uint32_t xd = deref(x);
@@ -4953,8 +4865,6 @@ void t_SetEntries(uint32_t op) {
     WR32(cp, qd_new_ctab_seed());
 }
 
-/* FUNCTION GetCTable(ctID: INTEGER): CTabHandle; a new table each time. A 'clut' resource comes first,
- * then the tables every Mac has: depth (or 64 + depth) for the standard colours, 32 + depth for greys. */
 void t_GetCTable(uint32_t op) {
     (void)op;
     int16_t id = pop_w();
@@ -4983,8 +4893,6 @@ void t_GetCTable(uint32_t op) {
 void t_DisposeCTable(uint32_t op) { (void)op; mm_dispose_handle(pop_l()); }
 
 
-/* ---- extended QuickDraw / Color QuickDraw traps ---------------------------------------- */
-
 static void write_mask_surface(const Surface *dst, Rect dr, int w, int h, const uint8_t *mask) {
     for (int y = 0; y < h; y++)
         for (int x = 0; x < w; x++) {
@@ -4995,7 +4903,6 @@ static void write_mask_surface(const Surface *dst, Rect dr, int w, int h, const 
         }
 }
 
-/* arc traps */
 void t_FillRoundRect(uint32_t op) {
     (void)op;
     uint32_t pat = pop_l();
@@ -5133,7 +5040,6 @@ void t_AngleFromSlope(uint32_t op) {
     ret_w((uint16_t)a);
 }
 
-/* polygons */
 void t_OpenPoly(uint32_t op) {
     (void)op;
     uint32_t h = mm_new_handle(10);
@@ -5269,11 +5175,9 @@ void t_FillCPoly(uint32_t op) {
     hr_free(&s);
 }
 
-/* OpenRgn / CloseRgn (the region itself is captured by MoveTo/LineTo/Frame*) */
 void t_OpenRgn(uint32_t op) { (void)op; qd_rgn_open(); }
 void t_CloseRgn(uint32_t op) { (void)op; qd_rgn_close(pop_l()); }
 
-/* mapping and scaling */
 void t_ScalePt(uint32_t op) {
     (void)op;
     uint32_t dstp = pop_l(), srcp = pop_l(), ptp = pop_l();
@@ -5319,7 +5223,6 @@ void t_MapPoly(uint32_t op) {
     free(pts);
 }
 
-/* black-and-white seed fills / masks */
 void t_SeedFill(uint32_t op) {
     (void)op;
     int16_t seedV = pop_w(), seedH = pop_w();
@@ -5371,7 +5274,6 @@ void t_GetMaskTable(uint32_t op) {
 
 void t_ColorBit(uint32_t op) { (void)op; pop_w(); }
 
-/* colour seed fills / masks */
 typedef struct {
     uint32_t key;
     uint8_t bit;
@@ -5432,7 +5334,6 @@ static void colour_mask_common(uint32_t srcBits, uint32_t dstBits, uint32_t srcr
     Rect sr = rd_rect(srcrp), dr = rd_rect(dstrp);
     int dw = dr.right - dr.left, dh = dr.bottom - dr.top;
     if (dw <= 0 || dh <= 0) return;
-    /* QD515: the temporary bitmap width is rounded down to a whole number of words. */
     int w = (dw / 16) * 16;
     int h = dh;
     if (w <= 0) return;
@@ -5579,7 +5480,6 @@ void t_CopyDeepMask(uint32_t op) {
     ctx_free(&c);
 }
 
-/* pictures */
 void t_OpenPicture(uint32_t op) {
     (void)op;
     uint32_t rp = pop_l();
@@ -5630,7 +5530,6 @@ void t_StdComment(uint32_t op) {
     picrec_comment(kind, dataSize, handle);
 }
 
-/* StdGetPic reads sequentially from the definition of the currently open picture. */
 void t_StdGetPic(uint32_t op) {
     (void)op;
     int16_t byteCount = pop_w();
@@ -5643,7 +5542,6 @@ void t_StdGetPic(uint32_t op) {
     }
 }
 
-/* StdPutPic appends raw picture definition bytes to the currently open picture. */
 void t_StdPutPic(uint32_t op) {
     (void)op;
     int16_t byteCount = pop_w();
@@ -5688,7 +5586,6 @@ void t_StdTxMeas(uint32_t op) {
     ret_w((uint16_t)(int16_t)width);
 }
 
-/* colour ports / pixmaps / patterns */
 void t_InitCPort(uint32_t op) {
     (void)op;
     port_init(pop_l(), 1);
@@ -5893,13 +5790,11 @@ void t_HiliteColor(uint32_t op) {
     }
 }
 
-/* A value no other colour table has. Those of the system's own tables are all below 1024. */
 uint32_t qd_new_ctab_seed(void) {
     static uint32_t last = 1023;
     return ++last;
 }
 
-/* FUNCTION GetCTSeed: LONGINT; */
 void t_GetCTSeed(uint32_t op) {
     (void)op;
     ret_l(qd_new_ctab_seed());
@@ -5940,8 +5835,6 @@ void t_Color2Index(uint32_t op) {
     uint32_t rgb = cp ? rgb_from_mac(cp) : 0;
     ret_l(rgb_to_raw(&s, rgb));
 }
-/* Colours are always matched to the nearest table entry, so a program's own search procedures are
- * not called and no entry is ever kept out of the match. */
 void t_AddSearch(uint32_t op) { (void)op; pop_l(); }
 void t_DelSearch(uint32_t op) { (void)op; pop_l(); }
 void t_ReserveEntry(uint32_t op) { (void)op; pop_w(); pop_w(); }
@@ -5987,8 +5880,6 @@ void t_RealColor(uint32_t op) {
 }
 #define cMatchErr (-150)
 #define cTempMemErr (-151)
-/* PROCEDURE MakeITable(cTabH: CTabHandle; iTabH: ITabHandle; res: INTEGER);
- * An inverse table gives the nearest colour table index for every colour of `res` bits a channel. */
 void t_MakeITable(uint32_t op) {
     (void)op;
     int res = pop_w();
@@ -6070,7 +5961,6 @@ void t_GetSubTable(uint32_t op) {
     }
 }
 void t_UpdatePixMap(uint32_t op) { (void)op; pop_l(); }
-/* Few calls here can fail, so few set the error: report it once rather than after every later call. */
 void t_QDError(uint32_t op) {
     (void)op;
     ret_w(RD16(LM_QDErr));
@@ -6082,8 +5972,6 @@ void t_SetStdCProcs(uint32_t op) {
     /* CQDProcs: the 13 QDProcs fields plus opcodeProc and newProc1..newProc6 (20 pointers). */
     if (p) memset(mem + p, 0, 80);
 }
-
-/* ---- offscreen GWorlds (QDExtensions) --------------------------------------------------- */
 
 typedef struct GWorldInfo {
     uint32_t port;
@@ -6349,7 +6237,6 @@ uint32_t qd_update_gworld(uint32_t out, int depth, uint32_t bounds, uint32_t cta
             }
         }
     } else if (ctab_changed && old_ct_valid && new_ct != old_ct) {
-        /* Remap the existing pixels in place to the new colour table. */
         Surface os = { old_pixels, oldrb, olddepth, old_r, old_ct };
         Surface ns = { old_pixels, oldrb, depth, new_r, new_ct };
         for (int y = 0; y < oh; y++) {
@@ -6360,7 +6247,6 @@ uint32_t qd_update_gworld(uint32_t out, int depth, uint32_t bounds, uint32_t cta
         }
     }
 
-    /* Commit to the existing PixMap and port records. */
     oldpmp = deref(old_pm);
     if (!oldpmp) {
         if (reallocpix && new_pixels != old_pixels) mm_dispose_ptr(new_pixels);
@@ -6542,75 +6428,73 @@ void t_QDExtensions(uint32_t op) {
     (void)op;
     int sel = D(0) & 0xFFFF;
     switch (sel) {
-    case 0x00: { /* NewGWorld(VAR offscreenGWorld; pixelDepth; boundsRect; cTable; aGDevice; flags) */
+    case 0x00: {
         uint32_t flags = pop_l(), gdh = pop_l(), ctab = pop_l(), bounds = pop_l();
         int16_t depth = pop_w();
         uint32_t out = pop_l();
         ret_w((uint16_t)qd_new_gworld(out, depth, bounds, ctab, gdh, flags));
         break;
     }
-    case 0x01: { uint32_t pm = pop_l(); ret_bool(qd_lock_pixels(pm)); break; }   /* LockPixels */
-    case 0x02: { uint32_t pm = pop_l(); qd_unlock_pixels(pm); break; }           /* UnlockPixels */
-    case 0x03: { /* UpdateGWorld(VAR offscreenGWorld; pixelDepth; boundsRect; cTable; aGDevice; flags) */
+    case 0x01: { uint32_t pm = pop_l(); ret_bool(qd_lock_pixels(pm)); break; }
+    case 0x02: { uint32_t pm = pop_l(); qd_unlock_pixels(pm); break; }
+    case 0x03: {
         uint32_t flags = pop_l(), gdh = pop_l(), ctab = pop_l(), bounds = pop_l();
         int16_t depth = pop_w();
         uint32_t out = pop_l();
         ret_l(qd_update_gworld(out, depth, bounds, ctab, gdh, flags));
         break;
     }
-    case 0x04: { uint32_t port = pop_l(); qd_dispose_gworld(port); break; }       /* DisposeGWorld */
-    case 0x05: { /* GetGWorld(VAR port; VAR gdh) */
+    case 0x04: { uint32_t port = pop_l(); qd_dispose_gworld(port); break; }
+    case 0x05: {
         uint32_t gdh = pop_l(), portp = pop_l();
         if (portp) WR32(portp, qd_port());
         if (gdh) WR32(gdh, qd_current_gdevice());
         break;
     }
-    case 0x06: { /* SetGWorld(port; gdh) */
+    case 0x06: {
         uint32_t gdh = pop_l(), port = pop_l();
         if (port) qd_set_port(port);
         if (gdh) qd_set_gdevice(gdh);
         break;
     }
-    case 0x07: { uint32_t ct = pop_l(); qd_ctab_changed(ct); break; }          /* CTabChanged */
-    case 0x08: { uint32_t pp = pop_l(); qd_pixpat_changed(pp); break; }      /* PixPatChanged */
-    case 0x09: { uint32_t port = pop_l(); qd_port_changed(port); break; }    /* PortChanged */
-    case 0x0A: { uint32_t gdh = pop_l(); qd_gdevice_changed(gdh); break; }   /* GDeviceChanged */
-    case 0x0B: { /* AllowPurgePixels(pm) */
+    case 0x07: { uint32_t ct = pop_l(); qd_ctab_changed(ct); break; }
+    case 0x08: { uint32_t pp = pop_l(); qd_pixpat_changed(pp); break; }
+    case 0x09: { uint32_t port = pop_l(); qd_port_changed(port); break; }
+    case 0x0A: { uint32_t gdh = pop_l(); qd_gdevice_changed(gdh); break; }
+    case 0x0B: {
         uint32_t pm = pop_l();
         GWorldInfo *gi = gworld_find_pm(pm);
         if (gi) gi->state = (gi->state & ~GW_LOCKED) | GW_PURGEABLE;
         break;
     }
-    case 0x0C: { /* NoPurgePixels(pm) */
+    case 0x0C: {
         uint32_t pm = pop_l();
         GWorldInfo *gi = gworld_find_pm(pm);
         if (gi) gi->state &= ~GW_PURGEABLE;
         break;
     }
-    case 0x0D: { uint32_t pm = pop_l(); ret_l(qd_get_pixels_state(pm)); break; } /* GetPixelsState */
-    case 0x0E: { /* SetPixelsState(pm; state) */
+    case 0x0D: { uint32_t pm = pop_l(); ret_l(qd_get_pixels_state(pm)); break; }
+    case 0x0E: {
         uint32_t state = pop_l(), pm = pop_l();
         qd_set_pixels_state(pm, state);
         break;
     }
-    case 0x0F: { uint32_t pm = pop_l(); ret_l(qd_get_pix_base_addr(pm)); break; } /* GetPixBaseAddr */
-    case 0x10: case 0x15: { /* NewScreenBuffer / NewTempScreenBuffer(globalRect; purgeable; VAR gdh; VAR pm) */
+    case 0x0F: { uint32_t pm = pop_l(); ret_l(qd_get_pix_base_addr(pm)); break; }
+    case 0x10: case 0x15: {
         uint32_t pm_out = pop_l(), gdh_out = pop_l();
         int purge = pop_bool();
         uint32_t rectp = pop_l();
         ret_w((uint16_t)qd_new_screen_buffer(rectp, purge, gdh_out, pm_out));
         break;
     }
-    case 0x11: { uint32_t pm = pop_l(); qd_dispose_screen_buffer(pm); break; }   /* DisposeScreenBuffer */
-    case 0x12: { uint32_t port = pop_l(); ret_l(qd_gworld_device(port)); break; }/* GetGWorldDevice */
-    case 0x13: { pop_l(); ret_bool(1); break; }                               /* QDDone */
-    case 0x16: { uint32_t pm = pop_l(); ret_bool(qd_pixmap_32bit(pm)); break; }  /* PixMap32Bit */
-    case 0x17: { uint32_t port = pop_l(); ret_l(qd_gworld_pixmap(port)); break; }/* GetGWorldPixMap */
+    case 0x11: { uint32_t pm = pop_l(); qd_dispose_screen_buffer(pm); break; }
+    case 0x12: { uint32_t port = pop_l(); ret_l(qd_gworld_device(port)); break; }
+    case 0x13: { pop_l(); ret_bool(1); break; }
+    case 0x16: { uint32_t pm = pop_l(); ret_bool(qd_pixmap_32bit(pm)); break; }
+    case 0x17: { uint32_t port = pop_l(); ret_l(qd_gworld_pixmap(port)); break; }
     default: rt_fatal("unsupported QDExtensions selector %X", D(0));
     }
 }
-
-/* ---- Picture Utilities (Pack15, trap 0xA831) ----------------------------------------- */
 
 static void pu_init(PUSurvey *s, Rect frame) {
     memset(s, 0, sizeof *s);
@@ -6679,7 +6563,6 @@ static int pu_note_pixpat(PUSurvey *s, uint32_t p, uint32_t end, uint32_t *next,
     return 1;
 }
 
-/* Scan a PICT definition (version 1, 2 or extended version 2) into a survey. */
 static int pu_scan_pict(PUSurvey *s, uint32_t base, uint32_t size) {
     if (!base || size < 12) return 0;
     Rect frame = rd_rect(base + 2);
@@ -7394,7 +7277,6 @@ static void pu_merge(PUSurvey *dst, PUSurvey *src) {
         }
     }
     for (int i = 0; i < src->ncomment_ids; i++) pu_add_comment(dst, src->comment_ids[i]);
-    /* pu_add_comment also increments comment; undo the duplicate total */
     dst->comment -= src->comment;
     if (dst->comment < 0) dst->comment = 0;
     for (int i = 0; i < src->nfont_names; i++)
@@ -7522,38 +7404,38 @@ void t_Pack15(uint32_t op) {
     (void)op;
     uint32_t sel = D(0) & 0xFFFFu;
     switch (sel) {
-    case 0x0800: { /* GetPictInfo(pich; VAR info; verb; colors; pick; version) */
+    case 0x0800: {
         int16_t version = (int16_t)pop_w(), pick = (int16_t)pop_w(), colors = (int16_t)pop_w();
         int16_t verb = (int16_t)pop_w();
         uint32_t info = pop_l(), pich = pop_l();
         ret_w((uint16_t)qd_get_pict_info(pich, info, verb, colors, pick, version));
         break;
     }
-    case 0x0801: { /* GetPixMapInfo(pmh; VAR info; verb; colors; pick; version) */
+    case 0x0801: {
         int16_t version = (int16_t)pop_w(), pick = (int16_t)pop_w(), colors = (int16_t)pop_w();
         int16_t verb = (int16_t)pop_w();
         uint32_t info = pop_l(), pmh = pop_l();
         ret_w((uint16_t)qd_get_pixmap_info(pmh, info, verb, colors, pick, version));
         break;
     }
-    case 0x0602: { /* NewPictInfo(VAR id; verb; colors; pick; version) */
+    case 0x0602: {
         int16_t version = (int16_t)pop_w(), pick = (int16_t)pop_w(), colors = (int16_t)pop_w();
         int16_t verb = (int16_t)pop_w();
         uint32_t idp = pop_l();
         ret_w((uint16_t)qd_new_pict_info(idp, verb, colors, pick, version));
         break;
     }
-    case 0x0403: { /* RecordPictInfo(id; pich) */
+    case 0x0403: {
         uint32_t pich = pop_l(), id = pop_l();
         ret_w((uint16_t)qd_record_pict_info(id, pich));
         break;
     }
-    case 0x0404: { /* RecordPixMapInfo(id; pmh) */
+    case 0x0404: {
         uint32_t pmh = pop_l(), id = pop_l();
         ret_w((uint16_t)qd_record_pixmap_info(id, pmh));
         break;
     }
-    case 0x0505: { /* RetrievePictInfo(id; VAR info; colors) */
+    case 0x0505: {
         int16_t colors = (int16_t)pop_w();
         uint32_t info = pop_l(), id = pop_l();
         ret_w((uint16_t)qd_retrieve_pict_info(id, info, colors));

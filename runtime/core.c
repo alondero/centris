@@ -1,4 +1,3 @@
-/* Process startup, logging, trap routing and the pieces shared by both processors. */
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -8,7 +7,7 @@
 #include <stdio.h>
 #include "runtime.h"
 
-CPU cpu;          /* 68k register file: also the Toolbox calling convention for PowerPC programs */
+CPU cpu;
 uint8_t *mem;
 int rt_trace_traps;
 int rt_lag_trace;
@@ -17,7 +16,7 @@ bool screen_fixed;
 
 static TrapFn tb_traps[1024];
 static TrapFn os_traps[256];
-static TrapFn hfs_traps[256];   /* OS traps with the HFS bit (0x0200), e.g. A200 _HOpen */
+static TrapFn hfs_traps[256];
 int rt_poll_suspend_depth;
 
 void rt_poll_suspend(void) { rt_poll_suspend_depth++; }
@@ -47,7 +46,6 @@ static double monotonic_ms(void) {
 #endif
 }
 
-/* Mac Roman text reaches the log from window titles and file names: keep the log ASCII. */
 static void log_sanitized(const char *prefix, const char *fmt, va_list ap) {
     va_list copy;
     va_copy(copy, ap);
@@ -86,7 +84,6 @@ void rt_lag(const char *fmt, ...) {
     fflush(stderr);
 }
 
-/* ---- pixel watch ------------------------------------------------------------------- */
 int rt_watch_active;
 static int watch_h, watch_v, watch_count;
 static uint32_t watch_rgb, watch_raw;
@@ -103,8 +100,6 @@ void rt_watch_pixel(int on, int h, int v) {
     rt_log("watch (%d,%d) starts at %06X [%X]", h, v, watch_rgb, watch_raw);
 }
 
-/* A pixel whose raw value moved was drawn; one that kept it was recoloured through the colour
- * table. A change found before a call was made by the program itself since the previous one. */
 void rt_watch_check(const char *call, int after) {
     uint32_t raw = 0, rgb = wm_screen_pixel_raw(watch_h, watch_v, &raw) & 0xFFFFFF;
     if (rgb == watch_rgb && raw == watch_raw) return;
@@ -174,7 +169,6 @@ void rt_warn_once(const char *key, const char *fmt, ...) {
     fputc('\n', stderr);
 }
 
-/* ---- A-line traps ------------------------------------------------------------------ */
 void trap_register(uint32_t op, TrapFn fn) {
     if (op & 0x0800) tb_traps[op & 0x3FF] = fn;
     else if (op & 0x0200) hfs_traps[op & 0xFF] = fn;
@@ -216,7 +210,6 @@ static void dispatch_trap(uint32_t op) {
     }
 }
 
-/* ---- Pascal string helpers ------------------------------------------------------- */
 void pstr_to_c(uint32_t p, char *out, int max) {
     int n = p ? RD8(p) : 0;
     if (n > max - 1) n = max - 1;
@@ -243,7 +236,6 @@ int pstr_eq_ci(uint32_t p, const char *s) {
     return 1;
 }
 
-/* ---- SYS area bump allocator ----------------------------------------------------- */
 static uint32_t sys_next = LAYOUT_SYS_BASE;
 uint32_t sys_alloc(uint32_t size) {
     uint32_t p = sys_next;
@@ -255,7 +247,6 @@ uint32_t sys_alloc(uint32_t size) {
 
 enum { SOUND_BUFFER_WORDS = 370 };
 
-/* ---- startup ---------------------------------------------------------------------- */
 static void init_lowmem(void) {
     WR32(LM_CurrentA5, LAYOUT_A5);
     WR32(LM_HeapEnd, LAYOUT_HEAP_END);
@@ -280,11 +271,10 @@ static void init_lowmem(void) {
     WR16(LM_FSFCBLen, 94);
     WR16(LM_SysEvtMask, 0xFFEF);
     WR32(LM_ROMBase, 0x00F80000);
-    /* The sound hardware's buffer: nothing plays it, but drivers written to the metal fill it. */
     uint32_t sound = sys_alloc(SOUND_BUFFER_WORDS * 2);
     for (uint32_t i = 0; i < SOUND_BUFFER_WORDS; i++) WR8(sound + 2 * i, 0x80);
     WR32(LM_SoundBase, sound);
-    WR8(LM_SdVolume, 7); /* programs that mix their own sound are silent at volume 0 */
+    WR8(LM_SdVolume, 7);
 }
 
 void rt_init(bool headless, int scale, const char *script) {

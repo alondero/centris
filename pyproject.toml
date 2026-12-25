@@ -27,16 +27,16 @@ extend-exclude = ["tools"]
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "C4", "SIM", "RUF"]
 ignore = [
-    "E741",     # single-letter names mirror the CPU manuals (l, O, I registers and fields)
-    "SIM108",   # ternaries are not always clearer in the instruction emitters
-    "RUF005",   # list concatenation reads better than unpacking for command lines
-    "RUF059",   # struct.unpack results are named for documentation even when unused
+    "E741",
+    "SIM108",
+    "RUF005",
+    "RUF059",
 ]
 
 [tool.ruff.lint.per-file-ignores]
-# the instruction decoders are dense tables: one opcode per line reads better than one statement per line
 "centris/m68k/decode.py" = ["E701", "E702"]
 "centris/ppc/decode.py" = ["E701", "E702"]
 "centris/formats/pef.py" = ["E702"]
 "centris/m68k/emit.py" = ["E701", "E702", "E501"]
 "centris/ppc/emit.py" = ["E501"]
+"tests/*.py" = ["E402"]

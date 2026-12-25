@@ -1,5 +1,3 @@
-/* 68k CPU state, big-endian memory access and condition-code helpers used by
- * the statically recompiled code. */
 #pragma once
 #include <stdint.h>
 #include "layout.h"
@@ -19,8 +17,6 @@ extern uint8_t *mem;
 
 #define D(n) cpu.d[n]
 #define A(n) cpu.a[n]
-/* 68k programs run on a 24-bit Macintosh, whose pointers may carry flags in the high byte. While one
- * has switched to 32-bit addressing (SwapMMUMode) it also reaches the pixels past 16 MB. */
 #define ADDR_MASK_24 0x00FFFFFFu
 #define ADDR_MASK_32 0x03FFFFFFu
 #if RT_CPU_PPC
@@ -53,7 +49,6 @@ static inline void WR32(uint32_t a, uint32_t v) {
     mem[a + 3] = (uint8_t)v;
 }
 
-/* Pixel access: like the above, but also reaching window pixels past the 24-bit space. */
 static inline uint32_t PX_RD8(uint32_t a) { return a < LAYOUT_PIXELS_END ? mem[a] : 0; }
 static inline uint32_t PX_RD16(uint32_t a) { return a < LAYOUT_PIXELS_END ? ((uint32_t)mem[a] << 8) | mem[a + 1] : 0; }
 static inline uint32_t PX_RD32(uint32_t a) {
@@ -214,7 +209,6 @@ static inline uint32_t bcd_neg8(uint32_t dst) {
     return original;
 }
 
-/* condition codes */
 #define CC_HI (!cpu.c && !cpu.z)
 #define CC_LS (cpu.c || cpu.z)
 #define CC_CC (!cpu.c)
@@ -344,9 +338,6 @@ static inline uint32_t muls16(uint32_t s, uint32_t d) {
 }
 
 void rt_fatal_at(uint32_t pc, const char *msg);
-/* 68020 DIVx.L and MULx.L. The extension word names the quotient or low register (bits 14-12) and the
- * remainder or high register (bits 2-0); bit 11 is set for signed, bit 10 for a 64-bit dividend or
- * product. On overflow the registers keep their values. */
 static inline void div_long(uint32_t pc, uint32_t ext, uint32_t s) {
     int q = (int)(ext >> 12 & 7), r = (int)(ext & 7);
     if (!s) rt_fatal_at(pc, "division by zero");
@@ -439,16 +430,13 @@ uint32_t rt_fpu_movem_data(uint32_t addr, uint32_t mask, int store, int postorde
 uint32_t rt_fpu_save(uint32_t addr);
 uint32_t rt_fpu_restore(uint32_t addr);
 
-/* control transfer & traps provided by the runtime */
 void rt_call(uint32_t addr);
 void rt_tail_jump(uint32_t addr);
 
-/* Loop back-edges poll for "interrupt" work: the tick counter, sound completion
- * callbacks and window messages, which a real Mac delivers asynchronously. */
 extern int rt_poll_counter;
 extern int rt_poll_suspend_depth;
 extern uint32_t rt_poll_pc;
-extern uint32_t rt_module_base;     /* load address of the code module being entered */
+extern uint32_t rt_module_base;
 void rt_poll(void);
 #define POLL(pc) do { if (!rt_poll_suspend_depth && --rt_poll_counter < 0) { rt_poll_pc = (pc); rt_poll(); } } while (0)
 void TRAP(uint32_t op);

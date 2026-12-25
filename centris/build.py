@@ -176,7 +176,6 @@ def _compile(gcc, src, obj, flags, deps):
     """Compile one file unless it is up to date. The compiler records the headers it reads; `deps`
     names only what it cannot see, such as the binary files an assembler source embeds."""
     cmd = [gcc] + COMMON + flags + ["-MMD", "-MF", obj[:-2] + ".d", "-c", src, "-o", obj]
-    # Times alone cannot tell that the object came from another Centris checkout or other flags.
     cmd_file = obj[:-2] + ".cmd"
     if _read_text(cmd_file) == "\n".join(cmd) and _up_to_date(src, obj, deps):
         return None
@@ -259,7 +258,7 @@ def build(game, clean=False, source=None, backend=None, exe=None, main_src=None,
     gui = []
     if WINDOWS:
         libs = (["-L", sdl["lib"], "-lmingw32", "-lSDL2main", "-lSDL2"] if sdl else []) + LIBS
-        gui = ["-mwindows"] if main_src is None else []   # the game opens no console window; unit tests do
+        gui = ["-mwindows"] if main_src is None else []
     else:
         libs = []
         if sdl:

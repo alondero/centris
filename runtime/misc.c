@@ -1,4 +1,3 @@
-/* OS utilities, desk accessory drivers, scrap, cursors and date conversion. */
 #include <time.h>
 #include "wm.h"
 
@@ -21,7 +20,6 @@ int trap_is_registered(uint32_t op);
 
 enum { accEvent = 64, accRun = 65, accCursor = 66, accMenu = 67, accUndo = 68 };
 
-/* ---- trap addresses -------------------------------------------------------------------------- */
 #define FAKE_TB_BASE 0xFE0000u
 #define FAKE_OS_BASE 0xFD0000u
 
@@ -40,7 +38,6 @@ void t_SetTrapAddress(uint32_t op) { (void)op; D(0) = 0; }
 void t_StripAddress(uint32_t op) { (void)op; D(0) &= RD8(LM_MMU32Bit) ? 0xFFFFFFFFu : ADDR_MASK_24; }
 void t_CacheFlush(uint32_t op) { (void)op; D(0) = 0; }
 
-/* ---- desk accessory drivers ------------------------------------------------------------------ */
 static uint32_t unit_table(void) {
     uint32_t t = RD32(LM_UTableBase);
     if (!t) {
@@ -77,8 +74,6 @@ static uint32_t dce_for_window(uint32_t w) {
     return h ? deref(h) : 0;
 }
 
-/* Call a driver's control routine with csCode/csParam, as the Desk Manager does. Drivers are
- * 68k code resources taking their arguments in A0/A1. */
 static void driver_control(uint32_t dce, int code, uint32_t param) {
 #if RT_CPU_PPC
     (void)dce; (void)code; (void)param;
@@ -184,7 +179,6 @@ void t_SystemEdit(uint32_t op) {
 void t_OpenDeskAcc(uint32_t op) { (void)op; pop_l(); ret_w(0); }
 void t_CloseDeskAcc(uint32_t op) { (void)op; pop_w(); }
 
-/* ---- scrap ------------------------------------------------------------------------------------ */
 static uint32_t scrap(void) {
     uint32_t h = RD32(LM_ScrapHandle);
     if (!h) {
@@ -251,8 +245,6 @@ void t_GetScrap(uint32_t op) {
     ret_l((uint32_t)-102);
 }
 
-/* ---- cursors ------------------------------------------------------------------------------------- */
-/* A Cursor is 68 bytes: 16 words of data, 16 words of mask and a hot spot Point. */
 static const uint16_t arrow_data[16] = {
     0x0000, 0x4000, 0x6000, 0x7000, 0x7800, 0x7C00, 0x7E00, 0x7F00,
     0x7F80, 0x7FC0, 0x7FE0, 0x7FF0, 0x7800, 0x6C00, 0x4600, 0x0700};
@@ -292,7 +284,6 @@ typedef struct {
     Point hot;
 } SysCursor;
 
-/* Built-in System cursors, available to GetCursor even when no CURS resource is embedded. */
 static const SysCursor sys_cursors[] = {
     {1, ibeam_data, ibeam_mask, {8, 8}},   /* iBeamCursor */
     {2, cross_data, cross_mask, {8, 8}},   /* crossCursor */
@@ -301,13 +292,13 @@ static const SysCursor sys_cursors[] = {
 };
 #define SYS_CURSOR_COUNT (int)(sizeof(sys_cursors) / sizeof(sys_cursors[0]))
 
-static uint32_t curl_handle;      /* handle to the current cursor record */
-static uint32_t curl_arrow_handle; /* cached CURS 128 handle for GetCursor */
-static uint32_t curl_sys_handles[SYS_CURSOR_COUNT]; /* cached built-in cursor handles */
+static uint32_t curl_handle;
+static uint32_t curl_arrow_handle;
+static uint32_t curl_sys_handles[SYS_CURSOR_COUNT];
 static int curl_level;            /* 0 visible; positive = hidden that many times */
-static int curl_obscured;         /* ObscureCursor until the mouse moves */
+static int curl_obscured;
 static Point curl_last_mouse;
-static uint32_t curl_ccursor;     /* last colour cursor installed by SetCCursor */
+static uint32_t curl_ccursor;
 
 static void curl_write_data(uint32_t p, const uint16_t *data, const uint16_t *mask, Point hot) {
     memset(mem + p, 0, 68);
@@ -351,7 +342,6 @@ static uint32_t curl_ensure(void) {
     return curl_handle;
 }
 
-/* Publish the cursor's screen rectangle in low memory; an empty rectangle means hidden. */
 static void curl_refresh(void) {
     Point m = plat_mouse();
     if (curl_obscured && (m.h != curl_last_mouse.h || m.v != curl_last_mouse.v)) curl_obscured = 0;
@@ -454,8 +444,6 @@ void t_GetCCursor(uint32_t op) {
     uint32_t len = 0;
     const uint8_t *d = rsrc_raw(FOURCC('c', 'r', 's', 'r'), id, &len);
     if (!d || len < 4) { ret_l(0); return; }
-    /* GetCCursor hands back a handle the application can release with DisposCCursor; copy
-     * the resource data so disposing it does not disturb the Resource Manager's cache. */
     ret_l(mm_new_handle_from(d, len));
 }
 void t_SetCCursor(uint32_t op) { (void)op; qd_cursor_set_ccursor(pop_l()); }
@@ -463,7 +451,6 @@ void t_DisposeCCursor(uint32_t op) { (void)op; qd_cursor_dispose_ccursor(pop_l()
 void t_AllocCursor(uint32_t op) { (void)op; qd_cursor_alloc(); }
 void t_DisposCCursor(uint32_t op) { t_DisposeCCursor(op); }
 
-/* ---- dates ----------------------------------------------------------------------------------- */
 void t_SecondsToDate(uint32_t op) {
     (void)op;
     time_t t = (time_t)((int64_t)D(0) - 2082844800LL);
@@ -489,7 +476,6 @@ void t_ReadDateTime(uint32_t op) {
     D(0) = 0;
 }
 
-/* ---- process ---------------------------------------------------------------------------------- */
 void t_ExitToShell(uint32_t op) {
     (void)op;
     plat_shutdown();
@@ -507,13 +493,9 @@ void t_DebugStr(uint32_t op) {
     rt_log("DebugStr: %s", s);
 }
 
-/* ---- Printing Manager ------------------------------------------------------------------------
- * There is a chosen printer as far as a program can tell, so it can set up print records and page
- * sizes, but its print dialogs always come back cancelled and nothing is ever printed. */
-#define PR_ABORT 128        /* iPrAbort: the user cancelled */
-#define PRINT_RECORD 120    /* sizeof(TPrint) */
+#define PR_ABORT 128
+#define PRINT_RECORD 120
 
-/* PrintDefault: US Letter at 72 dpi with an ImageWriter's margins, one copy of every page. */
 void print_default_record(uint32_t h) {
     uint32_t p = h ? RD32(h) : 0;
     if (!p || mm_handle_size(h) < PRINT_RECORD) return;
@@ -530,8 +512,6 @@ void print_default_record(uint32_t h) {
     WR16(p + 62, 1); WR16(p + 64, 9999); WR16(p + 66, 1);       /* prJob: first, last, copies */
 }
 
-/* The selector names the call; its second byte is the size of the arguments, which lie below it
- * on the stack, above the space for the result. */
 void t_PrGlue(uint32_t op) {
     (void)op;
     uint32_t sel = POP32(), args = A(7);
@@ -564,7 +544,7 @@ void t_PrGlue(uint32_t op) {
     case 0xC0000200: WR16(LM_PrintErr, RD16(args)); break;      /* PrSetError */
     case 0x94000000: WR32(result, 0); break;                    /* PrDrvrDCE */
     case 0x9A000000: WR16(result, 0); break;                    /* PrDrvrVers */
-    default:                                                    /* pages, pictures, control calls */
+    default:
         if (rt_trace_traps) rt_log("PrGlue selector %08X ignored", sel);
         break;
     }
@@ -662,7 +642,6 @@ void t_GetAppParms(uint32_t op) {
     if (aph) WR32(aph, 0);
 }
 
-/* ---- remaining standard OS traps ------------------------------------------------------------ */
 static void pb_noerr_trap(uint32_t op) {
     (void)op;
     uint32_t pb = A(0);

@@ -1,5 +1,3 @@
-/* PowerPC CPU state and helpers used by the statically recompiled code.
- * Memory and Mac Toolbox state are shared with the classic-Mac runtime. */
 #pragma once
 #include <stdint.h>
 #include <string.h>
@@ -12,13 +10,12 @@ typedef struct PPC {
     uint32_t cr[8];       /* per-field nibble: LT=8 GT=4 EQ=2 SO=1 */
     uint32_t xer_ca, xer_ov, xer_so;
     uint32_t xer_bc;      /* XER[25:31] byte count for lswx/stswx */
-    uint32_t fpscr;       /* modelled for mffs/mtfsf/mtfsb0/mtfsb1 */
+    uint32_t fpscr;
     uint32_t sr[16];      /* segment registers for mfsr/mtsr/mfsrin/mtsrin */
 } PPC;
 
 extern PPC ppc;
 
-/* ---- condition register --------------------------------------------------- */
 static inline int ppc_cr_bit(int bi) {
     return (ppc.cr[bi >> 2] & (8u >> (bi & 3))) != 0;
 }
@@ -55,7 +52,6 @@ static inline void ppc_set_cr(uint32_t v, uint32_t crm) {
     for (int i = 0; i < 8; i++)
         if (crm & (0x80u >> i)) ppc.cr[i] = (v >> (28 - 4 * i)) & 0xFu;
 }
-/* Evaluate a bc/bclr/bcctr BO field (hint bits are ignored). */
 static inline int ppc_branch_cond(int bo, int bi) {
     int cond = (bo & 16) ? 1 : (ppc_cr_bit(bi) == ((bo & 8) != 0));
     if (!(bo & 4)) {
@@ -65,11 +61,9 @@ static inline int ppc_branch_cond(int bo, int bi) {
     return cond;
 }
 
-/* ---- segment registers ---------------------------------------------------- */
 static inline uint32_t ppc_sr_get(uint32_t n) { return ppc.sr[n & 15u]; }
 static inline void ppc_sr_set(uint32_t n, uint32_t v) { ppc.sr[n & 15u] = v; }
 
-/* ---- integer arithmetic helpers ------------------------------------------- */
 static inline uint32_t ppc_add(uint32_t a, uint32_t b) { return a + b; }
 static inline uint32_t ppc_addc(uint32_t a, uint32_t b) {
     uint64_t r = (uint64_t)a + (uint64_t)b;
@@ -141,7 +135,6 @@ static inline uint32_t ppc_rotl(uint32_t v, int sh) {
     sh &= 31;
     return sh ? ((v << sh) | (v >> (32 - sh))) : v;
 }
-/* Mask of the bits numbered mb..me inclusive, counting from the most significant bit. */
 static inline uint32_t ppc_mask(int mb, int me) {
     uint32_t hi = 0xFFFFFFFFu << (31 - me);
     uint32_t lo = mb ? (0xFFFFFFFFu >> mb) : 0xFFFFFFFFu;
@@ -158,8 +151,8 @@ static inline uint32_t ppc_rlwnm(uint32_t rs, uint32_t rb, int mb, int me) {
     return ppc_rotl(rs, (int)(rb & 31u)) & ppc_mask(mb, me);
 }
 static inline uint32_t ppc_srawi(uint32_t v, int sh) {
-    /* carry: a negative value lost one bits, so that addze completes a division rounding to zero */
-    ppc.xer_ca = (v >> 31) & (uint32_t)((v & ((1u << sh) - 1u)) != 0);
+    uint32_t is_negative = v >> 31, lost_one_bits = (v & ((1u << sh) - 1u)) != 0;
+    ppc.xer_ca = is_negative & lost_one_bits;
     return (uint32_t)((int32_t)v >> sh);
 }
 static inline uint32_t ppc_sraw(uint32_t v, uint32_t amount) {
@@ -177,8 +170,6 @@ static inline uint32_t ppc_bswap32(uint32_t v) {
 static inline uint32_t ppc_bswap16(uint32_t v) {
     return ((v & 0x00FFu) << 8) | ((v & 0xFF00u) >> 8);
 }
-/* lsw/stsw: move n bytes between memory and consecutive registers starting at reg,
- * wrapping the register number from r31 back to r0. */
 static inline void ppc_lsw(uint32_t ea, int reg, uint32_t n) {
     if (n == 0) return;
     for (uint32_t i = 0; i < n; i++) {
@@ -208,7 +199,6 @@ static inline uint32_t ppc_divwu(uint32_t a, uint32_t b, uint32_t pc) {
     return a / b;
 }
 
-/* ---- floating point helpers ----------------------------------------------- */
 static inline double ppc_fd(int i) { double d; memcpy(&d, &ppc.f[i], 8); return d; }
 static inline void ppc_fs(int i, double d) { memcpy(&ppc.f[i], &d, 8); }
 static inline double ppc_load_f32(uint32_t a) {
@@ -234,7 +224,6 @@ static inline void ppc_wr64(uint32_t a, uint64_t v) {
     WR32(a + 4, (uint32_t)v);
 }
 
-/* ---- control transfer and imported Toolbox calls -------------------------- */
 void ppc_call_import(unsigned idx);
 void ppc_bridge(void (*fn)(uint32_t), const char *sig, char ret);
 void ppc_list_imports(FILE *f);
@@ -242,5 +231,4 @@ uint32_t ppc_arg(int i);
 void ppc_call_tvector(void);
 void ppc_call_code(uint32_t addr);
 uint32_t ppc_call_proc(uint32_t proc);
-/* Deterministic time base (virtual time in headless runs) for mftb. */
 uint32_t ppc_time_base(void);

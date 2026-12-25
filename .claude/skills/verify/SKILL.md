@@ -21,7 +21,7 @@ Everything, one process per test module (about two minutes on four cores):
 ```sh
 ls tests/test_*.py | xargs -n1 basename -s .py | xargs -P4 -I{} sh -c \
   '.venv/bin/python -m unittest tests.{} >/tmp/{}.log 2>&1 && echo "ok {}" || { echo "FAILED {}"; tail -30 /tmp/{}.log; }'
-.venv/bin/python -m ruff check . && .venv/bin/python -m centris check-runtime
+.venv/bin/python -m ruff check . && .venv/bin/python scripts/lint_comments.py && .venv/bin/python -m centris check-runtime
 ```
 
 A test that never failed proves little. For a fix, see the new test fail first. For a new check, break the

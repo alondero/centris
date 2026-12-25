@@ -1,9 +1,3 @@
-/* Resource Manager over the application's embedded resource fork, host-synthesised "System
- * file" resources, and external classic Mac resource files opened by the game.
- *
- * Programs also write to their own file (a serial number, preferences, high scores). The embedded
- * fork cannot change, so what the program adds, changes or removes there goes to an overlay, a
- * resource file in the data folder that is merged over the embedded fork at the next start. */
 #include "runtime.h"
 
 typedef struct {
@@ -35,7 +29,6 @@ static ResFile resfiles[MAX_RESFILES];
 static int16_t cur_ref = 1;
 static int res_load = 1;
 
-/* Resources of the embedded fork that the program removed, and whether the overlay needs saving. */
 static struct { uint32_t type; int16_t id; } *app_removed;
 static int napp_removed;
 static int app_dirty;
@@ -99,7 +92,6 @@ static void sync_entry_from_handle(RsrcEntry *e) {
     }
 }
 
-/* Is this entry written to the resource file `ref`? Reference 1, the application, is its overlay. */
 static int written_to(const RsrcEntry *e, int16_t ref) {
     return ref < 2 ? !e->file_ref && !e->system && e->changed : e->file_ref == ref;
 }
@@ -109,7 +101,6 @@ static void sync_file_handles(int16_t ref) {
         if (written_to(&entries[i], ref)) sync_entry_from_handle(&entries[i]);
 }
 
-/* ---- resource file format ------------------------------------------------------- */
 static int write_empty_resource_file(const char *path) {
     uint8_t buf[16 + 240 + 30];
     memset(buf, 0, sizeof buf);
@@ -332,7 +323,6 @@ static int load_resource_file(const char *path, int16_t ref) {
     return ok;
 }
 
-/* ---- lookups ---------------------------------------------------------------------- */
 void rsrc_add_system(uint32_t type, int16_t id, const uint8_t *data, uint32_t len) {
     RsrcEntry *e = add_entry();
     e->type = type;
@@ -380,8 +370,7 @@ void rsrc_init(void) {
     atexit(app_save_at_exit);
 }
 
-/* ---- the application's own changes ------------------------------------------------------- */
-#define REMOVED_LIST FOURCC('R', 'm', 'v', 'd')     /* in the overlay: type and ID of each removed resource */
+#define REMOVED_LIST FOURCC('R', 'm', 'v', 'd')
 
 static void app_overlay_path(char *out, int max) {
     char name[64], data[RT_PATH_MAX];
@@ -446,7 +435,7 @@ static void app_drop(uint32_t type, int16_t id) {
 }
 
 static void app_load_changes(void) {
-    enum { OVERLAY_REF = MAX_RESFILES + 2 };        /* a reference no open file has */
+    enum { OVERLAY_REF = MAX_RESFILES + 2 };
     char path[RT_PATH_MAX + 64];
     app_overlay_path(path, sizeof path);
     int first = nentries;
@@ -511,8 +500,6 @@ static RsrcEntry *find_handle(uint32_t h) {
     return NULL;
 }
 
-/* An application resource the program changes stops being a view of the embedded fork. */
-/* The master pointer's block of a resource if it is already in memory; never loads it. */
 uint32_t rsrc_loaded_data(uint32_t type, int16_t id) {
     RsrcEntry *e = find(type, id);
     return e && e->handle ? RD32(e->handle) : 0;
@@ -617,7 +604,6 @@ int rsrc_info_by_handle(uint32_t h, uint32_t *type, int16_t *id) {
     return 1;
 }
 
-/* ---- traps ------------------------------------------------------------------------- */
 static void ret_traced(uint32_t type, int16_t id, uint32_t h) {
     if (rt_trace_traps)
         rt_log("  resource '%c%c%c%c' %d file %d -> %08X", type >> 24, (type >> 16) & 0xFF, (type >> 8) & 0xFF,
@@ -648,7 +634,6 @@ void t_Get1NamedResource(uint32_t op) {
     uint32_t type = pop_l();
     ret_l(rsrc_get1_named(type, name));
 }
-/* Disposes of a resource's handle; 0 if the handle is not a resource. */
 int rsrc_release(uint32_t h) {
     RsrcEntry *e = find_handle(h);
     if (!e) return 0;
@@ -781,12 +766,11 @@ void t_GetResAttrs(uint32_t op) {
     set_res_err(e ? noErr : resNotFound);
     ret_w(e ? e->attrs : 0);
 }
-/* PROCEDURE SetResAttrs(theResource: Handle; attrs: INTEGER); */
 void t_SetResAttrs(uint32_t op) {
     (void)op;
     uint16_t attrs = pop_uw();
     RsrcEntry *e = find_handle(pop_l());
-    if (e) e->attrs = (uint8_t)attrs;       /* saved only with a changed resource, as on a Mac */
+    if (e) e->attrs = (uint8_t)attrs;
     set_res_err(e ? noErr : resNotFound);
 }
 
@@ -804,8 +788,6 @@ static int open_resource_file(const char *path) {
     for (int i = 0; i < MAX_RESFILES; i++)
         if (!resfiles[i].used) { slot = i; break; }
     if (slot < 0) return -42;
-    /* References are offsets in the table of 94-byte file control blocks. The first block, reference 2,
-     * is the System file's, and programs that check for it refuse to write there. */
     int16_t ref = (int16_t)(2 + 94 * (slot + 1));
     if (!load_resource_file(path, ref)) return ioErr;
     ResFile *rf = &resfiles[slot];
@@ -874,7 +856,7 @@ static void open_named_resource_file(uint32_t pname, int16_t vref, int32_t dirID
     pstr_to_c(pname, name, sizeof name);
     int err = resolve_resource_fork(vref, dirID, name, data, sizeof data, path, sizeof path);
     app_overlay_path(own, sizeof own);
-    if (!rt_stricmp(path, own)) {           /* the program's own file is always open */
+    if (!rt_stricmp(path, own)) {
         cur_ref = 1;
         open_resource_result(1);
         return;
@@ -973,7 +955,6 @@ void t_AddResource(uint32_t op) {
     }
     char name[64] = "";
     if (nameptr) pstr_to_c(nameptr, name, sizeof name);
-    /* Replace an existing resource with the same type and ID in this file. */
     for (int i = 0; i < nentries;) {
         RsrcEntry *old = &entries[i];
         if (old->file_ref == ref && !old->system && old->type == type && old->id == id) {

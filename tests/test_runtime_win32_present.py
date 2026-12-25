@@ -15,9 +15,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from centris.build import WINDOWS, BuildError, find_gcc  # noqa: E402
-from centris.layout import Layout  # noqa: E402
-from tests.test_runtime_display import build_test  # noqa: E402
+from centris.build import WINDOWS, BuildError, find_gcc
+from centris.layout import Layout
+from tests.test_runtime_display import build_test
 
 TEST_SRC = os.path.join(ROOT, "tests", "runtime_win32_present_test.c")
 

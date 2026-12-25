@@ -1,5 +1,3 @@
-/* Harness for runtime/tasks.c. It supplies the platform clock and records calls into the guest;
- * no generated program is needed. */
 #include <stdio.h>
 #include <stdlib.h>
 #include "runtime.h"
@@ -443,7 +441,6 @@ static int test_vbl_repeating_task(void) {
     return failures;
 }
 
-/* The queue is a linked list in guest memory, and a program may relink it to run its task first. */
 static int test_vbl_queue_in_low_memory(void) {
     const uint32_t first = VBL_TASK, second = VBL_REPEAT_TASK;
     uint32_t tasks[] = {first, second};
@@ -473,7 +470,7 @@ static int test_vbl_queue_in_low_memory(void) {
 
 static int test_vbl_phase_aligns_to_tick_mod_count(void) {
     int base_callbacks = ncallbacks;
-    now_us = 100000; /* tick 6 */
+    now_us = 100000;
     WR32(VBL_PHASE_TASK, 0);
     WR16(VBL_PHASE_TASK + 4, 1);
     WR32(VBL_PHASE_TASK + 6, VBL_PROC);
@@ -483,10 +480,10 @@ static int test_vbl_phase_aligns_to_tick_mod_count(void) {
     CHECK(vbl_install_binding(VBL_PHASE_TASK) == 0, "VInstall did not accept a phased task");
     CHECK(RD16(VBL_PHASE_TASK + 10) == 7,
           "VInstall did not align the initial count to vblPhase modulo vblCount");
-    now_us = 200000; /* tick 12: six elapsed ticks */
+    now_us = 200000;
     tasks_pump();
     CHECK(ncallbacks == base_callbacks, "phased VBL task fired before its aligned phase");
-    now_us = 216667; /* tick 13: seven elapsed ticks, 13 mod 4 = 1 */
+    now_us = 216667;
     tasks_pump();
     CHECK(ncallbacks == base_callbacks + 1, "phased VBL task did not fire at its aligned phase");
     return failures;
@@ -494,7 +491,7 @@ static int test_vbl_phase_aligns_to_tick_mod_count(void) {
 
 static int test_vbl_catch_up_interleaves_repeating_tasks(void) {
     int base_callbacks = ncallbacks;
-    now_us = 300000; /* tick 18 */
+    now_us = 300000;
     uint32_t tasks[] = {VBL_REPEAT_TASK, VBL_REPEAT2_TASK};
     uint32_t procs[] = {VBL_REPEAT_PROC, VBL_REPEAT2_PROC};
     for (int i = 0; i < 2; i++) {
@@ -506,7 +503,7 @@ static int test_vbl_catch_up_interleaves_repeating_tasks(void) {
         CHECK(vbl_install_binding(tasks[i]) == 0, "VInstall did not accept a catch-up task");
     }
 
-    now_us = 350000; /* tick 21: three elapsed ticks */
+    now_us = 350000;
     tasks_pump();
     CHECK(ncallbacks == base_callbacks + 6, "VBL catch-up did not fire both repeating tasks three times");
     for (int i = 0; i < 3 && ncallbacks >= base_callbacks + 6; i++) {
@@ -646,7 +643,7 @@ static int test_extended_time_manager_prime_after_reinstall_waits(void) {
 
 static int test_vbl_callback_removing_next_task_is_safe(void) {
     int base_callbacks = ncallbacks;
-    now_us = 400000; /* tick 24 */
+    now_us = 400000;
     uint32_t tasks[] = {VBL_RM_A_TASK, VBL_RM_B_TASK, VBL_RM_C_TASK};
     uint32_t procs[] = {VBL_RM_A_PROC, VBL_RM_B_PROC, VBL_RM_C_PROC};
     for (int i = 0; i < 3; i++) {
@@ -699,7 +696,7 @@ static int test_time_manager_catch_up_is_chronological(void) {
 
 static int test_windowed_polling_presents_each_frame(void) {
     plat_headless = false;
-    now_us = 50000000; /* 50 s */
+    now_us = 50000000;
     int base_pumps = pump_calls;
     ticks_update();
     CHECK(pump_calls == base_pumps + 1, "ticks_update did not pump the windowed host");

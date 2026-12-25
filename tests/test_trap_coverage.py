@@ -8,8 +8,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from centris import config, survey, traps  # noqa: E402
-from tests.test_library import game_dir  # noqa: E402
+from centris import config, survey, traps
+from tests.test_library import game_dir
 
 BIT_TRAPS = {
     0xA858: "BitAnd",

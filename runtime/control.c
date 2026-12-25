@@ -1,4 +1,3 @@
-/* Control Manager: push buttons, check boxes, radio buttons, scroll bars. */
 #include "wm.h"
 #include "ui_theme.h"
 
@@ -35,12 +34,9 @@ static uint32_t popup_menu(uint32_t c) { return RD32(deref(RD32(cp(c) + C_DATA))
 static Rect ctl_rect(uint32_t c) { return rd_rect(cp(c) + C_RECT); }
 static int16_t ctl_val(uint32_t c, int off) { return (int16_t)RD16(cp(c) + off); }
 
-/* CDEF messages. */
 enum { drawCntl = 0, testCntl = 1, calcCRgns = 2, initCntl = 3, dispCntl = 4, posCntl = 5, thumbCntl = 6, dragCntl = 7, autoTrack = 8 };
 #define DEFPROC_ENTRY_MASK 0x00FFFFFFu
 
-/* The high byte of contrlDefProc holds the variation on a 24-bit Macintosh; the low three
- * bytes hold the definition code address. */
 static uint32_t custom_cdef_value(uint32_t c) {
 #if RT_CPU_PPC
     (void)c;
@@ -62,7 +58,7 @@ static uint32_t cdef_entry_for_proc(int proc, int *variation) {
 #else
     unsigned bits = (uint16_t)proc;
     int var = (int)(bits & 0xF), id = (int)((bits >> 4) & 0xFFF);
-    if (id < 2) return 0;    /* resource ids 0 and 1 are the built-in button and scroll-bar CDEFs */
+    if (id < 2) return 0;
     uint32_t entry = rt_def_entry(FOURCC('C', 'D', 'E', 'F'), id);
     if (!entry) return 0;
     *variation = var;
@@ -83,7 +79,6 @@ static uint32_t cdef_call(uint32_t c, int message, uint32_t param) {
     return r;
 }
 
-/* The 24-bit Control Manager passes calcCRgns; the high bit selects the indicator region. */
 static uint32_t cdef_calc_region(uint32_t c, int indicator) {
     if (!custom_cdef_value(c)) return 0;
     uint32_t rgn = rgn_new();
@@ -190,10 +185,6 @@ static Rect thumb_rect(uint32_t c) {
     return mkrect(r.top + 1, r.left + 16 + pos, r.bottom - 1, r.left + 16 + pos + 16);
 }
 
-/* ---- drawing: two looks ------------------------------------------------------------
- * classic: the black-and-white System 7 controls the game was drawn for.
- * modern:  flat Windows-style controls that match the native window frames.
- * game.toml chooses with [runtime] controls. */
 static void draw_arrow_classic(DrawCtx *c, Rect b, int dir, int hil, int active) {
     ctx_solid_rect(c, b, hil ? 0 : 0xFFFFFF);
     ctx_frame_rect(c, b, 1, 1, 0);
@@ -614,7 +605,6 @@ uint32_t ctl_new(uint32_t w, Rect r, const char *title, int vis, int value, int 
     }
     pb_init(c);
     if (def_entry) cdef_call(c, initCntl, 0);
-    /* New controls are the frontmost hit target: the Macintosh control list is newest-first. */
     p = cp(c);
     WR32(p + C_NEXT, RD32(w + W_CTLLIST));
     WR32(w + W_CTLLIST, c);
@@ -664,7 +654,7 @@ static Point local_mouse(uint32_t w) { return wm_to_local(w, plat_mouse()); }
 static int track_custom_control(uint32_t c, Point start, uint32_t action, int part) {
     uint32_t w = RD32(cp(c) + C_OWNER);
     if (part > 128) {
-        if (cdef_call(c, dragCntl, 1)) return 0;    /* the CDEF dragged the indicator itself */
+        if (cdef_call(c, dragCntl, 1)) return 0;
         int axis = 0;
         uint32_t limits = mm_new_ptr(18);
         if (limits) {
@@ -680,8 +670,8 @@ static int track_custom_control(uint32_t c, Point start, uint32_t action, int pa
             end = local_mouse(w);
         }
         int dh = end.h - start.h, dv = end.v - start.v;
-        if (axis == 1) dv = 0;       /* horizontal movement only */
-        else if (axis == 2) dh = 0;  /* vertical movement only */
+        if (axis == 1) dv = 0;
+        else if (axis == 2) dh = 0;
         if (test_control(c, end) != part) return 0;
         Point delta = { (int16_t)dv, (int16_t)dh };
         cdef_call(c, posCntl, pt_to_l(delta));
@@ -753,7 +743,6 @@ static int track_control(uint32_t c, Point start, uint32_t action) {
 #if RT_CPU_PPC
             guest_call(action, 'V', "LW", c, (uint32_t)part);
 #else
-            /* button action procs take no parameters */
             guest_call(action, 'V', "");
 #endif
         }
@@ -764,7 +753,6 @@ static int track_control(uint32_t c, Point start, uint32_t action) {
     return inside ? part : 0;
 }
 
-/* ---- traps ------------------------------------------------------------------------------------ */
 void t_NewControl(uint32_t op) {
     (void)op;
     uint32_t refcon = pop_l();
@@ -929,15 +917,15 @@ void t_DragControl(uint32_t op) {
     uint32_t c = pop_l();
     (void)slop;
     if (!custom_cdef_value(c)) return;
-    if (cdef_call(c, dragCntl, 0)) return;    /* the CDEF dragged the whole control itself */
-    uint32_t crgn = cdef_calc_region(c, 0);  /* calculated for the dotted drag outline */
+    if (cdef_call(c, dragCntl, 0)) return;
+    uint32_t crgn = cdef_calc_region(c, 0);
     if (crgn) rgn_dispose(crgn);
     uint32_t w = RD32(cp(c) + C_OWNER);
     while (plat_button()) wm_track_pump();
     Point end = wm_to_local(w, plat_mouse());
     int dh = end.h - start.h, dv = end.v - start.v;
-    if (axis == 1) dv = 0;       /* horizontal movement only */
-    else if (axis == 2) dh = 0;  /* vertical movement only */
+    if (axis == 1) dv = 0;
+    else if (axis == 2) dh = 0;
     Rect r = ctl_rect(c);
     int left = r.left + dh, top = r.top + dv;
     if (!rect_empty(limit)) {
@@ -982,7 +970,6 @@ void ctl_register(void) {
     TB(0xA967, t_DragControl);
 }
 
-/* used by dialog.c */
 int ctl_track(uint32_t c, Point pt) { return track_control(c, pt, 0); }
 void ctl_redraw(uint32_t c, int part) { draw_control(c, part); }
 int ctl_test(uint32_t c, Point pt) { return test_control(c, pt); }

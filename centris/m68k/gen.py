@@ -16,7 +16,6 @@ def _def_stem(typ, did):
 def load(fork, layout, cfg):
     prog = Program(fork, layout, cfg.patches, cfg.modules)
     an = Analysis(prog, cfg.switch_helpers, cfg.extra_entries)
-    # A definition resource of zeros is a placeholder: the program writes a jump into it when it runs.
     funcs = an.run([s.base for s in prog.defs.values() if any(s.data)] + [e for m in prog.modules for e in m.entries])
     return prog, an, funcs
 
