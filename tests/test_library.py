@@ -2990,6 +2990,32 @@ class DependencyFileTest(unittest.TestCase):
             self.assertFalse(build._up_to_date(src, obj, []))
 
 
+class CompileCommandTest(unittest.TestCase):
+    def test_object_is_rebuilt_when_the_command_changes(self):
+        """A project built from one checkout must not reuse its objects with another: the other
+        checkout's sources and headers can be older than the objects."""
+        with tempfile.TemporaryDirectory() as tmp:
+            obj = os.path.join(tmp, "a.o")
+            src = os.path.join(tmp, "a.c")
+            with open(src, "w") as f:
+                f.write('#include "value.h"\nint value = VALUE;\n')
+            flags = {}
+            for name in ("one", "two"):
+                include = os.path.join(tmp, name)
+                os.mkdir(include)
+                header = os.path.join(include, "value.h")
+                with open(header, "w") as f:
+                    f.write(f"#define VALUE {len(name)}\n")
+                os.utime(header, (1000, 1000))
+                flags[name] = ["-I", include]
+            os.utime(src, (1000, 1000))
+            gcc = build.find_gcc()
+            with mock.patch.object(build.subprocess, "run", wraps=subprocess.run) as run:
+                for name, compiles in (("one", 1), ("one", 1), ("two", 2), ("two", 2), ("one", 3)):
+                    self.assertIsNone(build._compile(gcc, src, obj, flags[name], []))
+                    self.assertEqual(run.call_count, compiles, name)
+
+
 class BuildBackendTest(unittest.TestCase):
     def test_backend_resolution(self):
         from centris import build

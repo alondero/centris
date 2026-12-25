@@ -144,12 +144,18 @@ def _newest(paths):
     return max((os.path.getmtime(p) for p in paths if os.path.exists(p)), default=0)
 
 
+def _read_text(path):
+    try:
+        with open(path, encoding="utf-8", errors="surrogateescape") as f:
+            return f.read()
+    except OSError:
+        return None
+
+
 def _included_files(depfile):
     """The files a compiler dependency file (-MMD) names, or None when there is no such file."""
-    try:
-        with open(depfile, encoding="utf-8", errors="surrogateescape") as f:
-            text = f.read()
-    except OSError:
+    text = _read_text(depfile)
+    if text is None:
         return None
     text = re.sub(r"\\\r?\n", " ", text)
     _, _, names = text.partition(".o:")
@@ -169,12 +175,18 @@ def _up_to_date(src, obj, deps):
 def _compile(gcc, src, obj, flags, deps):
     """Compile one file unless it is up to date. The compiler records the headers it reads; `deps`
     names only what it cannot see, such as the binary files an assembler source embeds."""
-    if _up_to_date(src, obj, deps):
+    cmd = [gcc] + COMMON + flags + ["-MMD", "-MF", obj[:-2] + ".d", "-c", src, "-o", obj]
+    # Times alone cannot tell that the object came from another Centris checkout or other flags.
+    cmd_file = obj[:-2] + ".cmd"
+    if _read_text(cmd_file) == "\n".join(cmd) and _up_to_date(src, obj, deps):
         return None
-    r = subprocess.run([gcc] + COMMON + flags + ["-MMD", "-MF", obj[:-2] + ".d", "-c", src, "-o", obj],
-                       capture_output=True, text=True)
+    if os.path.exists(cmd_file):
+        os.remove(cmd_file)
+    r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode != 0:
         return f"{os.path.basename(src)}:\n{r.stdout}{r.stderr}"
+    with open(cmd_file, "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
+        f.write("\n".join(cmd))
     if r.stderr.strip():
         print(r.stderr.strip())
     return None
