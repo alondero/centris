@@ -83,6 +83,7 @@ def compile_and_run_c(source):
         run = subprocess.run([exe], capture_output=True, text=True)
         if run.returncode:
             raise AssertionError("%s%s (exit code %d)" % (run.stdout, run.stderr, run.returncode))
+        return run.stdout
 
 
 class ConfigTest(unittest.TestCase):
@@ -1407,8 +1408,7 @@ class FpuEmitTest(unittest.TestCase):
             return None
 
     @staticmethod
-    def emit68k(hexbytes, branch_target=False):
-        base = 0x20000
+    def emit68k(hexbytes, branch_target=False, base=0x20000):
         code = bytes.fromhex(hexbytes) + b"\0" * 16
         dec = m68k.Decoder(lambda a, code=code: struct.unpack_from(">H", code, a - base)[0])
         first = dec.decode(base)
@@ -2969,6 +2969,32 @@ class DependencyFileTest(unittest.TestCase):
             self.assertFalse(build._up_to_date(src, obj, []))
 
 
+class CompileCommandTest(unittest.TestCase):
+    def test_object_is_rebuilt_when_the_command_changes(self):
+        """A project built from one checkout must not reuse its objects with another: the other
+        checkout's sources and headers can be older than the objects."""
+        with tempfile.TemporaryDirectory() as tmp:
+            obj = os.path.join(tmp, "a.o")
+            src = os.path.join(tmp, "a.c")
+            with open(src, "w") as f:
+                f.write('#include "value.h"\nint value = VALUE;\n')
+            flags = {}
+            for name in ("one", "two"):
+                include = os.path.join(tmp, name)
+                os.mkdir(include)
+                header = os.path.join(include, "value.h")
+                with open(header, "w") as f:
+                    f.write(f"#define VALUE {len(name)}\n")
+                os.utime(header, (1000, 1000))
+                flags[name] = ["-I", include]
+            os.utime(src, (1000, 1000))
+            gcc = build.find_gcc()
+            with mock.patch.object(build.subprocess, "run", wraps=subprocess.run) as run:
+                for name, compiles in (("one", 1), ("one", 1), ("two", 2), ("two", 2), ("one", 3)):
+                    self.assertIsNone(build._compile(gcc, src, obj, flags[name], []))
+                    self.assertEqual(run.call_count, compiles, name)
+
+
 class BuildBackendTest(unittest.TestCase):
     def test_backend_resolution(self):
         from centris import build
@@ -3751,8 +3777,10 @@ class GenericRepositoryTest(unittest.TestCase):
     """Centris is a generic library: game projects live in their own repositories, so this one must
     not hold a game folder or name any game."""
 
-    GAME_NAMES = ("rogue", "monopoly", "gopher", "macplay", "macrogue", "gophergolf")
-    SCANNED = ("centris", "runtime", "docs", "tests", ".github")
+    GAME_NAMES = ("rogue", "monopoly", "gopher", "macplay", "macrogue", "gophergolf", "catan", "civilization",
+                  "billygoesbowling", "billy goes bowling", "galactictrader", "galactic trader", "atrain", "a-train",
+                  "3inthree", "3 in three")
+    SCANNED = ("centris", "runtime", "docs", "tests", ".github", ".claude/skills")
     SCANNED_FILES = ("README.md", "CONTRIBUTING.md", "CLAUDE.md", "pyproject.toml", "requirements.txt", ".gitignore")
 
     def test_no_game_folder(self):

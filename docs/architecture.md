@@ -203,6 +203,19 @@ Programs that bypass the Toolbox read and write system structures directly, so t
   the program adds, changes or removes go to an overlay in the data folder, which is merged over the
   embedded fork at the next start.
 
+## What is trusted
+
+- **Never published:** programs, anything extracted from them, and `game.local.toml`. The repository and
+  its issues, logs and CI output are public; `.gitignore` is only a safety net.
+- **Trusted:** a project folder. Its `extract.py` and `hooks.c` run with the user's permissions, so review a
+  stranger's project like any other code before building it.
+- **Not trusted to be well formed:** archives, disk images and resource forks. The parsers should stop with an
+  error on bad input rather than read or write outside their buffers or folders.
+- **Not contained:** a program that is itself malicious. The original code reaches memory through masked
+  guest addresses and the host only through Toolbox calls, which limits accidents, but this has not been
+  audited as a security boundary: a built program is an ordinary native program. Containing one is wanted,
+  not urgent. Until then, prefer fixes that keep file access inside the data folder and check guest lengths.
+
 ## Determinism
 
 In `--headless` runs time is virtual: it advances only when the game waits for an event, sleeps,

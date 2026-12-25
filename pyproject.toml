@@ -11,7 +11,7 @@ dependencies = ["machfs>=1.3"]
 Repository = "https://github.com/alondero/centris"
 
 [project.optional-dependencies]
-dev = ["capstone>=5", "ruff"]
+dev = ["capstone>=5", "ruff", "unicorn>=2.1"]
 
 [project.scripts]
 centris = "centris.cli:main"

@@ -22,6 +22,10 @@ Run these before you open a pull request:
 On Linux use `.venv/bin/python` (or `python3`); install `gcc`/`clang`, `pkg-config`,
 `libsdl2-dev` and `libfreetype-dev` first.
 
+`tests/test_instructions.py` compares recompiled instructions with an emulator, and
+`tests/test_end_to_end.py` takes two small original programs through the whole build. Extend them when you
+touch the recompiler or a Toolbox call those programs could use.
+
 If you change the runtime, also build and run a project that uses it, because the runtime serves
 every project.
 

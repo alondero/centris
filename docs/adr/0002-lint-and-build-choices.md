@@ -11,6 +11,8 @@ Dense instruction tables and generated C do not fit the usual style limits, and 
 Ruff exceptions are narrow and each has a reason. Generated code is split so that it can be compiled in parallel.
 
 - `build` (`centris/build.py`): The game opens no console window; unit tests do.
+- `_compile` (`centris/build.py`): The compile command is kept beside each object and compared. File times alone cannot tell
+  that an object came from another Centris checkout or from other flags.
 - `CHUNKS` (`centris/ppc/gen.py`): Generated code is split into this many files, so the C compiler can work on them in parallel.
 - `pyproject.toml`: `E741` is off because single-letter names mirror the CPU manuals (`l`, `O` and `I` registers and fields).
 - `pyproject.toml`: `SIM108` is off because ternaries are not always clearer in the instruction emitters.

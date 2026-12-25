@@ -126,9 +126,7 @@ static inline uint32_t ppc_subfic(uint32_t a, uint32_t imm) {
     return r;
 }
 static inline uint32_t ppc_addic(uint32_t a, uint32_t imm) {
-    uint64_t r = (uint64_t)a + (uint64_t)(int64_t)(int16_t)imm;
-    ppc.xer_ca = (uint32_t)(r >> 32);
-    return (uint32_t)r;
+    return ppc_addc(a, (uint32_t)(int32_t)(int16_t)imm);
 }
 static inline uint32_t ppc_mulli(uint32_t a, int32_t imm) {
     return (uint32_t)((int32_t)a * imm);
@@ -153,19 +151,17 @@ static inline uint32_t ppc_rlwnm(uint32_t rs, uint32_t rb, int mb, int me) {
     return ppc_rotl(rs, (int)(rb & 31u)) & ppc_mask(mb, me);
 }
 static inline uint32_t ppc_srawi(uint32_t v, int sh) {
-    if (sh == 0) { return v; }
-    ppc.xer_ca = (v >> (sh - 1)) & 1u;
+    uint32_t is_negative = v >> 31, lost_one_bits = (v & ((1u << sh) - 1u)) != 0;
+    ppc.xer_ca = is_negative & lost_one_bits;
     return (uint32_t)((int32_t)v >> sh);
 }
 static inline uint32_t ppc_sraw(uint32_t v, uint32_t amount) {
     uint32_t sh = amount & 0x3Fu;
-    if (sh == 0) return v;
     if (sh >= 32) {
         ppc.xer_ca = v >> 31;
         return (uint32_t)((int32_t)v >> 31);
     }
-    ppc.xer_ca = (v >> (sh - 1)) & 1u;
-    return (uint32_t)((int32_t)v >> sh);
+    return ppc_srawi(v, (int)sh);
 }
 static inline uint32_t ppc_bswap32(uint32_t v) {
     return ((v & 0x000000FFu) << 24) | ((v & 0x0000FF00u) << 8) |

@@ -1,0 +1,367 @@
+"""Two tiny original Macintosh programs, one 68k and one PowerPC, assembled here so that tests can
+take a whole program through the build without anyone's copy of a real one.
+
+Both do the same thing: open a window, paint a rectangle, frame five squares at computed positions,
+then invert the rectangle on each mouse click and quit on a key.
+
+`python -m tests.sample_programs FOLDER` writes both as disk images, for `centris new --source`.
+"""
+import os
+import struct
+import sys
+from collections import namedtuple
+
+import machfs
+
+from centris import traps
+from tests.test_library import resource_fork
+
+Rect = namedtuple("Rect", "left top right bottom")
+SCREEN = (640, 480)
+WINDOW = Rect(20, 50, 400, 300)
+PAINTED = Rect(250, 150, 300, 200)
+SQUARES = [(x, (200 - x) >> 1, x + 30, ((200 - x) >> 1) + 30) for x in range(20, 220, 40)]
+MOUSE_DOWN, KEY_DOWN = 1, 3
+TOOLBOX_TRAP = 0xA800
+DESKTOP, WHITE, BLACK = (128, 128, 128), (255, 255, 255), (0, 0, 0)
+
+
+def expected_rgb(inverted=False):
+    """The screen as rows of RGB bytes, worked out from the drawing calls and not from a screenshot.
+    WINDOW is in screen coordinates; everything drawn in it is relative to its corner."""
+    width, height = SCREEN
+    pixels = [[DESKTOP] * width for _ in range(height)]
+
+    def fill(rect, colour, dx=WINDOW[0], dy=WINDOW[1]):
+        left, top, right, bottom = rect
+        for y in range(top + dy, bottom + dy):
+            pixels[y][left + dx:right + dx] = [colour] * (right - left)
+
+    fill(WINDOW, WHITE, 0, 0)
+    for left, top, right, bottom in SQUARES:
+        fill((left, top, right, bottom), BLACK)
+        fill((left + 1, top + 1, right - 1, bottom - 1), WHITE)
+    fill(PAINTED, WHITE if inverted else BLACK)
+    return b"".join(bytes(c) for row in pixels for c in row)
+
+
+def _rect(r):
+    left, top, right, bottom = r
+    return struct.pack(">4h", top, left, bottom, right)
+
+
+TITLE = b"\x06Sample\0"
+
+
+def _disk_image(data, rsrc):
+    volume = machfs.Volume()
+    volume.name = "Samples"
+    app = machfs.File()
+    app.type, app.creator, app.data, app.rsrc = b"APPL", b"SMPL", data, rsrc
+    volume["Sample"] = app
+    return volume.write(800 * 1024)
+
+
+class _Code:
+    """Machine code with labels: `ref` leaves a gap that `finish` fills from the label's distance.
+
+    `listing` holds the assembly text of each 68k instruction, which a test compares with a disassembler."""
+
+    def __init__(self):
+        self.out, self.labels, self.refs, self.listing = bytearray(), {}, [], []
+
+    def words(self, *values):
+        self.out += b"".join(struct.pack(">H", v & 0xFFFF) for v in values)
+
+    def longs(self, *values):
+        self.out += b"".join(struct.pack(">I", v & 0xFFFFFFFF) for v in values)
+
+    def asm(self, text, *words):
+        self.listing.append((len(self.out), text))
+        self.words(*words)
+
+    def asm_to(self, label, text, opcode):
+        """An instruction whose second word is the distance from that word to the label."""
+        self.listing.append((len(self.out), text))
+        self.words(opcode)
+        self.ref(label, lambda out, at, distance: struct.pack_into(">h", out, at, distance))
+        self.words(0)
+
+    def trap(self, name):
+        self.words(TOOLBOX_TRAP | next(number for number, known in traps.TB.items() if known == name))
+
+    def label(self, name, data=b""):
+        self.labels[name] = len(self.out)
+        self.out += data
+
+    def ref(self, label, patch):
+        self.refs.append((len(self.out), label, patch))
+
+    def finish(self):
+        for at, label, patch in self.refs:
+            patch(self.out, at, self.labels[label] - at)
+        return bytes(self.out)
+
+
+def m68k_code():
+    c = _Code()
+    c.asm("pea.l -$4(a5)", 0x486D, -4)
+    c.trap("InitGraf")
+    c.trap("InitFonts")
+    c.trap("InitWindows")
+    c.asm("clr.l -(a7)", 0x42A7)
+    c.asm("clr.l -(a7)", 0x42A7)
+    c.asm_to("window", "pea.l {window}(pc)", 0x487A)
+    c.asm_to("title", "pea.l {title}(pc)", 0x487A)
+    c.asm("move.w #$100, -(a7)", 0x3F3C, 0x0100)
+    c.asm("clr.w -(a7)", 0x4267)
+    c.asm("pea.l $ffff.w", 0x4878, 0xFFFF)
+    c.asm("move.w #$100, -(a7)", 0x3F3C, 0x0100)
+    c.asm("clr.l -(a7)", 0x42A7)
+    c.trap("NewWindow")
+    c.trap("SetPort")
+    c.asm_to("painted", "pea.l {painted}(pc)", 0x487A)
+    c.trap("PaintRect")
+    c.asm("moveq #$4, d7", 0x7E04)
+    c.label("square")
+    c.asm("move.w d7, d0", 0x3007)
+    c.asm("mulu.w #$28, d0", 0xC0FC, 40)
+    c.asm("addi.w #$14, d0", 0x0640, 20)
+    c.asm("move.w #$c8, d1", 0x323C, 200)
+    c.asm("sub.w d0, d1", 0x9240)
+    c.asm("asr.w #$1, d1", 0xE241)
+    c.asm("pea.l -$100(a5)", 0x486D, -0x100)
+    c.asm("move.w d0, -(a7)", 0x3F00)
+    c.asm("move.w d1, -(a7)", 0x3F01)
+    c.asm("addi.w #$1e, d0", 0x0640, 30)
+    c.asm("move.w d0, -(a7)", 0x3F00)
+    c.asm("addi.w #$1e, d1", 0x0641, 30)
+    c.asm("move.w d1, -(a7)", 0x3F01)
+    c.trap("SetRect")
+    c.asm("pea.l -$100(a5)", 0x486D, -0x100)
+    c.trap("FrameRect")
+    c.asm_to("square", "dbra d7, {square}", 0x51CF)
+    c.label("event")
+    c.asm("clr.w -(a7)", 0x4267)
+    c.asm("move.w #$ffff, -(a7)", 0x3F3C, 0xFFFF)
+    c.asm("pea.l -$200(a5)", 0x486D, -0x200)
+    c.trap("GetNextEvent")
+    c.asm("tst.w (a7)+", 0x4A5F)
+    c.asm("cmpi.w #$1, -$200(a5)", 0x0C6D, MOUSE_DOWN, -0x200)
+    c.asm_to("not_mouse", "bne.w {not_mouse}", 0x6600)
+    c.asm_to("painted", "pea.l {painted}(pc)", 0x487A)
+    c.trap("InvertRect")
+    c.asm_to("event", "bra.w {event}", 0x6000)
+    c.label("not_mouse")
+    c.asm("cmpi.w #$3, -$200(a5)", 0x0C6D, KEY_DOWN, -0x200)
+    c.asm_to("event", "bne.w {event}", 0x6600)
+    c.trap("ExitToShell")
+    c.label("window", _rect(WINDOW))
+    c.label("painted", _rect(PAINTED))
+    c.label("title", TITLE)
+    c.finish()
+    return c
+
+
+def m68k_program():
+    code = bytes(m68k_code().out)
+    jump_table = struct.pack(">4H", 0, 0x3F3C, 1, 0xA9F0)
+    code0 = struct.pack(">4I", 0x20 + len(jump_table), 0x400, len(jump_table), 0x20) + jump_table
+    return _disk_image(b"", resource_fork([(b"CODE", 0, code0), (b"CODE", 1, struct.pack(">HH", 0, 1) + code)]))
+
+
+class _PpcCode(_Code):
+    """The PowerPC instructions the sample uses, by their assembler names and operand order."""
+
+    def _d_form(self, opcode, register, base, immediate):
+        self.longs(opcode << 26 | register << 21 | base << 16 | immediate & 0xFFFF)
+
+    def _x_form(self, source, target, b, extended):
+        self.longs(31 << 26 | source << 21 | target << 16 | b << 11 | extended << 1)
+
+    def _branch(self, word, label, mask):
+        def patch(out, at, distance):
+            struct.pack_into(">I", out, at, word | distance & mask)
+        self.ref(label, patch)
+        self.longs(word)
+
+    def addi(self, rt, ra, value):
+        self._d_form(14, rt, ra, value)
+
+    def li(self, rt, value):
+        self.addi(rt, 0, value)
+
+    def addic_(self, rt, ra, value):
+        self._d_form(13, rt, ra, value)
+
+    def mulli(self, rt, ra, value):
+        self._d_form(7, rt, ra, value)
+
+    def cmpwi(self, ra, value):
+        self._d_form(11, 0, ra, value)
+
+    def lwz(self, rt, offset, ra):
+        self._d_form(32, rt, ra, offset)
+
+    def lhz(self, rt, offset, ra):
+        self._d_form(40, rt, ra, offset)
+
+    def stw(self, rs, offset, ra):
+        self._d_form(36, rs, ra, offset)
+
+    def stwu(self, rs, offset, ra):
+        self._d_form(37, rs, ra, offset)
+
+    def subf(self, rt, ra, rb):
+        self._x_form(rt, ra, rb, 40)
+
+    def srawi(self, ra, rs, shift):
+        self._x_form(rs, ra, shift, 824)
+
+    def mr(self, ra, rs):
+        self._x_form(rs, ra, rs, 444)
+
+    def mflr(self, rt):
+        self._x_form(rt, 8, 0, 339)
+
+    def mtctr(self, rs):
+        self._x_form(rs, 9, 0, 467)
+
+    def bctr(self):
+        self.longs(0x4E800420)
+
+    def b(self, label):
+        self._branch(0x48000000, label, 0x3FFFFFC)
+
+    def bl(self, label):
+        self._branch(0x48000001, label, 0x3FFFFFC)
+
+    def bge(self, label):
+        self._branch(0x40800000, label, 0xFFFC)
+
+    def bne(self, label):
+        self._branch(0x40820000, label, 0xFFFC)
+
+    def call(self, name):
+        """Call an import through its glue, then restore r2, which the callee's transition vector replaced."""
+        self.bl(name)
+        self.lwz(2, 20, 1)
+
+    def glue(self, name, slot):
+        """What the linker adds for an import: a jump through the transition vector in its data slot."""
+        self.label(name)
+        self.lwz(12, slot, 2)
+        self.stw(2, 20, 1)
+        self.lwz(0, 0, 12)
+        self.lwz(2, 4, 12)
+        self.mtctr(0)
+        self.bctr()
+
+
+PPC_IMPORTS = ("InitGraf", "InitFonts", "InitWindows", "NewCWindow", "SetPort", "PaintRect", "SetRect", "FrameRect",
+               "GetNextEvent", "InvertRect", "ExitToShell")
+TRANSITION_VECTOR_SIZE = 8
+QUICKDRAW_GLOBALS_SIZE = 256
+
+
+def _ppc_data():
+    """The data section, which r2 points at (main's transition vector, a slot for each import, then
+    constants and variables), and the offset of each named item in it."""
+    data = bytearray(TRANSITION_VECTOR_SIZE + 4 * len(PPC_IMPORTS))
+    offsets = {name: TRANSITION_VECTOR_SIZE + 4 * i for i, name in enumerate(PPC_IMPORTS)}
+    for name, value in (("window", _rect(WINDOW)), ("painted", _rect(PAINTED)), ("title", TITLE),
+                        ("square", bytes(8)), ("event", bytes(16)), ("globals", bytes(QUICKDRAW_GLOBALS_SIZE))):
+        offsets[name] = len(data)
+        data += value + bytes(-len(value) % 4)
+    offsets["thePort"] = offsets["globals"] + QUICKDRAW_GLOBALS_SIZE - 4
+    return bytes(data), offsets
+
+
+def ppc_program():
+    data, offsets = _ppc_data()
+    c = _PpcCode()
+    c.mflr(0)
+    c.stw(0, 8, 1)
+    c.stwu(1, -64, 1)
+    c.addi(3, 2, offsets["thePort"])
+    c.call("InitGraf")
+    c.call("InitFonts")
+    c.call("InitWindows")
+    c.li(3, 0)
+    c.addi(4, 2, offsets["window"])
+    c.addi(5, 2, offsets["title"])
+    c.li(6, 1)
+    c.li(7, 0)
+    c.li(8, -1)
+    c.li(9, 1)
+    c.li(10, 0)
+    c.call("NewCWindow")
+    c.call("SetPort")
+    c.addi(3, 2, offsets["painted"])
+    c.call("PaintRect")
+    c.li(31, 4)
+    c.label("square")
+    c.mulli(30, 31, 40)
+    c.addi(30, 30, 20)
+    c.li(29, 200)
+    c.subf(29, 30, 29)
+    c.srawi(29, 29, 1)
+    c.addi(3, 2, offsets["square"])
+    c.mr(4, 30)
+    c.mr(5, 29)
+    c.addi(6, 30, 30)
+    c.addi(7, 29, 30)
+    c.call("SetRect")
+    c.addi(3, 2, offsets["square"])
+    c.call("FrameRect")
+    c.addic_(31, 31, -1)
+    c.bge("square")
+    c.label("event")
+    c.li(3, -1)
+    c.addi(4, 2, offsets["event"])
+    c.call("GetNextEvent")
+    c.lhz(3, offsets["event"], 2)
+    c.cmpwi(3, MOUSE_DOWN)
+    c.bne("not_mouse")
+    c.addi(3, 2, offsets["painted"])
+    c.call("InvertRect")
+    c.b("event")
+    c.label("not_mouse")
+    c.cmpwi(3, KEY_DOWN)
+    c.bne("event")
+    c.call("ExitToShell")
+    c.b("event")
+    for name in PPC_IMPORTS:
+        c.glue(name, offsets[name])
+    return _disk_image(_pef(c.finish(), data), resource_fork([(b"SMPL", 0, b"\0Sample")]))
+
+
+def _pef(code, data):
+    strings, symbols = bytearray(b"InterfaceLib\0"), b""
+    for name in PPC_IMPORTS:
+        symbols += struct.pack(">I", 2 << 24 | len(strings))
+        strings += name.encode() + b"\0"
+    code_address, data_address, import_run, padding = 0x4000, 0x4200, 0x4A00 | len(PPC_IMPORTS) - 1, 0
+    relocations = struct.pack(">4H", code_address, data_address, import_run, padding)
+    relocations_at = 56 + 24 + len(symbols) + 12
+    strings_at = relocations_at + len(relocations)
+    loader = struct.pack(">iIiIiI", 1, 0, -1, 0, -1, 0)
+    loader += struct.pack(">8I", 1, len(PPC_IMPORTS), 1, relocations_at, strings_at, strings_at + len(strings), 0, 0)
+    loader += struct.pack(">6I", 0, 0, 0, len(PPC_IMPORTS), 0, 0) + symbols
+    loader += struct.pack(">HHII", 1, 0, 3, 0) + relocations + strings
+    header = b"Joy!peffpwpc" + struct.pack(">5I2HI", 1, 0, 0, 0, 0, 3, 2, 0)[:28]
+    body, position = b"", len(header) + 3 * 28
+    for kind, section in ((0, code), (1, data), (4, loader)):
+        section += bytes(-len(section) % 16)
+        header += struct.pack(">iIIIII4B", -1, 0, len(section), len(section), len(section), position, kind, 1, 4, 0)
+        body += section
+        position += len(section)
+    return header + body
+
+
+if __name__ == "__main__":
+    os.makedirs(sys.argv[1], exist_ok=True)
+    for name, program in (("sample68k.dsk", m68k_program), ("sampleppc.dsk", ppc_program)):
+        with open(os.path.join(sys.argv[1], name), "wb") as out:
+            out.write(program())
+        print(os.path.join(sys.argv[1], name))
