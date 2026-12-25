@@ -15,10 +15,10 @@ for path in (ROOT, TESTS):
     if path not in sys.path:
         sys.path.insert(0, path)
 
-from test_runtime_display import build_test  # noqa: E402
+from test_runtime_display import build_test
 
-from centris.build import BuildError, find_gcc  # noqa: E402
-from centris.layout import Layout  # noqa: E402
+from centris.build import BuildError, find_gcc
+from centris.layout import Layout
 
 TEST_SRC = os.path.join(ROOT, "tests", "runtime_dialog_test.c")
 
@@ -52,7 +52,6 @@ class RuntimeDialogTest(unittest.TestCase):
         self.assertIn("dialog tests: ok", r.stdout)
 
     def test_script_from_standard_input(self):
-        # The first run writes the script; the second reads the same commands from a pipe.
         script = os.path.join(self._tmp.name, "dialog-input-live.txt")
         subprocess.run([self.exe[0], script], capture_output=True, timeout=120)
         with open(script, "rb") as f:

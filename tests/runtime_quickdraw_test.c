@@ -1,5 +1,3 @@
-/* Deterministic headless coverage of QuickDraw ports, GWorlds, pictures and seed/mask
- * routines, built and run against the runtime for both 68k and PowerPC. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,7 +17,6 @@ static int failures;
     if (_a != _b) { fprintf(stderr, "FAIL %s:%d: %s = %lld, expected %lld\n", __FILE__, __LINE__, #a, _a, _b); failures++; } \
 } while (0)
 
-/* ---- guest callbacks (matchProc for colour seed routines, drawingProc for DeviceLoop) -- */
 static int cb_match_calls;
 static int cb_match_mode;
 static int cb_match_bad;
@@ -108,7 +105,6 @@ static void guest_cb_device(void) {
 }
 #endif
 
-/* ---- generated program stubs -------------------------------------------------------- */
 static void guest_callback_placeholder(void) {}
 const FuncEntry rt_functions[] = {{0x400000u, guest_callback_placeholder},
                                   {0x400010u, guest_cb_match},
@@ -203,7 +199,6 @@ const RtGame rt_game = {
     .init = NULL,
 };
 
-/* ---- trap helpers -------------------------------------------------------------------- */
 static uint32_t call_trap(uint32_t op, char ret, const char *sig, ...) {
     uint32_t save = cpu.a[7];
     va_list ap;
@@ -250,7 +245,6 @@ static uint32_t qd_ext_sel(uint32_t sel, char ret, const char *sig, ...) {
     return r;
 }
 
-/* GWorld API through the 68k QDExtensions trap (also run in the PPC build). */
 static int16_t new_gworld(uint32_t outp, int depth, uint32_t bounds, uint32_t ctab, uint32_t gdev, uint32_t flags) {
     return (int16_t)qd_ext_sel(0x00, 'W', "LWLLLL", outp, (uint32_t)depth, bounds, ctab, gdev, flags);
 }
@@ -300,7 +294,6 @@ static uint32_t surface_raw(uint32_t port, int x, int y) {
 
 static uint32_t put_rect(uint32_t addr, Rect r) { wr_rect(addr, r); return addr; }
 
-/* ---- test helpers ------------------------------------------------------------------ */
 typedef struct { uint8_t *b; size_t n, cap; } Buf;
 
 static void buf_init(Buf *b, uint8_t *store, size_t cap) { b->b = store; b->n = 0; b->cap = cap; }
@@ -470,7 +463,6 @@ static void snap_port_rgb(uint32_t port, int w, int h, uint32_t *out) {
         for (int x = 0; x < w; x++) out[y * w + x] = get_rgb_pixel(port, x, y);
 }
 
-/* ---- Picture Utilities fixtures and helpers ------------------------------------------ */
 static void pu_add_mac_rgb(Buf *b, uint16_t op, uint32_t rgb) {
     buf_op(b, op);
     buf_u16(b, (uint16_t)(((rgb >> 16) & 0xFF) * 0x101));
@@ -485,7 +477,6 @@ static uint32_t make_pu_fixture(void) {
     Rect frame = mkrect(0, 0, 20, 40);
     Rect src = mkrect(0, 0, 21, 42);
     buf_pict_begin(&b, frame, 1, 0x00600000u, 0x00480000u, src);
-    /* Font 3 at sizes 12 (bold) and 20 (italic), with a named font comment. */
     buf_op(&b, 0x0003); buf_u16(&b, 3);
     buf_op(&b, 0x0004); buf_u8(&b, 1);
     buf_op(&b, 0x000D); buf_u16(&b, 12);
@@ -496,7 +487,6 @@ static uint32_t make_pu_fixture(void) {
     buf_op(&b, 0x0004); buf_u8(&b, 2);
     buf_op(&b, 0x000D); buf_u16(&b, 20);
     buf_op(&b, 0x0028); buf_u16(&b, 18); buf_u16(&b, 16); buf_u8(&b, 2); buf_bytes(&b, "Lo", 2);
-    /* Three rectangles: red/blue then green/green twice. */
     pu_add_mac_rgb(&b, 0x001A, 0xFF0000);
     pu_add_mac_rgb(&b, 0x001B, 0x0000FF);
     buf_op(&b, 0x0031); buf_rect(&b, mkrect(0, 0, 5, 5));
@@ -504,7 +494,6 @@ static uint32_t make_pu_fixture(void) {
     pu_add_mac_rgb(&b, 0x001B, 0x00FF00);
     buf_op(&b, 0x0031); buf_rect(&b, mkrect(0, 0, 5, 5));
     buf_op(&b, 0x0031); buf_rect(&b, mkrect(0, 0, 5, 5));
-    /* Three comments: id 10 twice and id -5 once. */
     buf_op(&b, 0x00A0); buf_u16(&b, 10);
     buf_op(&b, 0x00A1); buf_u16(&b, 10); buf_u16(&b, 2); buf_bytes(&b, "ok", 2);
     buf_op(&b, 0x00A0); buf_u16(&b, (uint16_t)-5);
@@ -546,7 +535,6 @@ static void pu_free_info(uint32_t info) {
     memset(mem + info, 0, 104);
 }
 
-/* Pack15 selector wrappers (68k trap; also used by the generic tests). */
 static int16_t pu_get_pict_info(uint32_t pich, uint32_t info, int verb, int colors, int pick, int version) {
     return (int16_t)sel_trap(0xA831, 0x0800, 'W', "LLWWWW", pich, info, (uint32_t)verb,
                              (uint32_t)colors, (uint32_t)pick, (uint32_t)version);
@@ -595,7 +583,7 @@ static void test_pict_roundtrip(void) {
     CHECK(pic != 0 && qd_pict_recording());
     Rect rpat = mkrect(0, 0, 8, 8);
     uint32_t rpatp = put_rect(mm_new_ptr(8), rpat);
-    call_trap(0xAA0E, 'V', "LL", rpatp, pp); /* FillCRect(rect, pixPat) */
+    call_trap(0xAA0E, 'V', "LL", rpatp, pp);
     call_trap(0xAA14, 'V', "L", fg_red);
     call_trap(0xAA15, 'V', "L", bg_white);
     Rect rpaint = mkrect(0, 10, 6, 16);
@@ -739,14 +727,14 @@ static void test_pict_indexed_packbits_default(void) {
     for (int y = 0; y < 8; y++) buf_packbits_literal8_row(&b, row);
     uint32_t pic = buf_finish_pict(&b);
     uint32_t dstp = put_rect(mm_new_ptr(8), frame);
-    call_trap(0xA8F6, 'V', "LL", pic, dstp); /* DrawPicture */
+    call_trap(0xA8F6, 'V', "LL", pic, dstp);
     CHECK_EQ(get_rgb_pixel(port, 0, 0), 0xFF0000);
     CHECK_EQ(get_rgb_pixel(port, 3, 0), 0xFF0000);
     CHECK_EQ(get_rgb_pixel(port, 4, 0), 0x00FF00);
     CHECK_EQ(get_rgb_pixel(port, 7, 0), 0x00FF00);
     CHECK_EQ(get_rgb_pixel(port, 0, 7), 0xFF0000);
     CHECK_EQ(get_rgb_pixel(port, 7, 7), 0x00FF00);
-    call_trap(0xA8F5, 'V', "L", pic); /* KillPicture */
+    call_trap(0xA8F5, 'V', "L", pic);
     dispose_gworld(port);
     mm_dispose_ptr(dstp); mm_dispose_ptr(out); mm_dispose_ptr(rp);
 }
@@ -776,12 +764,12 @@ static void test_pict_pixpat_packbits_default(void) {
     buf_op(&b, 0x0034); buf_rect(&b, frame); /* FillRect */
     uint32_t pic = buf_finish_pict(&b);
     uint32_t dstp = put_rect(mm_new_ptr(8), frame);
-    call_trap(0xA8F6, 'V', "LL", pic, dstp); /* DrawPicture */
+    call_trap(0xA8F6, 'V', "LL", pic, dstp);
     CHECK_EQ(get_rgb_pixel(port, 0, 0), 0xFF0000);
     CHECK_EQ(get_rgb_pixel(port, 3, 0), 0xFF0000);
     CHECK_EQ(get_rgb_pixel(port, 4, 0), 0x00FF00);
     CHECK_EQ(get_rgb_pixel(port, 7, 7), 0x00FF00);
-    call_trap(0xA8F5, 'V', "L", pic); /* KillPicture */
+    call_trap(0xA8F5, 'V', "L", pic);
     dispose_gworld(port);
     mm_dispose_ptr(dstp); mm_dispose_ptr(out); mm_dispose_ptr(rp);
 }
@@ -807,25 +795,20 @@ static void test_pict_playback(void) {
     buf_op(&b, 0x00A1); buf_u16(&b, (uint16_t)-2); buf_u16(&b, 2); buf_u8(&b, 'o'); buf_u8(&b, 'k');
     buf_op(&b, 0x001A); buf_u16(&b, 0); buf_u16(&b, 0); buf_u16(&b, 0);
     buf_op(&b, 0x001B); buf_u16(&b, 0xFFFF); buf_u16(&b, 0xFFFF); buf_u16(&b, 0xFFFF);
-    /* PackBitsRect: 8x8 black bitmap at top-left. */
     buf_op(&b, 0x0098); buf_u16(&b, 8); buf_rect(&b, mkrect(0, 0, 8, 8));
     buf_rect(&b, mkrect(0, 0, 8, 8)); buf_rect(&b, mkrect(0, 0, 8, 8)); buf_u16(&b, 0);
     for (int y = 0; y < 8; y++) { buf_u8(&b, 2); buf_u8(&b, 0xF9); buf_u8(&b, 0xFF); }
-    /* PackBitsRgn: 8x8 black into right half, mask limits it to the top four rows. */
     buf_op(&b, 0x0099); buf_u16(&b, 8); buf_rect(&b, mkrect(0, 0, 8, 8));
     buf_rect(&b, mkrect(0, 0, 8, 8)); buf_rect(&b, mkrect(0, 8, 8, 16)); buf_u16(&b, 0);
     buf_u16(&b, 10); buf_rect(&b, mkrect(0, 8, 4, 16));
     for (int y = 0; y < 8; y++) { buf_u8(&b, 2); buf_u8(&b, 0xF9); buf_u8(&b, 0xFF); }
-    /* Raw BitsRect: rowBytes 1 < 8 so rows are uncompressed. */
     buf_op(&b, 0x0090); buf_u16(&b, 1); buf_rect(&b, mkrect(0, 0, 8, 8));
     buf_rect(&b, mkrect(0, 0, 8, 8)); buf_rect(&b, mkrect(8, 0, 16, 8)); buf_u16(&b, 0);
     for (int y = 0; y < 8; y++) buf_u8(&b, (uint8_t)((y & 1) ? 0x00 : 0xFF));
-    /* Pixel pattern opcode (ditherPat) followed by FillRect. */
     buf_op(&b, 0x0014); buf_u16(&b, 2);
     for (int i = 0; i < 8; i++) buf_u8(&b, 0xAA);
     buf_u16(&b, 0); buf_u16(&b, 0xFFFF); buf_u16(&b, 0);
     buf_op(&b, 0x0034); buf_rect(&b, mkrect(8, 8, 12, 12));
-    /* Reserved/unknown opcodes are skipped. */
     buf_op(&b, 0x00D0); buf_u32(&b, 2); buf_u8(&b, 0x11); buf_u8(&b, 0x22);
     buf_op(&b, 0x8001);
     buf_op(&b, 0x001A); buf_u16(&b, 0xFFFF); buf_u16(&b, 0); buf_u16(&b, 0);
@@ -850,7 +833,6 @@ static void test_pict_playback(void) {
     CHECK_EQ(get_rgb_pixel(port, 15, 15), 0xFF0000);
     CHECK_EQ(get_rgb_pixel(port, 12, 11), 0xFFFFFF);
     call_trap(0xA8F5, 'V', "L", pic);
-    /* Bad version leaves the destination alone. */
     fill_port_rgb(port, 0xFFFFFF);
     buf_init(&b, store, sizeof store);
     memset(store, 0, 10);
@@ -861,7 +843,6 @@ static void test_pict_playback(void) {
     CHECK_EQ(get_rgb_pixel(port, 0, 0), 0xFFFFFF);
     CHECK_EQ(get_rgb_pixel(port, 12, 12), 0xFFFFFF);
     call_trap(0xA8F5, 'V', "L", pic);
-    /* Truncated PackBitsRect: no crash, nothing drawn. */
     buf_init(&b, store, sizeof store);
     buf_pict_begin(&b, frame, 0, 0x00480000u, 0x00480000u, frame);
     buf_op(&b, 0x0098); buf_u16(&b, 8); buf_rect(&b, mkrect(0, 0, 8, 8));
@@ -872,7 +853,6 @@ static void test_pict_playback(void) {
     CHECK_EQ(get_rgb_pixel(port, 0, 0), 0xFFFFFF);
     CHECK_EQ(get_rgb_pixel(port, 12, 12), 0xFFFFFF);
     call_trap(0xA8F5, 'V', "L", pic);
-    /* Truncated region in PackBitsRgn. */
     buf_init(&b, store, sizeof store);
     buf_pict_begin(&b, frame, 0, 0x00480000u, 0x00480000u, frame);
     buf_op(&b, 0x0099); buf_u16(&b, 8); buf_rect(&b, mkrect(0, 0, 8, 8));
@@ -892,16 +872,13 @@ static void test_seed_bitmaps(void) {
     memset(mem + src, 0, 32);
     memset(mem + dst, 0, 32);
     for (int y = 0; y < 8; y++) bit_put(src, 4, 8, y, 1);
-    /* SeedFill fills the connected white area left of the wall. */
     call_trap(0xA839, 'V', "LLWWWWWW", src, dst, 4, 4, 8, 1, 3, 4);
     for (int y = 0; y < 8; y++)
         for (int x = 0; x < 16; x++) CHECK_EQ(bit_get(dst, 4, x, y), x < 8 ? 1 : 0);
-    /* A seed on a black pixel fills nothing. */
     memset(mem + dst, 0, 32);
     call_trap(0xA839, 'V', "LLWWWWWW", src, dst, 4, 4, 8, 1, 8, 4);
     for (int y = 0; y < 8; y++)
         for (int x = 0; x < 16; x++) CHECK_EQ(bit_get(dst, 4, x, y), 0);
-    /* CalcMask: closed black ring marks the ring and its enclosed white area. */
     memset(mem + src, 0, 32);
     for (int x = 2; x <= 13; x++) { bit_put(src, 4, x, 1, 1); bit_put(src, 4, x, 6, 1); }
     for (int y = 1; y <= 6; y++) { bit_put(src, 4, 2, y, 1); bit_put(src, 4, 13, y, 1); }
@@ -912,7 +889,6 @@ static void test_seed_bitmaps(void) {
             int inside = (x >= 2 && x <= 13 && y >= 1 && y <= 6);
             CHECK_EQ(bit_get(dst, 4, x, y), inside ? 1 : 0);
         }
-    /* All-white source has no unreachable area. */
     memset(mem + src, 0, 32);
     memset(mem + dst, 0, 32);
     call_trap(0xA838, 'V', "LLWWWW", src, dst, 4, 4, 8, 1);
@@ -947,9 +923,6 @@ static void test_seed_colour(void) {
     for (int y = 0; y < 8; y++)
         for (int x = 0; x < 32; x++) put_rgb_pixel(src_port, x, y, 0xFF0000);
     set_gworld(cur_port, main_gd);
-    /* Seed colour is sampled from the current port at (seedH, seedV). With both the
-     * source and the seed red, every source pixel matches the seed and is fillable.
-     * SeedCFill rounds the temporary bitmap width down to a whole number of words. */
     fill_port_rgb(cur_port, 0xFF0000);
     fill_port_rgb(dst_port, 0xFFFFFF);
     call_trap(0xAA50, 'V', "LLLLWWLL", src_bits, dst_bits, srp, drp, 2, 2, 0, 0);
@@ -957,8 +930,6 @@ static void test_seed_colour(void) {
         for (int x = 0; x < 16; x++) CHECK_EQ(port_bit(dst_port, x, y), 1);
         for (int x = 16; x < 32; x++) CHECK_EQ(port_bit(dst_port, x, y), 0);
     }
-    /* Sampling at (2,2): make every other seed pixel blue but keep (2,2) red. The seed
-     * must still match the red source; a fixed or wrong sample point would see blue. */
     for (int y = 0; y < 8; y++)
         for (int x = 0; x < 32; x++) put_rgb_pixel(cur_port, x, y, (x == 2 && y == 2) ? 0xFF0000 : 0x0000FF);
     CHECK_EQ(get_rgb_pixel(cur_port, 2, 2), 0xFF0000);
@@ -968,15 +939,12 @@ static void test_seed_colour(void) {
         for (int x = 0; x < 16; x++) CHECK_EQ(port_bit(dst_port, x, y), 1);
         for (int x = 16; x < 32; x++) CHECK_EQ(port_bit(dst_port, x, y), 0);
     }
-    /* Seed colour is read from the current port, not the source: red source vs blue seed
-     * leaves every source pixel a barrier. */
     for (int y = 0; y < 8; y++)
         for (int x = 0; x < 32; x++) put_rgb_pixel(cur_port, x, y, 0x0000FF);
     fill_port_rgb(dst_port, 0xFFFFFF);
     call_trap(0xAA50, 'V', "LLLLWWLL", src_bits, dst_bits, srp, drp, 2, 2, 0, 0);
     for (int y = 0; y < 8; y++)
         for (int x = 0; x < 32; x++) CHECK_EQ(port_bit(dst_port, x, y), 0);
-    /* Conversely a red seed on the current port with a blue source also differs. */
     for (int y = 0; y < 8; y++)
         for (int x = 0; x < 32; x++) put_rgb_pixel(src_port, x, y, 0x0000FF);
     for (int y = 0; y < 8; y++)
@@ -985,7 +953,6 @@ static void test_seed_colour(void) {
     call_trap(0xAA50, 'V', "LLLLWWLL", src_bits, dst_bits, srp, drp, 2, 2, 0, 0);
     for (int y = 0; y < 8; y++)
         for (int x = 0; x < 32; x++) CHECK_EQ(port_bit(dst_port, x, y), 0);
-    /* Default CalcCMask: seed red on a source split red (left) / blue (right). */
     for (int y = 0; y < 8; y++)
         for (int x = 0; x < 32; x++) put_rgb_pixel(src_port, x, y, x < 16 ? 0xFF0000 : 0x0000FF);
     uint32_t seedred = make_rgb_ptr(0xFF0000);
@@ -995,7 +962,6 @@ static void test_seed_colour(void) {
     call_trap(0xAA4F, 'V', "LLLLLLL", src_bits, dst_bits, srp32, drp32, seedred, 0, 0);
     for (int y = 0; y < 8; y++)
         for (int x = 0; x < 32; x++) CHECK_EQ(port_bit(dst_port, x, y), x < 16 ? 1 : 0);
-    /* Custom matchProc for SeedCFill: TRUE result 0 makes every source pixel fillable. */
     for (int y = 0; y < 8; y++)
         for (int x = 0; x < 32; x++) put_rgb_pixel(src_port, x, y, 0x00FF00);
     for (int y = 0; y < 8; y++)
@@ -1017,7 +983,6 @@ static void test_seed_colour(void) {
     for (int y = 0; y < 8; y++)
         for (int x = 0; x < 32; x++) CHECK_EQ(port_bit(dst_port, x, y), 1);
     CHECK_EQ(RD32(gd + 26), sentinel);
-    /* Custom matchProc returning FALSE with a modified RGBColor falls back to the default rule. */
     fill_port_rgb(dst_port, 0xFFFFFF);
     cb_match_calls = 0; cb_match_mode = 2; cb_match_bad = 0; cb_seen_colors = 0;
     call_trap(0xAA50, 'V', "LLLLWWLL", src_bits, dst_bits, srp32, drp32, 2, 2, match_proc, match_data);
@@ -1026,7 +991,6 @@ static void test_seed_colour(void) {
     for (int y = 0; y < 8; y++)
         for (int x = 0; x < 32; x++) CHECK_EQ(port_bit(dst_port, x, y), 1);
     CHECK_EQ(RD32(gd + 26), sentinel);
-    /* Custom matchProc for CalcCMask: TRUE result 1 marks everything, result 0 marks nothing. */
     uint32_t seedred32 = make_rgb_ptr(0xFF0000);
     fill_port_rgb(dst_port, 0xFFFFFF);
     cb_match_calls = 0; cb_match_mode = 1; cb_match_bad = 0; cb_seen_colors = 0;
@@ -1071,7 +1035,6 @@ static void test_std_traps(void) {
     call_trap(0xAA15, 'V', "L", bg_blue);
     call_trap(0xA89E, 'V', "");
     uint32_t rp1 = mm_new_ptr(8);
-    /* StdRect verbs: frame 0, paint 1, erase 2, invert 3, fill 4. */
     put_rect(rp1, mkrect(1, 1, 4, 4));
     call_trap(0xA8A0, 'V', "WL", 1, rp1);
     CHECK_EQ(get_rgb_pixel(port, 2, 2), 0xFF0000);
@@ -1113,7 +1076,6 @@ static void test_std_traps(void) {
     pdata[0] = 0; pdata[1] = 22;
     pdata[2] = 0; pdata[3] = 16; pdata[4] = 0; pdata[5] = 2;
     pdata[6] = 0; pdata[7] = 26; pdata[8] = 0; pdata[9] = 10;
-    /* points: (v=16,h=2), (v=16,h=10), (v=26,h=6) as v W, h W */
     pdata[10] = 0; pdata[11] = 16; pdata[12] = 0; pdata[13] = 2;
     pdata[14] = 0; pdata[15] = 16; pdata[16] = 0; pdata[17] = 10;
     pdata[18] = 0; pdata[19] = 26; pdata[20] = 0; pdata[21] = 6;
@@ -1131,7 +1093,6 @@ static void test_std_traps(void) {
     call_trap(0xA893, 'V', "WW", 2, 29);
     call_trap(0xA890, 'V', "L", pt_to_l((Point){29, 12}));
     CHECK_EQ(get_rgb_pixel(port, 5, 29), 0xFF0000);
-    /* StdBits from a 1-bit bitmap. */
     uint32_t spix = mm_new_ptr(8);
     memset(mem + spix, 0, 8);
     WR8(spix, 0xF0);
@@ -1142,7 +1103,6 @@ static void test_std_traps(void) {
     CHECK_EQ(get_rgb_pixel(port, 16, 24), 0xFF0000);
     CHECK_EQ(get_rgb_pixel(port, 20, 24), 0x0000FF);
     CHECK_EQ(get_rgb_pixel(port, 16, 25), 0x0000FF);
-    /* StdTxMeas scales width and font info by numer/denom. */
     call_trap(0xA887, 'V', "W", 3);
     call_trap(0xA88A, 'V', "W", 12);
     call_trap(0xA888, 'V', "W", 0);
@@ -1161,7 +1121,6 @@ static void test_std_traps(void) {
     CHECK_EQ((int)(int16_t)RD16(infop + 2), fd * 3);
     CHECK_EQ((int)(int16_t)RD16(infop + 4), fw * 3);
     CHECK_EQ((int)(int16_t)RD16(infop + 6), fl * 3);
-    /* StdTxMeas accepts a string in the pixel arena beyond the 24-bit address space. */
     uint32_t page = display_draw_page();
     CHECK(page >= LAYOUT_PIXELS_START && page < LAYOUT_PIXELS_END);
     uint8_t p0 = (uint8_t)PX_RD8(page), p1 = (uint8_t)PX_RD8(page + 1);
@@ -1169,14 +1128,12 @@ static void test_std_traps(void) {
     uint16_t ptw = (uint16_t)call_trap(0xA8ED, 'W', "WLLLL", 2, page, numerp, denomp, infop);
     CHECK_EQ((int)(int16_t)ptw, basew * 2);
     PX_WR8(page, p0); PX_WR8(page + 1, p1);
-    /* A byte count past the end of the pixel arena is clamped to memory that exists. */
     uint32_t tail = LAYOUT_PIXELS_END - 2;
     uint8_t t0 = (uint8_t)PX_RD8(tail), t1 = (uint8_t)PX_RD8(tail + 1);
     PX_WR8(tail, 'H'); PX_WR8(tail + 1, 'i');
     ptw = (uint16_t)call_trap(0xA8ED, 'W', "WLLLL", 100, tail, numerp, denomp, infop);
     CHECK_EQ((int)(int16_t)ptw, basew * 2);
     PX_WR8(tail, t0); PX_WR8(tail + 1, t1);
-    /* StdGetPic / StdPutPic / StdComment on an open picture. */
     uint32_t f8 = put_rect(mm_new_ptr(8), mkrect(0, 0, 8, 8));
     uint32_t pic = call_trap(0xA8F3, 'L', "L", f8);
     CHECK(pic != 0);
@@ -1228,7 +1185,7 @@ static void test_depths(void) {
     uint32_t out = mm_new_ptr(4), pm_out = mm_new_ptr(4), gd_out = mm_new_ptr(4);
     uint32_t gport_out = mm_new_ptr(4), ggdh_out = mm_new_ptr(4), rgb = mm_new_ptr(6);
     uint32_t rp = mm_new_ptr(8);
-    Rect bounds = mkrect(5, 7, 21, 39); /* 32 x 16, nonzero origin */
+    Rect bounds = mkrect(5, 7, 21, 39);
     put_rect(rp, bounds);
     for (int i = 0; i < 6; i++) {
         int d = depths[i];
@@ -1258,25 +1215,21 @@ static void test_depths(void) {
         CHECK_EQ(get_gworld_device(port), main_gd);
         Surface s = port_surface(port);
         CHECK_EQ(qd_surface_get_raw(&s, 0, 0), qd_rgb_to_raw(d, ct, 0xFFFFFF));
-        /* SetGWorld / GetGWorld round trip */
         set_gworld(port, main_gd);
         WR32(gport_out, 0); WR32(ggdh_out, 0);
         get_gworld(gport_out, ggdh_out);
         CHECK_EQ(RD32(gport_out), port);
         CHECK_EQ(RD32(ggdh_out), main_gd);
-        /* SetCPixel / GetCPixel for a colour representable at this depth. */
         rgb_to_mac(0x000000, rgb);
         call_trap(0xAA16, 'V', "WWL", 8, 6, rgb);
         WR32(rgb, 0);
         call_trap(0xAA17, 'V', "WWL", 8, 6, rgb);
         CHECK_EQ(rgb_from_mac(rgb), 0x000000);
-        /* Writing outside the bounds leaves the pixels alone. */
         rgb_to_mac(0xFFFFFF, rgb);
         call_trap(0xAA16, 'V', "WWL", 0, 0, rgb);
         WR32(rgb, 0);
         call_trap(0xAA17, 'V', "WWL", 8, 6, rgb);
         CHECK_EQ(rgb_from_mac(rgb), 0x000000);
-        /* Lock / purge state. */
         CHECK_EQ(get_pixels_state(pm), 0);
         CHECK_EQ(lock_pixels(pm), 1);
         CHECK_EQ(get_pixels_state(pm), 0x80u);
@@ -1297,7 +1250,6 @@ static void test_depths(void) {
         CHECK_EQ(qd_done(port), 1);
         dispose_gworld(port);
     }
-    /* NewGWorld flags: pixPurge / pixelsPurgeable / pixelsLocked. */
     for (uint32_t f = 0; f < 3; f++) {
         uint32_t flags = f == 0 ? 0x01u : f == 1 ? 0x40u : 0xC0u;
         WR32(out, 0);
@@ -1308,7 +1260,6 @@ static void test_depths(void) {
         else CHECK_EQ(st, 0xC0u);
         dispose_gworld(port);
     }
-    /* Validation errors. */
     WR32(out, 0x12345678u);
     CHECK_EQ(new_gworld(out, 3, rp, 0, 0, 0), cDepthErr);
     CHECK_EQ(RD32(out), 0);
@@ -1320,7 +1271,6 @@ static void test_depths(void) {
     CHECK_EQ(new_gworld(out, 8, rp, 0, 0, 0), paramErr);
     CHECK_EQ(RD32(out), 0);
     dispose_gworld(badport);
-    /* Screen buffers. */
     put_rect(rp, mkrect(0, 0, 16, 32));
     WR32(gd_out, 0); WR32(pm_out, 0);
     CHECK_EQ(new_screen_buffer(rp, 1, gd_out, pm_out), 0);
@@ -1356,18 +1306,15 @@ static void test_update_gworld(void) {
     uint32_t pm = get_gworld_pixmap(port);
     uint32_t base0 = get_pix_base_addr(pm);
     uint8_t *pix = mem + base0;
-    /* Fill with an 8x8 pattern of raw palette indices. */
     for (int y = 0; y < 8; y++)
         for (int x = 0; x < 8; x++) pix[y * 8 + x] = (uint8_t)((x + y * 3) & 0xFF);
     set_gworld(port, 0);
-    /* No-op update: same depth, bounds, ctab, no flags. */
     uint32_t flags = update_gworld(out, 0, 0, 0, 0, 0);
     CHECK_EQ(flags, 0);
     CHECK_EQ(get_pix_base_addr(pm), base0);
     for (int y = 0; y < 8; y++)
         for (int x = 0; x < 8; x++)
             CHECK_EQ(mem[get_pix_base_addr(pm) + y * 8 + x], (uint8_t)((x + y * 3) & 0xFF));
-    /* Clip smaller (top-left 4x4). */
     Rect r4 = mkrect(0, 0, 4, 4);
     put_rect(rp, r4);
     uint32_t base_before = get_pix_base_addr(pm);
@@ -1386,7 +1333,6 @@ static void test_update_gworld(void) {
     for (int y = 0; y < 4; y++)
         for (int x = 0; x < 4; x++)
             CHECK_EQ(mem[base1 + y * 4 + x], (uint8_t)((x + y * 3) & 0xFF));
-    /* Clip bigger: old 4x4 copied to top-left, new area deterministic white. */
     uint8_t old4[16];
     for (int y = 0; y < 4; y++)
         for (int x = 0; x < 4; x++) old4[y * 4 + x] = mem[base1 + y * 4 + x];
@@ -1401,7 +1347,6 @@ static void test_update_gworld(void) {
             CHECK_EQ(mem[base2 + y * 8 + x], old4[y * 4 + x]);
     uint8_t white = (uint8_t)qd_rgb_to_raw(8, RD32(deref(pm) + 42), 0xFFFFFF);
     CHECK_EQ(mem[base2 + 7 * 8 + 7], white);
-    /* Stretch: 2x4 into 8x8, nearest-neighbour. */
     Rect r24 = mkrect(0, 0, 4, 2);
     put_rect(rp, r24);
     flags = update_gworld(out, 0, rp, 0, 0, GW_CLIP_PIX);
@@ -1423,7 +1368,6 @@ static void test_update_gworld(void) {
             uint32_t want = stored[x * 2 / 8][y * 4 / 8];
             CHECK_EQ(surface_raw(port, x, y), want);
         }
-    /* Use a 4-bit custom table for exact depth conversion and ctab remap checks. */
     uint32_t ct4_rgbs[16] = {0xFFFFFF, 0xFF0000, 0x00FF00, 0x0000FF, 0x000000, 0xFFFF00,
                              0x00FFFF, 0xFF00FF, 0x808080, 0xC0C0C0, 0x404040, 0x800000,
                              0x008000, 0x000080, 0x808000, 0x008080};
@@ -1460,7 +1404,6 @@ static void test_update_gworld(void) {
         call_trap(0xAA17, 'V', "WWL", x, y, rgb);
         CHECK_EQ(rgb_from_mac(rgb), ct4_rgbs[i]);
     }
-    /* Colour table remap with same depth and size. */
     uint32_t ct4b_rgbs[16];
     memcpy(ct4b_rgbs, ct4_rgbs, sizeof ct4b_rgbs);
     ct4b_rgbs[1] = 0x000000;
@@ -1469,12 +1412,10 @@ static void test_update_gworld(void) {
     uint32_t base_before_remap = get_pix_base_addr(pm);
     flags = update_gworld(out, 0, rp, ct4b, 0, GW_CLIP_PIX);
     CHECK((flags & GW_MAP_PIX) != 0);
-    /* x=1,y=0 was red (index 1); after remap it must still read as red (now index 4). */
     WR32(rgb, 0);
     call_trap(0xAA17, 'V', "WWL", 1, 0, rgb);
     CHECK_EQ(rgb_from_mac(rgb), 0xFF0000);
     CHECK_EQ(get_pix_base_addr(pm), base_before_remap);
-    /* Bounds move same size => alignPix, pixel content preserved. */
     Rect moved = mkrect(3, 4, 7, 8);
     put_rect(rp, moved);
     flags = update_gworld(out, 0, rp, 0, 0, 0);
@@ -1485,7 +1426,6 @@ static void test_update_gworld(void) {
     WR32(rgb, 0);
     call_trap(0xAA17, 'V', "WWL", 5, 3, rgb);
     CHECK_EQ(rgb_from_mac(rgb), 0xFF0000);
-    /* Invalid UpdateGWorld leaves the world unchanged and returns gwFlagErr. */
     put_rect(rp, r44);
     flags = update_gworld(out, 3, rp, 0, 0, 0);
     CHECK((flags & GW_FLAG_ERR) != 0);
@@ -1510,25 +1450,21 @@ static int bytes_contain(const uint8_t *hay, size_t n, const uint8_t *needle, si
     return 0;
 }
 
-/* ---- InsetRgn and the framing calls ----------------------------------------------------- */
 enum { SHAPE_W = 40, SHAPE_H = 30 };
 
-/* An L (or, with a hole, a ring joined to a bar), kept clear of the edges of the test port. */
 static uint32_t make_l_region(int hole) {
     uint32_t rgn = call_trap(0xA8D8, 'L', ""), part = call_trap(0xA8D8, 'L', "");
-    call_trap(0xA8DE, 'V', "LWWWW", rgn, 6, 5, 18, 25);   /* SetRectRgn(left, top, right, bottom) */
+    call_trap(0xA8DE, 'V', "LWWWW", rgn, 6, 5, 18, 25);
     call_trap(0xA8DE, 'V', "LWWWW", part, 6, 15, 33, 25);
-    call_trap(0xA8E5, 'V', "LLL", rgn, part, rgn);        /* UnionRgn */
+    call_trap(0xA8E5, 'V', "LLL", rgn, part, rgn);
     if (hole) {
         call_trap(0xA8DE, 'V', "LWWWW", part, 11, 10, 13, 13);
-        call_trap(0xA8E6, 'V', "LLL", rgn, part, rgn);    /* DiffRgn */
+        call_trap(0xA8E6, 'V', "LLL", rgn, part, rgn);
     }
     call_trap(0xA8D9, 'V', "L", part);
     return rgn;
 }
 
-/* The definition: a point stays inside when everything within (dh, dv) of it was inside, and
- * with negative distances it joins when anything within reach was inside. */
 static int inset_axis_has(uint32_t rgn, int x, int y, int dv) {
     int n = dv < 0 ? -dv : dv;
     for (int i = -n; i <= n; i++) {
@@ -1545,7 +1481,7 @@ static void test_inset_region(void) {
         for (size_t k = 0; k < sizeof d / sizeof d[0]; k++) {
             int dh = d[k][0], dv = d[k][1], n = dh < 0 ? -dh : dh, wrong = 0;
             uint32_t src = make_l_region(hole), rgn = make_l_region(hole);
-            call_trap(0xA8E1, 'V', "LWW", rgn, dh, dv);   /* InsetRgn */
+            call_trap(0xA8E1, 'V', "LWW", rgn, dh, dv);
             for (int y = 0; y < SHAPE_H; y++)
                 for (int x = 0; x < SHAPE_W; x++) {
                     int want = dh >= 0;
@@ -1562,10 +1498,9 @@ static void test_inset_region(void) {
             call_trap(0xA8D9, 'V', "L", rgn);
         }
 
-    /* Past the middle nothing is left, whatever the shape; a rectangle matches InsetRect. */
     uint32_t rgn = make_l_region(0);
     call_trap(0xA8E1, 'V', "LWW", rgn, 300, 1);
-    CHECK_EQ(call_trap(0xA8E2, 'B', "L", rgn), 1);        /* EmptyRgn */
+    CHECK_EQ(call_trap(0xA8E2, 'B', "L", rgn), 1);
     Rect b = rgn_bbox(rgn);
     CHECK(b.top == 0 && b.left == 0 && b.bottom == 0 && b.right == 0);
     call_trap(0xA8DE, 'V', "LWWWW", rgn, 6, 5, 18, 25);
@@ -1575,7 +1510,6 @@ static void test_inset_region(void) {
     call_trap(0xA8D9, 'V', "L", rgn);
 }
 
-/* Counts the pixels where the port differs from "inside outer and not inside inner". */
 static int frame_errors(uint32_t port, uint32_t outer, uint32_t inner) {
     int wrong = 0;
     for (int y = 0; y < SHAPE_H; y++)
@@ -1599,19 +1533,18 @@ static void test_frame_pen_size(void) {
     for (size_t k = 0; k < sizeof pens / sizeof pens[0]; k++) {
         int pw = pens[k][0], ph = pens[k][1], draws = pw > 0 && ph > 0;
         uint32_t outer = make_l_region(0), inner = make_l_region(0);
-        call_trap(0xA89E, 'V', "");                       /* PenNormal */
-        call_trap(0xA89B, 'V', "WW", pw, ph);             /* PenSize */
+        call_trap(0xA89E, 'V', "");
+        call_trap(0xA89B, 'V', "WW", pw, ph);
         if (draws) call_trap(0xA8E1, 'V', "LWW", inner, pw, ph);
         fill_port_rgb(port, 0xFFFFFF);
-        call_trap(0xA8D2, 'V', "L", outer);               /* FrameRgn */
+        call_trap(0xA8D2, 'V', "L", outer);
         CHECK_EQ(frame_errors(port, outer, inner), 0);
 
-        /* The straight edges of ovals and round rectangles are as thick as the pen. */
         put_rect(rp, mkrect(4, 5, 26, 35));
         for (int oval = 0; oval < 2; oval++) {
             fill_port_rgb(port, 0xFFFFFF);
-            if (oval) call_trap(0xA8B7, 'V', "L", rp);    /* FrameOval */
-            else call_trap(0xA8B0, 'V', "LWW", rp, 8, 8); /* FrameRoundRect */
+            if (oval) call_trap(0xA8B7, 'V', "L", rp);
+            else call_trap(0xA8B0, 'V', "LWW", rp, 8, 8);
             int top = 0, left = 0;
             while (top < 11 && get_rgb_pixel(port, 20, 4 + top) == 0x000000u) top++;
             while (left < 15 && get_rgb_pixel(port, 5 + left, 15) == 0x000000u) left++;
@@ -1622,14 +1555,13 @@ static void test_frame_pen_size(void) {
         call_trap(0xA8D9, 'V', "L", inner);
     }
 
-    /* Between OpenRgn and CloseRgn the framed region is recorded and nothing is drawn. */
     uint32_t shape = make_l_region(1), got = call_trap(0xA8D8, 'L', "");
     call_trap(0xA89E, 'V', "");
     fill_port_rgb(port, 0xFFFFFF);
-    call_trap(0xA8DA, 'V', "");                           /* OpenRgn */
+    call_trap(0xA8DA, 'V', "");
     call_trap(0xA8D2, 'V', "L", shape);
-    call_trap(0xA8DB, 'V', "L", got);                     /* CloseRgn */
-    CHECK_EQ(call_trap(0xA8E3, 'B', "LL", shape, got), 1); /* EqualRgn */
+    call_trap(0xA8DB, 'V', "L", got);
+    CHECK_EQ(call_trap(0xA8E3, 'B', "LL", shape, got), 1);
     CHECK_EQ(frame_errors(port, none, none), 0);
 
     call_trap(0xA8D9, 'V', "L", shape);
@@ -1641,7 +1573,6 @@ static void test_frame_pen_size(void) {
     mm_dispose_ptr(out);
 }
 
-/* ---- colour matching on indexed surfaces ------------------------------------------------- */
 static void set_ctab_entry(uint32_t ctab, int i, uint16_t r, uint16_t g, uint16_t b) {
     uint32_t at = deref(ctab) + 8 + (uint32_t)i * 8 + 2;
     WR16(at, r);
@@ -1656,34 +1587,31 @@ static void test_near_matches_on_indexed_surfaces(void) {
     rgbs[0] = 0xFFFFFF;
     rgbs[255] = 0x000000;
     uint32_t ctab = make_ctab_rgbs(rgbs, 256);
-    set_ctab_entry(ctab, 8, 0x0000, 0x00FA, 0x0000);   /* nearly black */
-    set_ctab_entry(ctab, 9, 0x8000, 0x8000, 0x8000);   /* the same grey twice */
+    set_ctab_entry(ctab, 8, 0x0000, 0x00FA, 0x0000);
+    set_ctab_entry(ctab, 9, 0x8000, 0x8000, 0x8000);
     set_ctab_entry(ctab, 10, 0x8000, 0x8000, 0x8000);
     CHECK_EQ(qd_rgb_to_raw(8, ctab, 0x000000), 255);
     CHECK_EQ(qd_rgb_to_raw(8, ctab, 0xFFFFFF), 0);
     CHECK_EQ(qd_rgb_to_raw(8, ctab, 0x808080), 9);
 
-    /* An almost white entry ahead of the exact one. */
     set_ctab_entry(ctab, 0, 0xFFFF, 0xFF10, 0xFFFF);
     set_ctab_entry(ctab, 20, 0xFFFF, 0xFFFF, 0xFFFF);
     CHECK_EQ(qd_rgb_to_raw(8, ctab, 0xFFFFFF), 20);
 
-    /* Black that has been painted stays black when the nearly black entry is given a new colour. */
     uint32_t main_gd = qd_get_device_list();
     uint32_t out = mm_new_ptr(4), rp = put_rect(mm_new_ptr(8), mkrect(0, 0, 8, 8));
     CHECK_EQ(new_gworld(out, 8, rp, ctab, 0, 0), 0);
     uint32_t port = RD32(out);
     set_gworld(port, main_gd);
     fill_port_rgb(port, 0xFFFFFF);
-    call_trap(0xA89E, 'V', "");                         /* PenNormal */
-    call_trap(0xA862, 'V', "L", 33);                    /* ForeColor(blackColor) */
-    call_trap(0xA8A2, 'V', "L", rp);                    /* PaintRect */
+    call_trap(0xA89E, 'V', "");
+    call_trap(0xA862, 'V', "L", 33);
+    call_trap(0xA8A2, 'V', "L", rp);
     uint32_t port_ctab = port_surface(port).ctab;
     CHECK_EQ(get_rgb_pixel(port, 4, 4), 0x000000);
     set_ctab_entry(port_ctab, 8, 0x3232, 0x0000, 0x0000);
     CHECK_EQ(get_rgb_pixel(port, 4, 4), 0x000000);
 
-    /* The answer follows the table: the exact entry moves and the next lookup finds it. */
     set_ctab_entry(ctab, 255, 0x7777, 0x7777, 0x7777);
     set_ctab_entry(ctab, 30, 0x0000, 0x0000, 0x0000);
     CHECK_EQ(qd_rgb_to_raw(8, ctab, 0x000000), 30);
@@ -1698,7 +1626,7 @@ static void test_near_matches_on_indexed_surfaces(void) {
 static void test_port_geometry(void) {
     uint32_t main_gd = qd_get_device_list();
     uint32_t out = mm_new_ptr(4), rp = mm_new_ptr(8);
-    Rect bounds = mkrect(2, 4, 10, 20); /* v 2..10, h 4..20: 16 x 8 */
+    Rect bounds = mkrect(2, 4, 10, 20);
     put_rect(rp, bounds);
     CHECK_EQ(new_gworld(out, 32, rp, 0, 0, 0), 0);
     uint32_t port = RD32(out);
@@ -1715,24 +1643,21 @@ static void test_port_geometry(void) {
     CHECK(vis.top == 2 && vis.left == 4 && vis.bottom == 10 && vis.right == 20);
 
     fill_port_rgb(port, 0xFFFFFF);
-    put_rgb_pixel(port, 15, 8, 0x0000FF); /* marker away from the painted area */
+    put_rgb_pixel(port, 15, 8, 0x0000FF);
     uint32_t fg_red = make_rgb_ptr(0xFF0000);
     call_trap(0xAA14, 'V', "L", fg_red);
     call_trap(0xA89E, 'V', "");
     uint32_t rpaint = put_rect(mm_new_ptr(8), mkrect(2, 4, 10, 20));
-    /* PortSize(width, height) changes only the port rectangle, keeping its top-left. */
     call_trap(0xA876, 'V', "WW", 8, 4);
     pr = rd_rect(port + PORT_RECT);
     CHECK(pr.top == 2 && pr.left == 4 && pr.bottom == 6 && pr.right == 12);
-    call_trap(0xA8A2, 'V', "L", rpaint); /* PaintRect clipped to the resized port */
+    call_trap(0xA8A2, 'V', "L", rpaint);
     CHECK_EQ(get_rgb_pixel(port, 5, 3), 0xFF0000);
     CHECK_EQ(get_rgb_pixel(port, 8, 3), 0xFF0000);
     CHECK_EQ(get_rgb_pixel(port, 13, 3), 0xFFFFFF);
     CHECK_EQ(get_rgb_pixel(port, 5, 7), 0xFFFFFF);
     CHECK_EQ(get_rgb_pixel(port, 15, 8), 0x0000FF);
 
-    /* SetOrigin(h, v) moves the port rectangle, the PixMap bounds and the visible region
-     * together; existing pixels keep their position relative to the new origin. */
     call_trap(0xA878, 'V', "WW", 1, 3);
     pr = rd_rect(port + PORT_RECT);
     CHECK(pr.top == 3 && pr.left == 1 && pr.bottom == 7 && pr.right == 9);
@@ -1743,16 +1668,15 @@ static void test_port_geometry(void) {
     CHECK_EQ(get_rgb_pixel(port, 12, 9), 0x0000FF);
     CHECK_EQ(get_rgb_pixel(port, 15, 8), 0xFFFFFF);
     uint32_t pt = mm_new_ptr(4);
-    wr_pt(pt, (Point){5, 10}); /* local point: v 5, h 10 */
-    call_trap(0xA870, 'V', "L", pt); /* LocalToGlobal */
+    wr_pt(pt, (Point){5, 10});
+    call_trap(0xA870, 'V', "L", pt);
     Point q = rd_pt(pt);
     CHECK_EQ(q.v, 2);
     CHECK_EQ(q.h, 9);
-    call_trap(0xA871, 'V', "L", pt); /* GlobalToLocal */
+    call_trap(0xA871, 'V', "L", pt);
     q = rd_pt(pt);
     CHECK_EQ(q.v, 5);
     CHECK_EQ(q.h, 10);
-    /* Restore origin and port rectangle. */
     call_trap(0xA878, 'V', "WW", 0, 0);
     call_trap(0xA876, 'V', "WW", 16, 8);
     pr = rd_rect(port + PORT_RECT);
@@ -1760,25 +1684,24 @@ static void test_port_geometry(void) {
     pb = rd_rect(deref(pm) + 6);
     CHECK(pb.top == 0 && pb.left == 0 && pb.bottom == 8 && pb.right == 16);
 
-    /* Point and rectangle helpers. */
     uint32_t p1 = mm_new_ptr(4), p2 = mm_new_ptr(4);
     wr_pt(p1, (Point){5, 10});
     wr_pt(p2, (Point){3, 4});
-    call_trap(0xA87E, 'V', "LL", (uint32_t)pt_to_l((Point){2, 5}), p1); /* AddPt(src, dst) */
+    call_trap(0xA87E, 'V', "LL", (uint32_t)pt_to_l((Point){2, 5}), p1);
     q = rd_pt(p1);
     CHECK_EQ(q.v, 7);
     CHECK_EQ(q.h, 15);
-    call_trap(0xA87F, 'V', "LL", (uint32_t)pt_to_l((Point){2, 5}), p1); /* SubPt(src, dst) */
+    call_trap(0xA87F, 'V', "LL", (uint32_t)pt_to_l((Point){2, 5}), p1);
     q = rd_pt(p1);
     CHECK_EQ(q.v, 5);
     CHECK_EQ(q.h, 10);
-    call_trap(0xA880, 'V', "LWW", p1, 9, 4); /* SetPt(pt, h, v) */
+    call_trap(0xA880, 'V', "LWW", p1, 9, 4);
     q = rd_pt(p1);
     CHECK_EQ(q.v, 4);
     CHECK_EQ(q.h, 9);
     CHECK_EQ(call_trap(0xA94F, 'L', "LL", 0x000A0014u, 0x00040005u), 0x0006000Fu);
     uint32_t rp2 = mm_new_ptr(8);
-    call_trap(0xA8AC, 'V', "LLL", 0x0006000Au, 0x00020014u, rp2); /* Pt2Rect(a, b, rp) */
+    call_trap(0xA8AC, 'V', "LLL", 0x0006000Au, 0x00020014u, rp2);
     Rect r2 = rd_rect(rp2);
     CHECK(r2.top == 2 && r2.left == 10 && r2.bottom == 6 && r2.right == 20);
     CHECK_EQ(call_trap(0xA8AD, 'B', "LL", (uint32_t)pt_to_l((Point){5, 15}), rp2), 1);
@@ -1789,26 +1712,24 @@ static void test_port_geometry(void) {
     CHECK_EQ(call_trap(0xA8AD, 'B', "LL", (uint32_t)pt_to_l((Point){5, 5}), r10), 1);
     CHECK_EQ(call_trap(0xA8AD, 'B', "LL", (uint32_t)pt_to_l((Point){5, 20}), r10), 0);
 
-    /* Basic (monochrome) port with SetPortBits. */
     uint32_t saved_port = qd_port();
     uint32_t pix = mm_new_ptr(32);
     memset(mem + pix, 0, 32);
     uint32_t bmrec = make_bitmap_rec(pix, 2, mkrect(0, 0, 8, 8));
     uint32_t bport = mm_new_ptr(PORT_SIZE + 16);
-    call_trap(0xA86D, 'V', "L", bport); /* InitPort */
-    call_trap(0xA873, 'V', "L", bport); /* SetPort */
-    call_trap(0xA875, 'V', "L", bmrec); /* SetPortBits */
+    call_trap(0xA86D, 'V', "L", bport);
+    call_trap(0xA873, 'V', "L", bport);
+    call_trap(0xA875, 'V', "L", bmrec);
     uint32_t rpbasic = put_rect(mm_new_ptr(8), mkrect(0, 0, 4, 8));
-    call_trap(0xA8A2, 'V', "L", rpbasic); /* PaintRect in black */
+    call_trap(0xA8A2, 'V', "L", rpbasic);
     CHECK_EQ(bit_get(pix, 2, 0, 0), 1);
     CHECK_EQ(bit_get(pix, 2, 7, 3), 1);
     CHECK_EQ(bit_get(pix, 2, 0, 4), 0);
     CHECK_EQ(bit_get(pix, 2, 7, 7), 0);
     call_trap(0xA873, 'V', "L", saved_port);
-    call_trap(0xA87D, 'V', "L", bport); /* ClosePort disposes the port regions */
+    call_trap(0xA87D, 'V', "L", bport);
     mm_dispose_ptr(bport);
 
-    /* BitMapToRegion: direct, indirect handle form, 1-bit PixMap, errors. */
     uint32_t rgn = call_trap(0xA8D8, 'L', "");
     CHECK(rgn != 0 && deref(rgn) != 0);
     uint32_t bpix = mm_new_ptr(32);
@@ -1854,7 +1775,6 @@ static void test_port_geometry(void) {
     Rect eb = rgn_bbox(rgn3);
     CHECK(eb.top == 0 && eb.left == 0 && eb.bottom == 0 && eb.right == 0);
 
-    /* Mapping and scaling. */
     uint32_t srcp = put_rect(mm_new_ptr(8), mkrect(0, 0, 10, 20));
     uint32_t dstp = put_rect(mm_new_ptr(8), mkrect(0, 0, 20, 40));
     uint32_t mrp = put_rect(mm_new_ptr(8), mkrect(2, 4, 6, 10));
@@ -1975,13 +1895,12 @@ static void test_devices_and_gray(void) {
     CHECK_EQ(RD32(deref(main_ct)), 16);
     CHECK_EQ(RD16(deref(main_ct) + 6), 255);
 
-    CHECK_EQ(call_trap(0xAA2A, 'L', ""), main_gd); /* GetMainDevice */
-    CHECK_EQ(call_trap(0xAA29, 'L', ""), main_gd); /* GetDeviceList */
-    CHECK_EQ(call_trap(0xAA2B, 'L', "L", main_gd), 0); /* GetNextDevice */
+    CHECK_EQ(call_trap(0xAA2A, 'L', ""), main_gd);
+    CHECK_EQ(call_trap(0xAA29, 'L', ""), main_gd);
+    CHECK_EQ(call_trap(0xAA2B, 'L', "L", main_gd), 0);
     call_trap(0xAA31, 'V', "L", main_gd);
-    CHECK_EQ(call_trap(0xAA32, 'L', ""), main_gd); /* GetGDevice */
+    CHECK_EQ(call_trap(0xAA32, 'L', ""), main_gd);
 
-    /* GetCTable builds fresh tables with seed 8+depth and (1<<depth)-1 entries. */
     for (int d = 1; d <= 8; d *= 2) {
         uint32_t ct = call_trap(0xAA18, 'L', "W", (uint32_t)d);
         CHECK(ct != 0 && deref(ct) != 0);
@@ -1993,13 +1912,12 @@ static void test_devices_and_gray(void) {
         CHECK_EQ(mm_handle_size(ct), 0);
     }
 
-    /* Active drawing port for the rest of this test. */
     uint32_t out = mm_new_ptr(4), rp = mm_new_ptr(8);
     put_rect(rp, mkrect(0, 0, 16, 16));
     CHECK_EQ(new_gworld(out, 32, rp, 0, 0, 0), 0);
     uint32_t active_port = RD32(out);
     set_gworld(active_port, main_gd);
-    uint32_t seed32 = call_trap(0xAA28, 'L', "");   /* each call gives a new seed no other table has */
+    uint32_t seed32 = call_trap(0xAA28, 'L', "");
     CHECK(seed32 >= 1024);
     dispose_gworld(active_port);
 
@@ -2026,7 +1944,6 @@ static void test_devices_and_gray(void) {
     active_port = RD32(out);
     set_gworld(active_port, main_gd);
 
-    /* New devices. */
     uint32_t gd8 = call_trap(0xAA2F, 'L', "WL", 5, 8);
     CHECK(gd8 != 0 && deref(gd8) != 0);
     uint32_t r8 = deref(gd8);
@@ -2062,7 +1979,6 @@ static void test_devices_and_gray(void) {
     CHECK_EQ(call_trap(0xAA2B, 'L', "L", gd8), gd32);
     CHECK_EQ(call_trap(0xAA2B, 'L', "L", gd32), 0);
 
-    /* Device attributes. */
     CHECK_EQ(call_trap(0xAA2C, 'B', "LW", gd8, 0), 1);
     CHECK_EQ(call_trap(0xAA2C, 'B', "LW", gd8, 1), 0);
     CHECK_EQ(call_trap(0xAA2C, 'B', "LW", gd8, 14), 1);
@@ -2072,7 +1988,6 @@ static void test_devices_and_gray(void) {
     call_trap(0xAA2D, 'V', "LWB", gd8, 1, 0);
     CHECK_EQ(call_trap(0xAA2C, 'B', "LW", gd8, 1), 0);
 
-    /* DeviceLoop grouping by depth, device type and colour table seed. */
     uint32_t proc = make_proc(0x400020);
     uint32_t user = 0x11223344u;
     uint32_t rgn = call_trap(0xA8D8, 'L', "");
@@ -2112,7 +2027,6 @@ static void test_devices_and_gray(void) {
     call_trap(0xABCA, 'V', "LLLL", rgn, proc, user, 0);
     CHECK_EQ(cb_dev_count, 0);
     call_trap(0xA8DE, 'V', "LWWWW", rgn, 20, 10, 40, 30);
-    /* A distinct colour table seed prevents gd8 from matching the main device group. */
     uint32_t gd8ctp = deref(ct8);
     uint32_t oldseed = RD32(gd8ctp);
     WR32(gd8ctp, 0xDEC0ADDEu);
@@ -2127,13 +2041,11 @@ static void test_devices_and_gray(void) {
     CHECK_EQ(cb_dev_count, 2);
     WR32(gd8ctp, oldseed);
 
-    /* Dispose gd8 and check it leaves the chain. */
     call_trap(0xAA30, 'V', "L", gd8);
     CHECK_EQ(mm_handle_size(gd8), 0);
     CHECK_EQ(call_trap(0xAA2B, 'L', "L", main_gd), gd32);
     CHECK_EQ(call_trap(0xAA2B, 'L', "L", gd32), 0);
 
-    /* DeviceLoop offsets the drawing region by the current port origin. */
     dispose_gworld(active_port);
     put_rect(rp, mkrect(10, 20, 42, 52));
     CHECK_EQ(new_gworld(out, 32, rp, 0, 0, 0), 0);
@@ -2146,7 +2058,6 @@ static void test_devices_and_gray(void) {
     CHECK_EQ(cb_dev_gdh[0], main_gd);
     CHECK_EQ(cb_dev_gdh[1], gd32);
 
-    /* InitGDevice initialises a caller's handle and links it exactly once. */
     uint32_t tm_h = mm_new_handle(62);
     CHECK(tm_h != 0 && deref(tm_h) != 0);
     memset(mem + deref(tm_h), 0, 62);
@@ -2162,7 +2073,6 @@ static void test_devices_and_gray(void) {
     CHECK_EQ(mm_handle_size(tm_h), 0);
     CHECK_EQ(call_trap(0xAA2B, 'L', "L", gd32), 0);
 
-    /* GetMaxDevice picks the largest intersection and favours the main device on ties. */
     uint32_t wantp = mm_new_ptr(8);
     put_rect(wantp, mkrect(0, 0, 600, 800));
     CHECK_EQ(call_trap(0xAA27, 'L', "L", wantp), main_gd);
@@ -2174,7 +2084,6 @@ static void test_devices_and_gray(void) {
     wr_rect(deref(gd32) + 34, mkrect(0, 0, 600, 800));
     CHECK_EQ(call_trap(0xAA27, 'L', "L", 0), main_gd);
 
-    /* GetGray maps a mid grey between the background and foreground colours. */
     uint32_t gd1 = call_trap(0xAA2F, 'L', "WL", 7, 1);
     uint32_t gd4 = call_trap(0xAA2F, 'L', "WL", 8, 4);
     uint32_t gd16 = call_trap(0xAA2F, 'L', "WL", 9, 16);
@@ -2211,14 +2120,12 @@ static void test_devices_and_gray(void) {
     CHECK_EQ(RD16(fgp + 2), 0x7F7F);
     CHECK_EQ(RD16(fgp + 4), 0x7F7F);
     CHECK_EQ(sel_trap(0xAAA2, 0x0C19, 'B', "LLL", gd32, bgp, 0), 0);
-    /* A null GDHandle uses the current GDevice. */
     call_trap(0xAA31, 'V', "L", gd32);
     WR16(fgp, 0xFFFF); WR16(fgp + 2, 0xFFFF); WR16(fgp + 4, 0xFFFF);
     CHECK_EQ(sel_trap(0xAAA2, 0x0C19, 'B', "LLL", 0, bgp, fgp), 1);
     CHECK_EQ(RD16(fgp), 0x7F7F);
     call_trap(0xAA31, 'V', "L", main_gd);
 
-    /* Change notifications accept live handles and null. */
     qd_ext_sel(0x07, 'V', "L", ct32);
     qd_ext_sel(0x07, 'V', "L", 0);
     qd_ext_sel(0x08, 'V', "L", 0);
@@ -2227,12 +2134,10 @@ static void test_devices_and_gray(void) {
     qd_ext_sel(0x0A, 'V', "L", main_gd);
     qd_ext_sel(0x0A, 'V', "L", 0);
 
-    /* Disposing the main device is a no-op. */
     call_trap(0xAA30, 'V', "L", main_gd);
     CHECK(mm_handle_size(main_gd) > 0);
     CHECK_EQ(call_trap(0xAA2A, 'L', ""), main_gd);
 
-    /* A basic (non-colour) port gets a new colour table seed too. */
     uint32_t saved_port = qd_port();
     uint32_t bport = mm_new_ptr(PORT_SIZE + 16);
     call_trap(0xA86D, 'V', "L", bport);
@@ -2274,7 +2179,7 @@ static void test_cursors(void) {
     Point m = plat_mouse();
     CHECK_EQ(m.v, 300);
     CHECK_EQ(m.h, 400);
-    call_trap(0xA850, 'V', ""); /* InitCursor */
+    call_trap(0xA850, 'V', "");
     Rect r = rd_rect(LM_CrsrRect);
     CHECK(r.top == 299 && r.left == 399 && r.bottom == 315 && r.right == 415);
     uint32_t curh = RD32(LM_TheCrsr);
@@ -2294,7 +2199,6 @@ static void test_cursors(void) {
     CHECK_EQ(RD16(deref(arrow) + 32), 0xC000);
     Point ahot = rd_pt(deref(arrow) + 64);
     CHECK(ahot.v == 1 && ahot.h == 1);
-    /* Standard system cursors are always available even with no CURS resources embedded. */
     uint32_t std_cursors[4];
     for (int i = 0; i < 4; i++) {
         int16_t id = (int16_t)(i + 1);
@@ -2308,18 +2212,18 @@ static void test_cursors(void) {
     }
     CHECK_EQ(call_trap(0xA9B9, 'L', "W", 128), arrow);
     CHECK_EQ(call_trap(0xA9B9, 'L', "W", 129), 0);
-    CHECK_EQ(call_trap(0xAA1B, 'L', "W", 128), 0); /* GetCCursor, empty resource fork */
+    CHECK_EQ(call_trap(0xAA1B, 'L', "W", 128), 0);
 
-    call_trap(0xA852, 'V', ""); /* HideCursor */
+    call_trap(0xA852, 'V', "");
     CHECK(rect_empty(rd_rect(LM_CrsrRect)));
     call_trap(0xA852, 'V', "");
-    call_trap(0xA853, 'V', ""); /* ShowCursor once: still hidden one level down */
+    call_trap(0xA853, 'V', "");
     CHECK(rect_empty(rd_rect(LM_CrsrRect)));
     call_trap(0xA853, 'V', "");
     r = rd_rect(LM_CrsrRect);
     CHECK(r.top == 299 && r.left == 399 && r.bottom == 315 && r.right == 415);
 
-    call_trap(0xA856, 'V', ""); /* ObscureCursor */
+    call_trap(0xA856, 'V', "");
     CHECK(rect_empty(rd_rect(LM_CrsrRect)));
     call_trap(0xA850, 'V', "");
     r = rd_rect(LM_CrsrRect);
@@ -2337,7 +2241,7 @@ static void test_cursors(void) {
     WR16(cdata + 32, 0xFFFF);
     WR16(cdata + 64, 3);
     WR16(cdata + 66, 5);
-    call_trap(0xA851, 'V', "L", cdata); /* SetCursor */
+    call_trap(0xA851, 'V', "L", cdata);
     cp = deref(RD32(LM_TheCrsr));
     CHECK_EQ(RD16(cp), 0xFFFF);
     CHECK_EQ(RD16(cp + 32), 0xFFFF);
@@ -2349,14 +2253,12 @@ static void test_cursors(void) {
     uint32_t cc_hot = mm_new_handle(88);
     memset(mem + deref(cc_hot), 0, 88);
     wr_pt(deref(cc_hot) + 84, (Point){2, 7});
-    call_trap(0xAA1C, 'V', "L", cc_hot); /* SetCCursor */
+    call_trap(0xAA1C, 'V', "L", cc_hot);
     r = rd_rect(LM_CrsrRect);
     CHECK(r.top == 298 && r.left == 393 && r.bottom == 314 && r.right == 409);
-    /* SetCursor replaces the cursor and forgets the colour cursor. */
     call_trap(0xA851, 'V', "L", cdata);
     r = rd_rect(LM_CrsrRect);
     CHECK(r.top == 297 && r.left == 395 && r.bottom == 313 && r.right == 411);
-    /* cc_hot is no longer current: disposing it frees the handle without a refresh. */
     call_trap(0xAA26, 'V', "L", cc_hot);
     CHECK_EQ(mm_handle_size(cc_hot), 0);
     r = rd_rect(LM_CrsrRect);
@@ -2365,14 +2267,14 @@ static void test_cursors(void) {
     uint32_t cc_bad = mm_new_handle(88);
     memset(mem + deref(cc_bad), 0, 88);
     wr_pt(deref(cc_bad) + 84, (Point){20, 30});
-    call_trap(0xAA1C, 'V', "L", cc_bad); /* invalid CCrsr hot spot falls back to the Cursor's */
+    call_trap(0xAA1C, 'V', "L", cc_bad);
     r = rd_rect(LM_CrsrRect);
     CHECK(r.top == 297 && r.left == 395 && r.bottom == 313 && r.right == 411);
-    call_trap(0xAA26, 'V', "L", cc_bad); /* current: clears the colour cursor, no refresh */
+    call_trap(0xAA26, 'V', "L", cc_bad);
     CHECK_EQ(mm_handle_size(cc_bad), 0);
     r = rd_rect(LM_CrsrRect);
     CHECK(r.top == 297 && r.left == 395 && r.bottom == 313 && r.right == 411);
-    call_trap(0xAA1D, 'V', ""); /* AllocCursor refreshes from the base Cursor hot spot */
+    call_trap(0xAA1D, 'V', "");
     r = rd_rect(LM_CrsrRect);
     CHECK(r.top == 297 && r.left == 395 && r.bottom == 313 && r.right == 411);
     CHECK(RD32(LM_TheCrsr) != 0);
@@ -2389,7 +2291,7 @@ static void test_cursors(void) {
     CHECK(r.top == 296 && r.left == 394 && r.bottom == 312 && r.right == 410);
     call_trap(0xAA26, 'V', "L", 0);
 
-    call_trap(0xA850, 'V', ""); /* InitCursor restores the arrow definition */
+    call_trap(0xA850, 'V', "");
     r = rd_rect(LM_CrsrRect);
     CHECK(r.top == 299 && r.left == 399 && r.bottom == 315 && r.right == 415);
     cp = deref(RD32(LM_TheCrsr));
@@ -2417,7 +2319,6 @@ static void test_pixpat_and_modes(void) {
     call_trap(0xAA15, 'V', "L", bk_white);
     call_trap(0xA89E, 'V', "");
 
-    /* NewPixPat: a fresh colour PixPat of type 1 with 50% gray pat1Data. */
     uint32_t pp = call_trap(0xAA07, 'L', "");
     CHECK(pp != 0 && deref(pp) != 0);
     CHECK_EQ(mm_handle_size(pp), 28);
@@ -2445,7 +2346,6 @@ static void test_pixpat_and_modes(void) {
     CHECK_EQ(RD16(ppb + 14), 0);
     for (int i = 0; i < 8; i++) CHECK_EQ(RD8(ppb + 20 + (uint32_t)i), (i & 1) ? 0x55 : 0xAA);
 
-    /* MakeRGBPat turns it into a type 2 dither pattern with a 6-byte RGBColor map. */
     call_trap(0xAA0D, 'V', "LL", pp, fg_green);
     CHECK_EQ(RD16(ppb), 2);
     for (int i = 0; i < 8; i++) CHECK_EQ(RD8(ppb + 20 + (uint32_t)i), 0);
@@ -2457,11 +2357,10 @@ static void test_pixpat_and_modes(void) {
     maph = RD32(ppb + 2);
     CHECK(maph != 0 && mm_handle_size(maph) == 6);
     for (int i = 0; i < 6; i++) CHECK_EQ(RD8(deref(maph) + (uint32_t)i), 0);
-    call_trap(0xAA08, 'V', "L", pp); /* DisposePixPat */
+    call_trap(0xAA08, 'V', "L", pp);
     CHECK_EQ(mm_handle_size(pp), 0);
     CHECK_EQ(mm_handle_size(maph), 0);
 
-    /* PenPixPat / BackPixPat install pixpats on the port; restore the originals before disposal. */
     uint32_t orig_pn = RD32(port + CPORT_PNPIXPAT);
     uint32_t orig_bk = RD32(port + CPORT_BKPIXPAT);
     CHECK(orig_pn != 0 && orig_bk != 0);
@@ -2478,7 +2377,6 @@ static void test_pixpat_and_modes(void) {
     CHECK_EQ(RD32(port + CPORT_PNPIXPAT), orig_pn);
     CHECK_EQ(RD32(port + CPORT_BKPIXPAT), orig_bk);
 
-    /* OpColor / HiliteColor update the port's GrafVars. */
     uint32_t gvh = RD32(port + 8);
     uint32_t gv = gvh ? deref(gvh) : 0;
     CHECK(gv != 0);
@@ -2491,7 +2389,6 @@ static void test_pixpat_and_modes(void) {
     call_trap(0xAA22, 'V', "L", hil_blue);
     CHECK_EQ(rgb_from_mac(gv + 6), 0x0000FF);
 
-    /* Colour fills use the same fg/bk context: black on white is an exact copy. */
     fill_port_rgb(port, 0xFFFFFF);
     uint32_t rfill = put_rect(mm_new_ptr(8), mkrect(0, 0, 4, 4));
     call_trap(0xAA0E, 'V', "LL", rfill, ppg);
@@ -2508,8 +2405,7 @@ static void test_pixpat_and_modes(void) {
     CHECK_EQ(get_rgb_pixel(port, 1, 5), 0x0000FF);
     CHECK_EQ(get_rgb_pixel(port, 4, 4), 0xFFFFFF);
 
-    /* PenSize / PenMode / PenNormal. */
-    call_trap(0xA89B, 'V', "WW", 3, 5); /* PenSize(width, height) */
+    call_trap(0xA89B, 'V', "WW", 3, 5);
     CHECK_EQ(RD32(port + PORT_PNSIZE), 0x00050003u);
     call_trap(0xA89C, 'V', "W", 50);
     CHECK_EQ(RD16(port + PORT_PNMODE), 50);
@@ -2520,7 +2416,6 @@ static void test_pixpat_and_modes(void) {
     CHECK(pnpp != 0 && deref(pnpp) != 0 && RD16(deref(pnpp)) == 0);
     for (int i = 0; i < 8; i++) CHECK_EQ(RD8(deref(pnpp) + 20 + (uint32_t)i), 0xFF);
 
-    /* A source mode used as a pattern mode acts as its pattern counterpart: PenMode 0 copies the pattern. */
     fill_port_rgb(port, 0xFFFFFF);
     call_trap(0xAA0A, 'V', "L", ppg);
     call_trap(0xA89C, 'V', "W", 0);
@@ -2529,17 +2424,15 @@ static void test_pixpat_and_modes(void) {
     call_trap(0xAA0A, 'V', "L", orig_pn);
     call_trap(0xA89E, 'V', "");
 
-    /* PenMode 32 blend uses the OpColor weights on a colour port. */
     fill_port_rgb(port, 0x000000);
     call_trap(0xAA0A, 'V', "L", ppw);
     call_trap(0xA89C, 'V', "W", 32);
     uint32_t rblend = put_rect(mm_new_ptr(8), mkrect(0, 0, 4, 4));
-    call_trap(0xA8A2, 'V', "L", rblend); /* PaintRect */
+    call_trap(0xA8A2, 'V', "L", rblend);
     CHECK_EQ(get_rgb_pixel(port, 1, 1), 0x804000u);
     call_trap(0xAA0A, 'V', "L", orig_pn);
     call_trap(0xA89E, 'V', "");
 
-    /* PenMode 50 (hilite) swaps background and highlight colours. */
     uint8_t old_hilite_mode = RD8(LM_HiliteMode);
     WR8(LM_HiliteMode, 0);
     fill_port_rgb(port, 0xFFFFFF);
@@ -2594,27 +2487,27 @@ static void test_pict_colour_roundtrip(void) {
     call_trap(0xAA0D, 'V', "LL", ppgreen, col_green);
     Rect frame = mkrect(0, 0, 16, 16);
     uint32_t framep = put_rect(mm_new_ptr(8), frame);
-    uint32_t pic = call_trap(0xA8F3, 'L', "L", framep); /* OpenPicture */
+    uint32_t pic = call_trap(0xA8F3, 'L', "L", framep);
     CHECK(pic != 0 && qd_pict_recording());
 
-    call_trap(0xAA22, 'V', "L", col_blue); /* HiliteColor(blue) */
+    call_trap(0xAA22, 'V', "L", col_blue);
     uint32_t wcp = mm_new_ptr(6);
     WR16(wcp, 0x8000); WR16(wcp + 2, 0x4000); WR16(wcp + 4, 0);
-    call_trap(0xAA21, 'V', "L", wcp); /* OpColor weights */
+    call_trap(0xAA21, 'V', "L", wcp);
     uint32_t r1 = put_rect(mm_new_ptr(8), mkrect(0, 0, 4, 4));
     call_trap(0xA89C, 'V', "W", 50);
-    call_trap(0xA8A2, 'V', "L", r1); /* PaintRect */
+    call_trap(0xA8A2, 'V', "L", r1);
     call_trap(0xAA15, 'V', "L", bg_black);
     uint32_t r2 = put_rect(mm_new_ptr(8), mkrect(4, 0, 8, 4));
-    call_trap(0xA8A3, 'V', "L", r2); /* EraseRect */
+    call_trap(0xA8A3, 'V', "L", r2);
     call_trap(0xAA14, 'V', "L", fg_white);
     call_trap(0xA89C, 'V', "W", 32);
-    call_trap(0xA8A2, 'V', "L", r2); /* PaintRect blend */
+    call_trap(0xA8A2, 'V', "L", r2);
     call_trap(0xAA14, 'V', "L", fg_black);
     call_trap(0xAA15, 'V', "L", bg_white);
     uint32_t r3 = put_rect(mm_new_ptr(8), mkrect(8, 0, 12, 4));
-    call_trap(0xAA0E, 'V', "LL", r3, ppgreen); /* FillCRect with a colour Pattern */
-    call_trap(0xA8F4, 'V', ""); /* ClosePicture */
+    call_trap(0xAA0E, 'V', "LL", r3, ppgreen);
+    call_trap(0xA8F4, 'V', "");
     CHECK(!qd_pict_recording());
 
     uint32_t hp = deref(pic);
@@ -2655,14 +2548,14 @@ static void test_pict_colour_roundtrip(void) {
     call_trap(0xAA15, 'V', "L", bg_white);
     call_trap(0xA89E, 'V', "");
     uint32_t dstp = put_rect(mm_new_ptr(8), frame);
-    call_trap(0xA8F6, 'V', "LL", pic, dstp); /* DrawPicture */
+    call_trap(0xA8F6, 'V', "LL", pic, dstp);
     CHECK_EQ(get_rgb_pixel(play_port, 1, 1), 0x0000FF);
     CHECK_EQ(get_rgb_pixel(play_port, 1, 5), 0x804000u);
     CHECK_EQ(get_rgb_pixel(play_port, 1, 9), 0x00FF00);
     CHECK_EQ(get_rgb_pixel(play_port, 10, 10), 0xFFFFFF);
     CHECK_EQ(get_rgb_pixel(play_port, 5, 9), 0xFFFFFF);
 
-    call_trap(0xA8F5, 'V', "L", pic); /* KillPicture */
+    call_trap(0xA8F5, 'V', "L", pic);
     call_trap(0xAA08, 'V', "L", ppgreen);
     dispose_gworld(play_port);
     dispose_gworld(port);
@@ -2743,7 +2636,6 @@ static void test_picture_utilities(void) {
     static const uint32_t pal5[5] = {0x0000FF, 0x00FF00, 0xFF0000, 0x000000, 0xFFFFFF};
     static const uint32_t ctab5[5] = {0x0000FF, 0x00FF00, 0xFF0000, 0x000000, 0x000000};
 
-    /* GetPictInfo: colours, palette, comments and fonts. */
     CHECK_EQ(pu_get_pict_info(fixture, info, 0x0F, 4, 0, 0), 0);
     CHECK_EQ(RD16(info + 0), 0);
     CHECK_EQ(RD32(info + 2), 3);
@@ -2762,7 +2654,6 @@ static void test_picture_utilities(void) {
     check_pu_font(info);
     pu_free_info(info);
 
-    /* verb 0x1F suppresses black and white from colour selection. */
     CHECK_EQ(pu_get_pict_info(fixture, info, 0x1F, 4, 0, 0), 0);
     CHECK_EQ(RD32(info + 2), 3);
     check_palette_entries(RD32(info + 6), 3, pal3);
@@ -2771,7 +2662,6 @@ static void test_picture_utilities(void) {
     check_pu_font(info);
     pu_free_info(info);
 
-    /* verb 0x13: colours and palette with black/white suppressed; no comments or fonts. */
     CHECK_EQ(pu_get_pict_info(fixture, info, 0x13, 5, 0, 0), 0);
     CHECK_EQ(RD32(info + 2), 3);
     check_ctab_entries(RD32(info + 10), 5, ctab5);
@@ -2784,7 +2674,6 @@ static void test_picture_utilities(void) {
     CHECK_EQ(RD32(info + 92), 0);
     pu_free_info(info);
 
-    /* verb 0x03: colours and palette; black and white fill the remaining palette slots. */
     CHECK_EQ(pu_get_pict_info(fixture, info, 0x03, 5, 0, 0), 0);
     check_ctab_entries(RD32(info + 10), 5, ctab5);
     check_palette_entries(RD32(info + 6), 5, pal5);
@@ -2792,7 +2681,6 @@ static void test_picture_utilities(void) {
     CHECK_EQ(RD32(info + 84), 0);
     pu_free_info(info);
 
-    /* Median pick (pick = 2) orders by luminance: blue, red, green. */
     CHECK_EQ(pu_get_pict_info(fixture, info, 0x03, 3, 2, 0), 0);
     static const uint32_t med3[3] = {0x0000FF, 0xFF0000, 0x00FF00};
     check_palette_entries(RD32(info + 6), 3, med3);
@@ -2804,7 +2692,6 @@ static void test_picture_utilities(void) {
     check_ctab_entries(RD32(info + 10), 2, med2);
     pu_free_info(info);
 
-    /* A small text-only picture with a named font. */
     uint32_t smallpic = make_pu_small_font_pict();
     CHECK_EQ(pu_get_pict_info(smallpic, info, 0x0C, 0, 0, 0), 0);
     CHECK_EQ(RD32(info + 2), 2);
@@ -2838,7 +2725,6 @@ static void test_picture_utilities(void) {
     pu_free_info(info);
     CHECK_EQ(pu_get_pict_info(smallpic, info, 0x0F, 0, 0, 0), colorsRequestedErr);
 
-    /* A 1-bit BitsRect picture. */
     uint32_t bitspic = make_pu_bits_pict();
     CHECK_EQ(pu_get_pict_info(bitspic, info, 0x03, 1, 0, 0), 0);
     CHECK_EQ(RD32(info + 2), 1);
@@ -2857,7 +2743,6 @@ static void test_picture_utilities(void) {
     CHECK_EQ(RD32(info + 84), 0);
     pu_free_info(info);
 
-    /* GetPixMapInfo on a 4x4 32-bit GWorld. */
     uint32_t out = mm_new_ptr(4), rp = mm_new_ptr(8);
     put_rect(rp, mkrect(0, 0, 4, 4));
     CHECK_EQ(new_gworld(out, 32, rp, 0, 0, 0), 0);
@@ -2888,7 +2773,6 @@ static void test_picture_utilities(void) {
     check_ctab_entries(RD32(info + 10), 4, ctab_cp);
     pu_free_info(info);
 
-    /* NewPictInfo / RecordPictInfo / RecordPixMapInfo / RetrievePictInfo merge surveys. */
     uint32_t idp = mm_new_ptr(4);
     WR32(idp, 0);
     CHECK_EQ(pu_new_pict_info(idp, 0x1F, 4, 0, 0), 0);
@@ -2919,7 +2803,6 @@ static void test_picture_utilities(void) {
     CHECK_EQ(pu_dispose_pict_info(id), 0);
     CHECK_EQ(pu_dispose_pict_info(id), pictInfoIDErr);
 
-    /* Parameter and data errors. */
     CHECK_EQ(pu_get_pict_info(fixture, info, 0x0F, 4, 0, 1), pictInfoVersionErr);
     CHECK_EQ(pu_get_pict_info(fixture, info, 0x20, 4, 0, 0), pictInfoVerbErr);
     CHECK_EQ(pu_get_pict_info(fixture, info, 0x03, 0, 0, 0), colorsRequestedErr);
@@ -2953,7 +2836,6 @@ static void test_picture_utilities(void) {
     mm_dispose_handle(emptyh3);
     CHECK_EQ(pu_dispose_pict_info(errslot), 0);
 
-    /* Eight concurrent PictInfo IDs; the ninth fails with memFullErr. */
     uint32_t ids[8];
     uint32_t slotp = mm_new_ptr(4);
     for (int i = 0; i < 8; i++) {
@@ -2978,7 +2860,6 @@ static void test_picture_utilities(void) {
 }
 
 #if RT_CPU_PPC
-/* Call one PowerPC import by name, with the same argument letters as call_trap. */
 static int import_index(const char *name) {
     for (int i = 0; i < rt_import_count; i++)
         if (strcmp(rt_import_names[i], name) == 0) return i;
@@ -3019,7 +2900,7 @@ static void ppc_test_gworld(void) {
     uint32_t out = mm_new_ptr(4), rp = mm_new_ptr(8), gportp = mm_new_ptr(4), ggdhp = mm_new_ptr(4);
     uint32_t rgbp = mm_new_ptr(6);
     static const int depths[] = {1, 2, 4, 8, 16, 32};
-    put_rect(rp, mkrect(5, 7, 21, 39)); /* 32 x 16, nonzero origin */
+    put_rect(rp, mkrect(5, 7, 21, 39));
     for (int i = 0; i < 6; i++) {
         int d = depths[i];
         WR32(out, 0);
@@ -3087,7 +2968,6 @@ static void ppc_test_gworld(void) {
     CHECK_EQ(import_call("GetPixelsState", 'L', "L", flags_pm), 0xC0u);
     import_call("DisposeGWorld", 'V', "L", flags_port);
 
-    /* UpdateGWorld reallocation, clip and depth conversion. */
     uint32_t uout = mm_new_ptr(4), urp = mm_new_ptr(8);
     put_rect(urp, mkrect(0, 0, 8, 8));
     WR32(uout, 0);
@@ -3124,7 +3004,6 @@ static void ppc_test_gworld(void) {
     CHECK_EQ(rgb_from_mac(rgbp), 0x000000u);
     import_call("DisposeGWorld", 'V', "L", uport);
 
-    /* Screen buffers. */
     put_rect(urp, mkrect(0, 0, 16, 32));
     uint32_t gd_out = mm_new_ptr(4), pm_out = mm_new_ptr(4);
     WR32(gd_out, 0); WR32(pm_out, 0);
@@ -3212,7 +3091,6 @@ static void ppc_test_colour_and_shapes(void) {
             if (get_rgb_pixel(port, x, y) != 0xFFFFFFu) oval_border++;
     CHECK(oval_border > 0);
 
-    /* PixPat creation, colour pattern conversion and copying. */
     uint32_t pp = import_call("NewPixPat", 'L', "");
     CHECK(pp != 0 && deref(pp) != 0);
     CHECK_EQ(mm_handle_size(pp), 28u);
@@ -3232,7 +3110,6 @@ static void ppc_test_colour_and_shapes(void) {
     import_call("DisposePixPat", 'V', "L", ppcopy);
     CHECK_EQ(mm_handle_size(ppcopy), 0u);
 
-    /* PenPixPat / BackPixPat install pixpats on the port. */
     uint32_t orig_pn = RD32(port + CPORT_PNPIXPAT), orig_bk = RD32(port + CPORT_BKPIXPAT);
     CHECK(orig_pn != 0 && orig_bk != 0);
     uint32_t ppg = import_call("NewPixPat", 'L', "");
@@ -3248,7 +3125,6 @@ static void ppc_test_colour_and_shapes(void) {
     CHECK_EQ(RD32(port + CPORT_PNPIXPAT), orig_pn);
     CHECK_EQ(RD32(port + CPORT_BKPIXPAT), orig_bk);
 
-    /* Colour pattern fills. */
     fill_port_rgb(port, 0xFFFFFF);
     put_rect(r, mkrect(0, 0, 4, 4));
     import_call("FillCRect", 'V', "LL", r, ppg);
@@ -3312,7 +3188,6 @@ static void ppc_test_colour_and_shapes(void) {
     put_rect(r, mkrect(0, 0, 10, 10));
     import_call("FrameRoundRect", 'V', "LWW", r, 6, 6);
 
-    /* OpColor / HiliteColor and pen modes. */
     uint32_t gv = deref(RD32(port + 8));
     CHECK(gv != 0);
     WR16(q, 0x8000); WR16(q + 2, 0x4000); WR16(q + 4, 0);
@@ -3347,9 +3222,8 @@ static void ppc_test_colour_and_shapes(void) {
     WR8(LM_HiliteMode, old_hilite_mode);
     import_call("PenNormal", 'V', "");
     put_rect(r, mkrect(0, 4, 4, 8));
-    import_call("PaintRect", 'V', "L", r); /* background after the swap */
+    import_call("PaintRect", 'V', "L", r);
 
-    /* PenMode 0 acts as patCopy, and a pixel pattern ignores fg/bk. */
     fill_port_rgb(port, 0xFFFFFF);
     put_rect(r, mkrect(0, 0, 4, 4));
     import_call("PenPixPat", 'V', "L", ppg);
@@ -3375,7 +3249,7 @@ static void ppc_test_colour_and_shapes(void) {
 static void ppc_test_geometry(void) {
     uint32_t main_gd = import_call("GetMainDevice", 'L', "");
     uint32_t out = mm_new_ptr(4), rp = mm_new_ptr(8);
-    put_rect(rp, mkrect(2, 4, 10, 20)); /* v 2..10, h 4..20: 16 x 8 */
+    put_rect(rp, mkrect(2, 4, 10, 20));
     WR32(out, 0);
     CHECK_EQ((int16_t)import_call("NewGWorld", 'W', "LWLLLL", out, 32, rp, 0, 0, 0), 0);
     uint32_t port = RD32(out);
@@ -3428,7 +3302,6 @@ static void ppc_test_geometry(void) {
     CHECK_EQ(q.h, 2);
     import_call("DisposeGWorld", 'V', "L", port);
 
-    /* Point and rectangle helpers. */
     uint32_t p1 = mm_new_ptr(4), r1 = mm_new_ptr(8), r2 = mm_new_ptr(8), r3 = mm_new_ptr(8);
     wr_pt(p1, (Point){5, 10});
     import_call("AddPt", 'V', "LL", (uint32_t)pt_to_l((Point){2, 5}), p1);
@@ -3476,7 +3349,6 @@ static void ppc_test_geometry(void) {
     rr = rd_rect(r2);
     CHECK(rr.top == 0 && rr.left == 0 && rr.bottom == 6 && rr.right == 6);
 
-    /* Regions. */
     uint32_t rgn = import_call("NewRgn", 'L', "");
     CHECK(rgn != 0 && deref(rgn) != 0);
     import_call("SetRectRgn", 'V', "LWWWW", rgn, 17, 16, 25, 24);
@@ -3525,7 +3397,6 @@ static void ppc_test_geometry(void) {
     CHECK_EQ(import_call("PtInRgn", 'B', "LL", (uint32_t)pt_to_l((Point){7, 7}), d), 0u);
     CHECK_EQ(import_call("PtInRgn", 'B', "LL", (uint32_t)pt_to_l((Point){12, 12}), d), 1u);
 
-    /* BitMapToRegion. */
     uint32_t bpix = mm_new_ptr(32);
     memset(mem + bpix, 0, 32);
     for (int y = 3; y < 7; y++)
@@ -3537,7 +3408,6 @@ static void ppc_test_geometry(void) {
     CHECK(bb.top == 3 && bb.left == 2 && bb.bottom == 7 && bb.right == 6);
     CHECK_EQ((int16_t)import_call("BitMapToRegion", 'W', "LL", bmrgn, 0), paramErr);
 
-    /* Mapping and scaling. */
     uint32_t srcp = put_rect(mm_new_ptr(8), mkrect(0, 0, 10, 20));
     uint32_t dstp = put_rect(mm_new_ptr(8), mkrect(0, 0, 20, 40));
     wr_pt(p1, (Point){5, 10});
@@ -3560,7 +3430,6 @@ static void ppc_test_geometry(void) {
     bb = rgn_bbox(maprgn);
     CHECK(bb.top == 4 && bb.left == 8 && bb.bottom == 12 && bb.right == 20);
 
-    /* Basic port with SetPortBits. */
     uint32_t savedp = mm_new_ptr(4);
     import_call("GetPort", 'V', "L", savedp);
     uint32_t saved_port = RD32(savedp);
@@ -3622,7 +3491,6 @@ static void ppc_test_cursors(void) {
     CHECK_EQ(RD16(deref(arrow) + 32), 0xC000u);
     Point ahot = rd_pt(deref(arrow) + 64);
     CHECK(ahot.v == 1 && ahot.h == 1);
-    /* Standard system cursors are always available even with no CURS resources embedded. */
     uint32_t std_cursors[4];
     for (int i = 0; i < 4; i++) {
         int16_t id = (int16_t)(i + 1);
@@ -3817,7 +3685,6 @@ static void ppc_test_text_and_std(void) {
     import_call("BackPat", 'V', "L", patp);
     import_call("PenNormal", 'V', "");
 
-    /* Text state and measurement. */
     import_call("TextFont", 'V', "W", 3);
     import_call("TextSize", 'V', "W", 12);
     import_call("TextFace", 'V', "W", 0);
@@ -3919,7 +3786,6 @@ static void ppc_test_text_and_std(void) {
     CHECK_EQ((int)(int16_t)ptw, basew * 2);
     PX_WR8(tail, t0); PX_WR8(tail + 1, t1);
 
-    /* StdBits / CopyBits / CopyMask / CopyDeepMask and ScrollRect. */
     import_call("RGBForeColor", 'V', "L", fg_red);
     import_call("RGBBackColor", 'V', "L", bg_blue);
     import_call("PenNormal", 'V', "");
@@ -3971,7 +3837,6 @@ static void ppc_test_text_and_std(void) {
     CHECK_EQ(get_rgb_pixel(port, 3, 1), 0xFF0000u);
     import_call("DisposeRgn", 'V', "L", upd);
 
-    /* Pictures recorded and played back through the PPC bridges. */
     import_call("RGBForeColor", 'V', "L", fg_red);
     import_call("RGBBackColor", 'V', "L", bg_blue);
     import_call("PenNormal", 'V', "");
@@ -4257,7 +4122,7 @@ static void ppc_test_devices(void) {
     CHECK_EQ((int16_t)import_call("NewGWorld", 'W', "LWLLLL", out, 8, rp, 0, 0, 0), 0);
     uint32_t port8 = RD32(out);
     import_call("SetGWorld", 'V', "LL", port8, main_gd);
-    uint32_t seed1 = import_call("GetCTSeed", 'L', "");      /* unique, and above the system's own */
+    uint32_t seed1 = import_call("GetCTSeed", 'L', "");
     CHECK(seed1 >= 1024);
     CHECK(import_call("GetCTSeed", 'L', "") > seed1);
     import_call("DisposeGWorld", 'V', "L", port8);
@@ -4590,8 +4455,6 @@ static void test_tetextbox(void) {
 }
 
 static void test_1bit_transparent(void) {
-    /* Transparent mode on a 1-bit surface: pixels equal to the back colour leave the
-     * destination alone; other dark colours draw foreground bits. */
     uint32_t pix = mm_new_ptr(8);
     memset(mem + pix, 0, 8);
     DrawCtx c;
@@ -4617,8 +4480,6 @@ static void test_1bit_transparent(void) {
     mm_dispose_ptr(pix);
 }
 
-/* Two pixel maps whose colour tables have the same seed hold the same colours, whatever the tables
- * say: CopyBits copies their values as they are. Otherwise it looks each colour up. */
 static void test_copybits_between_matching_seeds(void) {
     static const uint32_t rgbs_a[4] = {0xFFFFFF, 0x102030, 0x102030, 0}, rgbs_b[4] = {0xFFFFFF, 0x102030, 0xFF0000, 0};
     uint32_t r = put_rect(mm_new_ptr(8), mkrect(0, 0, 4, 4)), out = mm_new_ptr(4), saved = qd_port();
@@ -4634,7 +4495,7 @@ static void test_copybits_between_matching_seeds(void) {
         Surface s = port_surface(src);
         qd_surface_put_raw(&s, 1, 1, 2);
         set_gworld(dst, 0);
-        call_trap(0xA8EC, 'V', "LLLLWL", src + 2, dst + 2, r, r, 0u, 0);     /* CopyBits */
+        call_trap(0xA8EC, 'V', "LLLLWL", src + 2, dst + 2, r, r, 0u, 0);
         CHECK_EQ(surface_raw(dst, 1, 1), same ? 2 : 1);
         set_gworld(saved, 0);
         dispose_gworld(src);
@@ -4642,7 +4503,6 @@ static void test_copybits_between_matching_seeds(void) {
     }
 }
 
-/* GetCTable finds the program's own 'clut' before the standard tables, and nothing for other IDs. */
 static void test_get_ctable(void) {
     static uint8_t clut[24];
     clut[7] = 1;
@@ -4659,8 +4519,6 @@ static void test_get_ctable(void) {
     CHECK_EQ(RD16(deref(h) + 8 + 8 + 2), 0xAAAA);
 }
 
-/* Black is the last entry of a table that ends in black, even when an earlier entry is black too, so
- * that inverting black text gives the background and not some other colour. */
 static void test_black_is_the_last_entry(void) {
     static const uint32_t rgbs[4] = {0xFFFFFF, 0, 0xFFFF00, 0};
     uint32_t ct = make_ctab_rgbs(rgbs, 4);
@@ -4669,7 +4527,6 @@ static void test_black_is_the_last_entry(void) {
     CHECK_EQ(qd_rgb_to_raw(2, ct, 0xFFFF00), 2);
 }
 
-/* Bit 7 of HiliteMode makes the next inversion a highlight; the other bits do not matter. */
 static void test_hilite_mode_bit(void) {
     uint8_t old = RD8(LM_HiliteMode);
     uint32_t out = mm_new_ptr(4), saved = qd_port(), r = put_rect(mm_new_ptr(8), mkrect(0, 0, 4, 4));
@@ -4678,7 +4535,7 @@ static void test_hilite_mode_bit(void) {
     set_gworld(port, 0);
     fill_port_rgb(port, 0xFFFFFF);
     WR8(LM_HiliteMode, 0x7F);
-    call_trap(0xA8A4, 'V', "L", r);                            /* InvertRect */
+    call_trap(0xA8A4, 'V', "L", r);
     CHECK(get_rgb_pixel(port, 1, 1) != 0);
     CHECK_EQ(RD8(LM_HiliteMode), 0xFF);
     fill_port_rgb(port, 0xFFFFFF);
@@ -4693,11 +4550,9 @@ static void add_resource(uint32_t type, int id, const uint16_t *words, int n) {
     uint32_t h = mm_new_handle((uint32_t)n * 2), name = mm_new_ptr(2);
     for (int i = 0; i < n; i++) WR16(deref(h) + (uint32_t)i * 2, words[i]);
     WR8(name, 0);
-    call_trap(0xA9AB, 'V', "LLWL", h, type, (uint32_t)id, name); /* AddResource */
+    call_trap(0xA9AB, 'V', "LLWL", h, type, (uint32_t)id, name);
 }
 
-/* A font that has no space, as many display fonts do: the space is as wide as the missing symbol
- * but shows nothing, while any other missing character shows the symbol. */
 static void test_font_without_a_space(void) {
     enum { family = 500, fontID = 900 };
     /* first ' ', last '"', 5 wide, 4 high, ascent 3, one word a row; '!' and the symbol have ink */
@@ -4719,7 +4574,6 @@ static void test_font_without_a_space(void) {
     CHECK_EQ(s->gw[' '], 0);
 }
 
-/* A picture that sets no colours draws in black on white, whatever the port's colours are. */
 static void test_picture_starts_in_black(void) {
     uint32_t out = mm_new_ptr(4), rp = mm_new_ptr(8);
     Rect frame = mkrect(0, 0, 8, 8);
@@ -4736,17 +4590,16 @@ static void test_picture_starts_in_black(void) {
     buf_rect(&b, mkrect(2, 2, 6, 6));
     uint32_t pic = buf_finish_pict(&b);
     rgb_to_mac(0xFF0000, rgb);
-    call_trap(0xAA14, 'V', "L", rgb); /* RGBForeColor */
-    call_trap(0xA8F6, 'V', "LL", pic, rp); /* DrawPicture */
+    call_trap(0xAA14, 'V', "L", rgb);
+    call_trap(0xA8F6, 'V', "LL", pic, rp);
     CHECK_EQ(get_rgb_pixel(port, 3, 3), 0x000000);
     CHECK_EQ(get_rgb_pixel(port, 0, 0), 0xFFFFFF);
-    call_trap(0xA8F5, 'V', "L", pic); /* KillPicture */
+    call_trap(0xA8F5, 'V', "L", pic);
     dispose_gworld(port);
     mm_dispose_ptr(rgb); mm_dispose_ptr(out); mm_dispose_ptr(rp);
 }
 
 int main(void) {
-    /* Occupy the low screen area so that the display pages lie past the 24-bit space. */
     px_alloc_screen(LAYOUT_HEAP_START - LAYOUT_SCREEN_BASE);
     screen_w = 800;
     screen_h = 600;

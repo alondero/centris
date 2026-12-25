@@ -1,6 +1,3 @@
-/* Deterministic headless coverage of the File Manager and Resource Manager file forks, built and
- * run against the runtime for both 68k and PowerPC. The test uses a temporary host directory as
- * the Mac volume so every operation is local and repeatable. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,7 +12,6 @@ static int failures;
     if (_a != _b) { fprintf(stderr, "FAIL %s:%d: %s = %lld, expected %lld\n", __FILE__, __LINE__, #a, _a, _b); failures++; } \
 } while (0)
 
-/* ---- generated program stubs --------------------------------------------------------- */
 const FuncEntry rt_functions[] = {{0, NULL}};
 const int rt_function_count = 0;
 const ImageBlob rt_blobs[] = {{0, 0, NULL}};
@@ -26,7 +22,6 @@ const DefEntry rt_defs[] = {{0, 0, 0}};
 const int rt_def_count = 0;
 const uint32_t rt_entry_point = 0;
 
-/* An empty resource map. The end label follows it directly, as in a generated program. */
 #define APP_FORK_SIZE 60
 __asm__(".data\n.global rt_rsrc_fork\n.global rt_rsrc_fork_end\n"
         "rt_rsrc_fork:\n"
@@ -69,7 +64,6 @@ const RtGame rt_game = {
     .init = NULL,
 };
 
-/* ---- trap helpers -------------------------------------------------------------------- */
 static uint32_t call_trap(uint32_t op, char ret, const char *sig, ...) {
     uint32_t save = cpu.a[7];
     va_list ap;
@@ -92,7 +86,6 @@ static uint32_t call_trap(uint32_t op, char ret, const char *sig, ...) {
     return r;
 }
 
-/* Call a parameter-block OS trap (A0 = pb, result in pb+16 and D0). */
 static int16_t call_pb(uint32_t op, uint32_t pb, uint16_t d0) {
     uint32_t saved_a0 = cpu.a[0], saved_d0 = cpu.d[0];
     cpu.a[0] = pb;
@@ -126,7 +119,6 @@ static int16_t call_hl(uint16_t selector, const char *sig, ...) {
     return err;
 }
 
-/* Call a void HighLevelFSDispatch procedure (no Pascal return slot on the stack). */
 static void call_hl_void(uint16_t selector, const char *sig, ...) {
     uint32_t save = cpu.a[7];
     va_list ap;
@@ -182,7 +174,6 @@ static void make_spec_buf(uint32_t spec, int16_t vref, int32_t parID, const char
     c_to_pstr(name, spec + 6);
 }
 
-/* ---- tests --------------------------------------------------------------------------- */
 static void test_old_traps(const char *dir) {
     uint32_t pb = new_buf(128);
     uint32_t name = new_buf(64), name2 = new_buf(64), buf = new_buf(256);
@@ -192,14 +183,14 @@ static void test_old_traps(const char *dir) {
     WR16(pb + 22, (uint16_t)-1);
     put32(mem + pb + 32, FOURCC('T', 'E', 'X', 'T'));
     put32(mem + pb + 36, FOURCC('T', 'E', 'S', 'T'));
-    CHECK_EQ(call_pb(0xA008, pb, 0), 0); /* Create */
+    CHECK_EQ(call_pb(0xA008, pb, 0), 0);
     CHECK(host_exists(dir, "DataFile"));
 
     memset(mem + pb, 0, 128);
     WR32(pb + 18, name);
     WR16(pb + 22, (uint16_t)-1);
     WR8(pb + 27, 3);
-    CHECK_EQ(call_pb(0xA000, pb, 0), 0); /* Open */
+    CHECK_EQ(call_pb(0xA000, pb, 0), 0);
     int ref = (int16_t)RD16(pb + 24);
     CHECK(ref >= 10);
 
@@ -210,68 +201,64 @@ static void test_old_traps(const char *dir) {
     WR16(pb + 44, 1);
     WR32(pb + 46, 0);
     memcpy(mem + buf, "hello world", 11);
-    CHECK_EQ(call_pb(0xA003, pb, 0), 0); /* Write */
+    CHECK_EQ(call_pb(0xA003, pb, 0), 0);
     CHECK_EQ(RD32(pb + 40), 11u);
 
     memset(mem + pb, 0, 128);
     WR16(pb + 24, (uint16_t)ref);
-    CHECK_EQ(call_pb(0xA018, pb, 0), 0); /* GetFPos */
+    CHECK_EQ(call_pb(0xA018, pb, 0), 0);
     CHECK_EQ(RD32(pb + 46), 11u);
     memset(mem + pb, 0, 128);
     WR16(pb + 24, (uint16_t)ref);
     WR16(pb + 44, 1);
     WR32(pb + 46, 6);
-    CHECK_EQ(call_pb(0xA044, pb, 0), 0); /* SetFPos */
+    CHECK_EQ(call_pb(0xA044, pb, 0), 0);
     memset(mem + pb, 0, 128);
     WR16(pb + 24, (uint16_t)ref);
     WR32(pb + 32, buf);
     WR32(pb + 36, 5);
     memset(mem + buf, 0, 16);
-    CHECK_EQ(call_pb(0xA002, pb, 0), 0); /* Read */
+    CHECK_EQ(call_pb(0xA002, pb, 0), 0);
     CHECK_EQ(RD32(pb + 40), 5u);
     CHECK(!memcmp(mem + buf, "world", 5));
 
-    /* A read immediately followed by a write on the same reference (no intervening SetFPos)
-     * must switch the host update stream to output mode. */
     memset(mem + pb, 0, 128);
     WR16(pb + 24, (uint16_t)ref);
     WR32(pb + 32, buf);
     WR32(pb + 36, 2);
     memcpy(mem + buf, "!!", 2);
-    CHECK_EQ(call_pb(0xA003, pb, 0), 0); /* Write */
+    CHECK_EQ(call_pb(0xA003, pb, 0), 0);
     CHECK_EQ(RD32(pb + 40), 2u);
 
     memset(mem + pb, 0, 128);
     WR16(pb + 24, (uint16_t)ref);
-    CHECK_EQ(call_pb(0xA011, pb, 0), 0); /* GetEOF */
+    CHECK_EQ(call_pb(0xA011, pb, 0), 0);
     CHECK_EQ(RD32(pb + 28), 13u);
     memset(mem + pb, 0, 128);
     WR16(pb + 24, (uint16_t)ref);
     WR16(pb + 44, 1);
     WR32(pb + 46, 11);
-    CHECK_EQ(call_pb(0xA044, pb, 0), 0); /* SetFPos */
+    CHECK_EQ(call_pb(0xA044, pb, 0), 0);
     memset(mem + pb, 0, 128);
     WR16(pb + 24, (uint16_t)ref);
     WR32(pb + 32, buf);
     WR32(pb + 36, 2);
     memset(mem + buf, 0, 16);
-    CHECK_EQ(call_pb(0xA002, pb, 0), 0); /* Read */
+    CHECK_EQ(call_pb(0xA002, pb, 0), 0);
     CHECK_EQ(RD32(pb + 40), 2u);
     CHECK(!memcmp(mem + buf, "!!", 2));
     memset(mem + pb, 0, 128);
     WR16(pb + 24, (uint16_t)ref);
     WR32(pb + 28, 5);
-    CHECK_EQ(call_pb(0xA012, pb, 0), 0); /* SetEOF */
+    CHECK_EQ(call_pb(0xA012, pb, 0), 0);
     memset(mem + pb, 0, 128);
     WR16(pb + 24, (uint16_t)ref);
     CHECK_EQ(call_pb(0xA011, pb, 0), 0);
     CHECK_EQ(RD32(pb + 28), 5u);
     memset(mem + pb, 0, 128);
     WR16(pb + 24, (uint16_t)ref);
-    CHECK_EQ(call_pb(0xA001, pb, 0), 0); /* Close */
+    CHECK_EQ(call_pb(0xA001, pb, 0), 0);
 
-    /* A read followed immediately by a write is legal Mac File Manager use. The C stream
-     * underneath needs an explicit positioning call when the direction changes. */
     char rwpath[1024];
     snprintf(rwpath, sizeof rwpath, "%s/ReadWrite", dir);
     FILE *rw = fopen(rwpath, "wb");
@@ -310,23 +297,21 @@ static void test_old_traps(const char *dir) {
     }
     pstr_at(name, "DataFile");
 
-    /* Metadata through the old FileParam trap. */
     memset(mem + pb, 0, 128);
     WR32(pb + 18, name);
     WR16(pb + 22, (uint16_t)-1);
-    CHECK_EQ(call_pb(0xA00C, pb, 0), 0); /* GetFileInfo */
+    CHECK_EQ(call_pb(0xA00C, pb, 0), 0);
     CHECK_EQ(RD32(pb + 32), FOURCC('T', 'E', 'X', 'T'));
     CHECK_EQ(RD32(pb + 36), FOURCC('T', 'E', 'S', 'T'));
     CHECK_EQ(RD32(pb + 54), 5u);
     CHECK_EQ(RD32(pb + 64), 0u);
     CHECK(RD32(pb + 72) != 0);
 
-    /* Resource fork is independent of the data fork. */
     memset(mem + pb, 0, 128);
     WR32(pb + 18, name);
     WR16(pb + 22, (uint16_t)-1);
     WR8(pb + 27, 3);
-    CHECK_EQ(call_pb(0xA00A, pb, 0), 0); /* OpenRF */
+    CHECK_EQ(call_pb(0xA00A, pb, 0), 0);
     int rref = (int16_t)RD16(pb + 24);
     CHECK(rref >= 10);
     memset(mem + pb, 0, 128);
@@ -350,7 +335,6 @@ static void test_old_traps(const char *dir) {
     CHECK_EQ(RD32(pb + 54), 5u);
     CHECK_EQ(RD32(pb + 64), 4u);
 
-    /* SetFileInfo changes Finder metadata. */
     memset(mem + pb, 0, 128);
     WR32(pb + 18, name);
     WR16(pb + 22, (uint16_t)-1);
@@ -364,7 +348,6 @@ static void test_old_traps(const char *dir) {
     CHECK_EQ(RD32(pb + 32), FOURCC('D', 'A', 'T', 'A'));
     CHECK_EQ(RD32(pb + 36), FOURCC('N', 'E', 'W', 'C'));
 
-    /* Rename updates the host name and resources stay attached. */
     pstr_at(name2, "Renamed");
     memset(mem + pb, 0, 128);
     WR32(pb + 18, name);
@@ -379,11 +362,10 @@ static void test_old_traps(const char *dir) {
     CHECK_EQ(call_pb(0xA00C, pb, 0), 0);
     CHECK_EQ(RD32(pb + 64), 4u);
 
-    /* Locked files cannot be deleted. */
     memset(mem + pb, 0, 128);
     WR32(pb + 18, name2);
     WR16(pb + 22, (uint16_t)-1);
-    CHECK_EQ(call_pb(0xA041, pb, 0), 0); /* SetFilLock */
+    CHECK_EQ(call_pb(0xA041, pb, 0), 0);
     memset(mem + pb, 0, 128);
     WR32(pb + 18, name2);
     WR16(pb + 22, (uint16_t)-1);
@@ -391,7 +373,7 @@ static void test_old_traps(const char *dir) {
     memset(mem + pb, 0, 128);
     WR32(pb + 18, name2);
     WR16(pb + 22, (uint16_t)-1);
-    CHECK_EQ(call_pb(0xA042, pb, 0), 0); /* RstFilLock */
+    CHECK_EQ(call_pb(0xA042, pb, 0), 0);
     memset(mem + pb, 0, 128);
     WR32(pb + 18, name2);
     WR16(pb + 22, (uint16_t)-1);
@@ -407,13 +389,12 @@ static void test_hfs_and_fsdispatch(const char *dir) {
     uint32_t spec = new_buf(128), spec2 = new_buf(128);
     uint32_t info = new_buf(32);
 
-    /* A2xx HFS traps: HCreate/HOpen/HGetFInfo/HSetFInfo/HRename/HDelete. */
     pstr_at(name, "HFile");
     memset(mem + pb, 0, 256);
     WR32(pb + 18, name);
     WR16(pb + 22, (uint16_t)-1);
     WR32(pb + 48, 2);
-    CHECK_EQ(call_pb(0xA208, pb, 0), 0); /* HCreate */
+    CHECK_EQ(call_pb(0xA208, pb, 0), 0);
     CHECK(host_exists(dir, "HFile"));
 
     memset(mem + pb, 0, 256);
@@ -421,7 +402,7 @@ static void test_hfs_and_fsdispatch(const char *dir) {
     WR16(pb + 22, (uint16_t)-1);
     WR8(pb + 27, 3);
     WR32(pb + 48, 2);
-    CHECK_EQ(call_pb(0xA200, pb, 0), 0); /* HOpen */
+    CHECK_EQ(call_pb(0xA200, pb, 0), 0);
     int ref = (int16_t)RD16(pb + 24);
     CHECK(ref >= 10);
     memset(mem + pb, 0, 256);
@@ -438,7 +419,7 @@ static void test_hfs_and_fsdispatch(const char *dir) {
     WR32(pb + 18, name);
     WR16(pb + 22, (uint16_t)-1);
     WR32(pb + 48, 2);
-    CHECK_EQ(call_pb(0xA20C, pb, 0), 0); /* HGetFInfo */
+    CHECK_EQ(call_pb(0xA20C, pb, 0), 0);
     CHECK_EQ(RD32(pb + 54), 4u);
     memset(mem + pb, 0, 256);
     WR32(pb + 18, name);
@@ -446,7 +427,7 @@ static void test_hfs_and_fsdispatch(const char *dir) {
     WR32(pb + 48, 2);
     put32(mem + pb + 32, FOURCC('H', 'F', 'S', '!'));
     put32(mem + pb + 36, FOURCC('C', 'R', 'E', 'A'));
-    CHECK_EQ(call_pb(0xA20D, pb, 0), 0); /* HSetFInfo */
+    CHECK_EQ(call_pb(0xA20D, pb, 0), 0);
     memset(mem + pb, 0, 256);
     WR32(pb + 18, name);
     WR16(pb + 22, (uint16_t)-1);
@@ -461,30 +442,27 @@ static void test_hfs_and_fsdispatch(const char *dir) {
     WR16(pb + 22, (uint16_t)-1);
     WR32(pb + 28, name2);
     WR32(pb + 48, 2);
-    CHECK_EQ(call_pb(0xA20B, pb, 0), 0); /* HRename */
+    CHECK_EQ(call_pb(0xA20B, pb, 0), 0);
     CHECK(!host_exists(dir, "HFile"));
     CHECK(host_exists(dir, "HFile2"));
     memset(mem + pb, 0, 256);
     WR32(pb + 18, name2);
     WR16(pb + 22, (uint16_t)-1);
     WR32(pb + 48, 2);
-    CHECK_EQ(call_pb(0xA209, pb, 0), 0); /* HDelete */
+    CHECK_EQ(call_pb(0xA209, pb, 0), 0);
     CHECK(!host_exists(dir, "HFile2"));
 
-    /* PBDirCreate and catalog/file lookups through FSDispatch. */
     pstr_at(name, "Sub");
     WR16(pb + 16, 0);
     for (int i = 0; i < 120; i++) WR8(pb + (uint32_t)i, 0);
     WR32(pb + 18, name);
     WR16(pb + 22, (uint16_t)-1);
     WR32(pb + 48, 2);
-    CHECK_EQ(call_fs(0x06, pb), 0); /* PBDirCreate */
+    CHECK_EQ(call_fs(0x06, pb), 0);
     uint32_t sub_id = RD32(pb + 48);
     CHECK(sub_id > 2);
     CHECK(host_exists(dir, "Sub"));
 
-    /* Enhanced Standard File replies carry a volume reference and the selected file's
-     * parent directory ID, so the embedded FSSpec opens files below the volume root. */
     char selected_path[1024];
     snprintf(selected_path, sizeof selected_path, "%s/Sub/ReplySelected", dir);
     FILE *sf = fopen(selected_path, "wb");
@@ -515,7 +493,7 @@ static void test_hfs_and_fsdispatch(const char *dir) {
     WR16(pb + 22, (uint16_t)-1);
     WR32(pb + 26, 0);
     WR32(pb + 48, sub_id);
-    CHECK_EQ(call_pb(0xA208, pb, 0), 0); /* HCreate in subdirectory */
+    CHECK_EQ(call_pb(0xA208, pb, 0), 0);
     CHECK(host_exists(dir, "Sub/Nested"));
 
     pstr_at(name2, "PlainOpen");
@@ -538,7 +516,6 @@ static void test_hfs_and_fsdispatch(const char *dir) {
     WR16(pb + 24, (uint16_t)ref);
     CHECK_EQ(call_pb(0xA001, pb, 0), 0);
 
-    /* PBHOpenDF selector 0x1A. */
     WR16(pb + 16, 0);
     for (int i = 0; i < 120; i++) WR8(pb + (uint32_t)i, 0);
     WR32(pb + 18, name);
@@ -549,7 +526,6 @@ static void test_hfs_and_fsdispatch(const char *dir) {
     ref = (int16_t)RD16(pb + 24);
     CHECK(ref >= 10);
 
-    /* PBGetFCBInfo selector 0x08. */
     uint32_t fcb = new_buf(128);
     uint32_t fcbname = new_buf(64);
     WR32(fcb + 18, fcbname);
@@ -564,9 +540,8 @@ static void test_hfs_and_fsdispatch(const char *dir) {
     mm_dispose_ptr(fcbname);
     memset(mem + pb, 0, 256);
     WR16(pb + 24, (uint16_t)ref);
-    CHECK_EQ(call_pb(0xA001, pb, 0), 0); /* Close */
+    CHECK_EQ(call_pb(0xA001, pb, 0), 0);
 
-    /* PBGetCatInfo selector 0x09 for a file and a directory. */
     uint32_t cat = new_buf(160), catname = new_buf(64);
     pstr_at(catname, "Nested");
     WR32(cat + 18, catname);
@@ -588,7 +563,6 @@ static void test_hfs_and_fsdispatch(const char *dir) {
     CHECK_EQ(RD32(cat + 48), sub_id);
     CHECK_EQ(RD32(cat + 100), 2u);
 
-    /* PBSetCatInfo updates Finder info and dates. */
     memset(mem + cat, 0, 160);
     WR32(cat + 18, name);
     WR16(cat + 22, (uint16_t)-1);
@@ -615,7 +589,6 @@ static void test_hfs_and_fsdispatch(const char *dir) {
     mm_dispose_ptr(buf);
     mm_dispose_ptr(spec);
 
-    /* Working directories: PBOpenWD/PBGetWDInfo/PBCloseWD. */
     uint32_t wd = new_buf(64);
     WR16(wd + 22, (uint16_t)-1);
     WR16(wd + 26, 0);
@@ -632,7 +605,6 @@ static void test_hfs_and_fsdispatch(const char *dir) {
     CHECK_EQ(RD32(wd + 48), sub_id);
     CHECK_EQ(RD32(wd + 28), 0x1234u);
 
-    /* Files created relative to a working directory. */
     memset(mem + pb, 0, 256);
     WR32(pb + 18, name);
     c_to_pstr("ViaWD", RD32(pb + 18));
@@ -650,7 +622,6 @@ static void test_hfs_and_fsdispatch(const char *dir) {
     CHECK_EQ(call_fs(0x07, wd), rfNumErr);
     mm_dispose_ptr(wd);
 
-    /* PBMakeFSSpec uses ioMisc (offset 28) as the FSSpec pointer. */
     uint32_t pbspec = new_buf(128);
     pstr_at(name, "Nested");
     memset(mem + pb, 0, 256);
@@ -665,7 +636,6 @@ static void test_hfs_and_fsdispatch(const char *dir) {
     CHECK(!strcmp(nm, "Nested"));
     mm_dispose_ptr(pbspec);
 
-    /* HSetVol changes the default directory used by vref 0 / dirID 0. */
     memset(mem + pb, 0, 256);
     WR16(pb + 22, (uint16_t)-1);
     WR32(pb + 48, sub_id);
@@ -680,9 +650,8 @@ static void test_hfs_and_fsdispatch(const char *dir) {
     memset(mem + pb, 0, 256);
     WR16(pb + 22, (uint16_t)-1);
     WR32(pb + 48, 2);
-    CHECK_EQ(call_pb(0xA215, pb, 0), 0); /* restore root as default directory */
+    CHECK_EQ(call_pb(0xA215, pb, 0), 0);
 
-    /* HGetVInfo and old GetVolInfo expose the mounted volume. */
     uint32_t vname = new_buf(64);
     memset(mem + pb, 0, 256);
     WR32(pb + 18, vname);
@@ -695,21 +664,20 @@ static void test_hfs_and_fsdispatch(const char *dir) {
     memset(mem + pb, 0, 256);
     WR32(pb + 18, vname);
     WR16(pb + 22, (uint16_t)-1);
-    CHECK_EQ(call_pb(0xA007, pb, 0), 0); /* old GetVolInfo */
+    CHECK_EQ(call_pb(0xA007, pb, 0), 0);
     pstr_to_c(RD32(pb + 18), nm, sizeof nm);
     CHECK(!strcmp(nm, "Macintosh HD"));
     CHECK_EQ((int16_t)RD16(pb + 22), -1);
 
-    /* Mount/unmount: unknown names fail, and a host directory can be mounted by name. */
     pstr_at(name, "Nope");
     memset(mem + pb, 0, 256);
     WR32(pb + 18, name);
     WR16(pb + 22, 0);
-    CHECK_EQ(call_pb(0xA00F, pb, 0), nsvErr); /* MountVol unknown */
+    CHECK_EQ(call_pb(0xA00F, pb, 0), nsvErr);
     memset(mem + pb, 0, 256);
     WR32(pb + 18, name);
     WR16(pb + 22, 0);
-    CHECK_EQ(call_pb(0xA00E, pb, 0), nsvErr); /* UnmountVol unknown */
+    CHECK_EQ(call_pb(0xA00E, pb, 0), nsvErr);
 
     pstr_at(name, "ExtraVol");
     char extra[1024];
@@ -718,7 +686,7 @@ static void test_hfs_and_fsdispatch(const char *dir) {
     memset(mem + pb, 0, 256);
     WR32(pb + 18, name);
     WR16(pb + 22, 0);
-    CHECK_EQ(call_pb(0xA00F, pb, 0), 0); /* MountVol ExtraVol */
+    CHECK_EQ(call_pb(0xA00F, pb, 0), 0);
     memset(mem + pb, 0, 256);
     WR32(pb + 18, name);
     WR16(pb + 22, 0);
@@ -728,20 +696,18 @@ static void test_hfs_and_fsdispatch(const char *dir) {
     memset(mem + pb, 0, 256);
     WR32(pb + 18, name);
     WR16(pb + 22, 0);
-    CHECK_EQ(call_pb(0xA00E, pb, 0), 0); /* UnmountVol ExtraVol */
+    CHECK_EQ(call_pb(0xA00E, pb, 0), 0);
     memset(mem + pb, 0, 256);
     WR32(pb + 18, name);
     WR16(pb + 22, 0);
     CHECK_EQ(call_pb(0xA007, pb, 0), nsvErr);
 
-    /* Unmount and remount the default volume. */
-    /* HCreateResFile adds a resource map to an existing data fork. */
     pstr_at(name, "ResExisting");
     memset(mem + pb, 0, 256);
     WR32(pb + 18, name);
     WR16(pb + 22, (uint16_t)-1);
     WR32(pb + 48, 2);
-    CHECK_EQ(call_pb(0xA208, pb, 0), 0); /* HCreate */
+    CHECK_EQ(call_pb(0xA208, pb, 0), 0);
     memset(mem + pb, 0, 256);
     WR32(pb + 18, name);
     WR16(pb + 22, (uint16_t)-1);
@@ -759,17 +725,16 @@ static void test_hfs_and_fsdispatch(const char *dir) {
     WR16(pb + 24, (uint16_t)rref0);
     CHECK_EQ(call_pb(0xA001, pb, 0), 0);
     WR16(0xA60, 0);
-    call_trap(0xA81B, 'V', "WLL", (uint32_t)(int16_t)-1, 2, name); /* HCreateResFile */
+    call_trap(0xA81B, 'V', "WLL", (uint32_t)(int16_t)-1, 2, name);
     CHECK_EQ((int16_t)RD16(0xA60), 0);
     CHECK(host_exists(dir, ".ResExisting.rsrc"));
     WR16(0xA60, 0);
-    call_trap(0xA81B, 'V', "WLL", (uint32_t)(int16_t)-1, 2, name); /* existing map -> dupFNErr */
+    call_trap(0xA81B, 'V', "WLL", (uint32_t)(int16_t)-1, 2, name);
     CHECK_EQ((int16_t)RD16(0xA60), dupFNErr);
-    uint16_t rref1 = (uint16_t)call_trap(0xA997, 'W', "L", name); /* OpenResFile */
+    uint16_t rref1 = (uint16_t)call_trap(0xA997, 'W', "L", name);
     CHECK(rref1 >= 2);
     if (rref1 >= 2) call_trap(0xA99A, 'V', "W", (uint32_t)rref1);
 
-    /* HCreateResFile / HOpenResFile honour a non-root directory ID. */
     pstr_at(name, "SubRes");
     WR16(0xA60, 0);
     call_trap(0xA81B, 'V', "WLL", (uint32_t)(int16_t)-1, sub_id, name);
@@ -786,7 +751,7 @@ static void test_hfs_and_fsdispatch(const char *dir) {
     WR16(pb + 22, (uint16_t)-1);
     CHECK_EQ(call_pb(0xA00E, pb, 0), 0);
     memset(mem + pb, 0, 256);
-    CHECK_EQ(call_pb(0xA014, pb, 0), nsvErr); /* GetVol sees no mounted volume */
+    CHECK_EQ(call_pb(0xA014, pb, 0), nsvErr);
     memset(mem + pb, 0, 256);
     WR32(pb + 18, name);
     WR16(pb + 22, 0);
@@ -807,14 +772,12 @@ static void test_highlevel_dispatch(const char *dir) {
     uint32_t spec = new_buf(128), spec2 = new_buf(128), info = new_buf(32), name = new_buf(64), name2 = new_buf(64);
     char nm[256];
 
-    /* FSMakeFSSpec reports a missing target but still fills the record. */
     pstr_at(name, "Fancy");
     CHECK_EQ(call_hl(0x0001, "WLLL", (uint32_t)-1, 2, name, spec), fnfErr);
     CHECK_EQ((int16_t)RD16(spec), -1);
     CHECK_EQ(RD32(spec + 2), 2u);
     pstr_to_c(spec + 6, nm, sizeof nm);
     CHECK(!strcmp(nm, "Fancy"));
-    /* PBMakeFSSpec also reports the missing target with a valid FSSpec. */
     {
         uint32_t pbs = new_buf(128), bs = new_buf(128), nmb = new_buf(64);
         pstr_at(nmb, "Fancy");
@@ -834,7 +797,7 @@ static void test_highlevel_dispatch(const char *dir) {
     CHECK(host_exists(dir, "Fancy"));
 
     uint32_t refp = new_buf(4);
-    CHECK_EQ(call_hl(0x0002, "LWL", spec, 3, refp), 0); /* FSpOpenDF */
+    CHECK_EQ(call_hl(0x0002, "LWL", spec, 3, refp), 0);
     int16_t refnum = (int16_t)RD16(refp);
     CHECK(refnum >= 10);
 
@@ -844,16 +807,15 @@ static void test_highlevel_dispatch(const char *dir) {
     CHECK_EQ(ppc_FSWrite(refnum, buf + 32, buf), 0);
     CHECK_EQ(ppc_FSClose(refnum), 0);
 
-    CHECK_EQ(call_hl(0x0007, "LL", spec, info), 0); /* FSpGetFInfo */
+    CHECK_EQ(call_hl(0x0007, "LL", spec, info), 0);
     CHECK_EQ(get32(mem + info), FOURCC('D', 'A', 'T', 'A'));
     CHECK_EQ(get32(mem + info + 4), FOURCC('T', 'E', 'S', 'T'));
     put32(mem + info, FOURCC('N', 'E', 'W', 'T'));
     put32(mem + info + 4, FOURCC('C', 'R', 'E', 'A'));
-    CHECK_EQ(call_hl(0x0008, "LL", spec, info), 0); /* FSpSetFInfo */
+    CHECK_EQ(call_hl(0x0008, "LL", spec, info), 0);
     CHECK_EQ(call_hl(0x0007, "LL", spec, info), 0);
     CHECK_EQ(get32(mem + info), FOURCC('N', 'E', 'W', 'T'));
 
-    /* FSpOpenRF writes the resource fork without touching the data fork. */
     uint32_t rrefp = new_buf(4);
     CHECK_EQ(call_hl(0x0003, "LWL", spec, 3, rrefp), 0);
     int16_t rref = (int16_t)RD16(rrefp);
@@ -877,13 +839,11 @@ static void test_highlevel_dispatch(const char *dir) {
     CHECK_EQ(RD32(cat + 64), 4u);
     mm_dispose_ptr(cat);
 
-    /* FSpRename. */
     pstr_at(name2, "Fancy2");
     CHECK_EQ(call_hl(0x000B, "LL", spec, name2), 0);
     CHECK(!host_exists(dir, "Fancy"));
     CHECK(host_exists(dir, "Fancy2"));
 
-    /* FSpDirCreate and FSpCatMove. */
     uint32_t spec_dir = new_buf(128);
     pstr_at(name, "Folder");
     CHECK_EQ(call_hl(0x0001, "WLLL", (uint32_t)-1, 2, name, spec_dir), fnfErr);
@@ -893,16 +853,14 @@ static void test_highlevel_dispatch(const char *dir) {
     uint32_t dir_id = RD32(createdp);
     CHECK(dir_id > 2);
 
-    /* FSpCatMove moves a file into the destination directory, keeping its own name. */
     make_spec_buf(spec, -1, 2, "Fancy2");
     make_spec_buf(spec2, -1, 2, "Folder");
     CHECK_EQ(call_hl(0x000C, "LL", spec, spec2), 0);
     CHECK(host_exists(dir, "Folder/Fancy2"));
     CHECK(!host_exists(dir, "Fancy2"));
     make_spec_buf(spec2, -1, 2, "Fancy2");
-    CHECK_EQ(call_hl(0x000C, "LL", spec, spec2), fnfErr); /* destination must be a directory */
+    CHECK_EQ(call_hl(0x000C, "LL", spec, spec2), fnfErr);
 
-    /* FSpSetFLock / FSpRstFLock / FSpDelete. */
     make_spec_buf(spec, -1, (int32_t)dir_id, "Fancy2");
     CHECK_EQ(call_hl(0x0009, "L", spec), 0);
     CHECK_EQ(call_hl(0x0006, "L", spec), fLckdErr);
@@ -910,7 +868,6 @@ static void test_highlevel_dispatch(const char *dir) {
     CHECK_EQ(call_hl(0x0006, "L", spec), 0);
     CHECK(!host_exists(dir, "Folder/Fancy2"));
 
-    /* FSpOpenDF/FSpOpenRF resolve FSSpec parID, not just vRefNum. */
     make_spec_buf(spec, -1, 2, "Same");
     make_spec_buf(spec2, -1, (int32_t)dir_id, "Same");
     CHECK_EQ(call_hl(0x0004, "LLLW", spec, 0, 0, 0), 0);
@@ -938,7 +895,6 @@ static void test_highlevel_dispatch(const char *dir) {
     CHECK_EQ(call_hl(0x0006, "L", spec), 0);
     CHECK_EQ(call_hl(0x0006, "L", spec2), 0);
 
-    /* FSpCreateResFile is a void 68k procedure that reports errors through ResError. */
     make_spec_buf(spec, -1, 2, "ResFile");
     WR16(0xA60, 0);
     uint32_t stack_sentinel_addr = cpu.a[7];
@@ -957,29 +913,28 @@ static void test_highlevel_dispatch(const char *dir) {
     memcpy(mem + RD32(h), "ABAC", 4);
     uint32_t nmstr = new_buf(32);
     c_to_pstr("pair", nmstr);
-    call_trap(0xA9AB, 'V', "LLWL", h, FOURCC('T', 'E', 'S', 'T'), 128, nmstr); /* AddResource */
-    call_trap(0xA9A9, 'V', "LWL", h, 128, nmstr); /* SetResInfo */
-    call_trap(0xA9AA, 'V', "L", h);              /* ChangedResource */
-    call_trap(0xA9B0, 'V', "L", h);              /* WriteResource */
-    call_trap(0xA99A, 'V', "W", (uint32_t)(uint16_t)rref2); /* CloseResFile */
+    call_trap(0xA9AB, 'V', "LLWL", h, FOURCC('T', 'E', 'S', 'T'), 128, nmstr);
+    call_trap(0xA9A9, 'V', "LWL", h, 128, nmstr);
+    call_trap(0xA9AA, 'V', "L", h);
+    call_trap(0xA9B0, 'V', "L", h);
+    call_trap(0xA99A, 'V', "W", (uint32_t)(uint16_t)rref2);
     uint32_t rname = new_buf(64);
     pstr_at(rname, "ResFile");
-    uint16_t rr = (uint16_t)call_trap(0xA997, 'W', "L", rname); /* OpenResFile */
+    uint16_t rr = (uint16_t)call_trap(0xA997, 'W', "L", rname);
     CHECK(rr >= 2);
     int16_t rref3 = call_hl(0x000D, "LW", spec, 3);
     CHECK(rref3 >= 2);
-    uint32_t got = call_trap(0xA9A0, 'L', "LW", FOURCC('T', 'E', 'S', 'T'), 128); /* GetResource */
+    uint32_t got = call_trap(0xA9A0, 'L', "LW", FOURCC('T', 'E', 'S', 'T'), 128);
     CHECK(got != 0);
     if (got) {
         CHECK_EQ(mm_handle_size(got), 4u);
         CHECK(!memcmp(mem + RD32(got), "ABAC", 4));
     }
-    uint32_t gname = call_trap(0xA9A1, 'L', "LL", FOURCC('T', 'E', 'S', 'T'), nmstr); /* GetNamedResource */
+    uint32_t gname = call_trap(0xA9A1, 'L', "LL", FOURCC('T', 'E', 'S', 'T'), nmstr);
     CHECK(gname != 0);
     call_trap(0xA99A, 'V', "W", (uint32_t)(uint16_t)rref3);
     call_trap(0xA99A, 'V', "W", (uint32_t)rr);
 
-    /* FSpExchangeFiles swaps data forks. */
     pstr_at(name, "One"); pstr_at(name2, "Two");
     make_spec_buf(spec, -1, 2, "One");
     make_spec_buf(spec2, -1, 2, "Two");
@@ -1032,7 +987,6 @@ static void test_ppc_imports(const char *dir) {
     uint32_t spec = new_buf(128), name = new_buf(64), refp = new_buf(4);
     pstr_at(name, "PpcFile");
     uint32_t args[4] = {(uint32_t)-1, 2, name, spec};
-    /* call through a small guest stack frame for 4 args */
     ppc.r[3] = (uint32_t)(int16_t)-1;
     ppc.r[4] = 2;
     ppc.r[5] = name;
@@ -1053,7 +1007,6 @@ static void test_ppc_imports(const char *dir) {
     CHECK_EQ((int32_t)ppc.r[3], 0);
     int16_t ref = (int16_t)RD16(refp);
     CHECK(ref >= 10);
-    /* Volume wrappers reuse shared helpers instead of growing the SYS arena. */
     uint32_t vrefp = new_buf(2);
     for (int i = 0; i < 10000; i++) {
         ppc.r[3] = 0;
@@ -1073,7 +1026,6 @@ static void test_ppc_imports(const char *dir) {
     ppc_call_import((unsigned)import_index("GetFPos"));
     CHECK_EQ((int32_t)ppc.r[3], 0);
     CHECK_EQ(RD32(posp), 4u);
-    /* FSRead immediately followed by FSWrite at the resulting position. */
     ppc.r[3] = (uint32_t)(int16_t)ref; ppc.r[4] = 1; ppc.r[5] = 0;
     ppc_call_import((unsigned)import_index("SetFPos"));
     CHECK_EQ((int32_t)ppc.r[3], 0);
@@ -1103,14 +1055,12 @@ static void test_ppc_imports(const char *dir) {
         CHECK(!strcmp(pdata, "abXY"));
     }
 
-    /* GetDateTime follows the headless virtual clock instead of the host wall clock. */
     uint32_t dtbuf = new_buf(4);
     ppc.r[3] = dtbuf;
     ppc_custom_GetDateTime();
     CHECK_EQ(RD32(dtbuf), rt_mactime());
     mm_dispose_ptr(dtbuf);
 
-    /* old-style OpenRF/Rename/GetFInfo imports */
     pstr_at(name, "PpcFile");
     uint32_t oldname = new_buf(64), newname = new_buf(64);
     pstr_at(oldname, "PpcFile");
@@ -1127,8 +1077,7 @@ static void test_ppc_imports(const char *dir) {
     CHECK_EQ((int32_t)ppc.r[3], 0);
     CHECK(host_exists(dir, "PpcRenamed"));
 
-    /* HOpen/HGetFInfo/HDelete high-level imports */
-    ppc.r[3] = name; /* PpcFile does not exist now; use new name */
+    ppc.r[3] = name;
     ppc.r[3] = (uint32_t)(int16_t)-1; ppc.r[4] = 2; ppc.r[5] = newname;
     ppc.r[6] = 3; ppc.r[7] = refp;
     ppc_call_import((unsigned)import_index("HOpen"));
@@ -1144,8 +1093,6 @@ static void test_ppc_imports(const char *dir) {
     CHECK_EQ((int32_t)ppc.r[3], 0);
     CHECK(!host_exists(dir, "PpcRenamed"));
 
-    /* A StandardFileReply for a file in a subdirectory carries that subdirectory's ID, so
-     * FSpOpenDF on the returned FSSpec resolves the nested file instead of the volume root. */
     char sub[1024], nested[1024];
     snprintf(sub, sizeof sub, "%s/SubDir", dir);
     CHECK_EQ(plat_fs_mkdir(sub), 0);
@@ -1166,7 +1113,6 @@ static void test_ppc_imports(const char *dir) {
     }
     mm_dispose_ptr(reply); mm_dispose_ptr(nrefp);
 
-    /* A file at the root of a secondary mounted volume keeps directory ID 2. */
     char other[1024], otherfile[1024];
     snprintf(other, sizeof other, "%s/OtherVol", dir);
     CHECK_EQ(plat_fs_mkdir(other), 0);
@@ -1197,7 +1143,6 @@ static void test_headless_clock(void) {
 }
 
 static void test_bit9_non_hfs_os_trap_fallback(void) {
-    /* 0xA31E is NewPtrClear: bit 9 is an OS-trap modifier, not an HFS File Manager trap. */
     CHECK(trap_is_registered(0xA31E));
     uint32_t saved_a0 = A(0), saved_d0 = D(0);
     D(0) = 32;
@@ -1208,7 +1153,6 @@ static void test_bit9_non_hfs_os_trap_fallback(void) {
     D(0) = saved_d0;
 }
 
-/* A suggested name may hold "/", which is no folder on a Mac. */
 static void test_save_dialog_name(void) {
     uint32_t reply = mm_new_ptr(96), name = mm_new_ptr(32), pb = mm_new_ptr(128);
     c_to_pstr("Game/3940 BC", name);
@@ -1223,7 +1167,7 @@ static void test_save_dialog_name(void) {
     WR32(pb + 18, reply + 10);
     WR16(pb + 22, RD16(reply + 6));
     A(0) = pb;
-    TRAP(0xA008);                                              /* Create */
+    TRAP(0xA008);
     CHECK_EQ(D(0) & 0xFFFF, 0);
 
     call_trap(0xA9EA, 'V', "LLLW", 0, name, reply, 5);         /* StandardPutFile */
@@ -1232,29 +1176,28 @@ static void test_save_dialog_name(void) {
     CHECK_EQ(RD32(reply + 8), 2);
     WR32(pb + 18, reply + 12);
     A(0) = pb;
-    TRAP(0xA009);                                              /* Delete */
+    TRAP(0xA009);
     CHECK_EQ(D(0) & 0xFFFF, 0);
 }
 
-/* A program can measure and read its own file through the reference number in CurApRefNum. */
 static void test_application_file(void) {
     uint32_t pb = mm_new_ptr(128), buf = mm_new_ptr(32);
     uint16_t ref = RD16(0x900);
     WR16(pb + 24, ref);
-    CHECK_EQ(call_pb(0xA011, pb, 0), 0); /* GetEOF */
+    CHECK_EQ(call_pb(0xA011, pb, 0), 0);
     CHECK_EQ(RD32(pb + 28), APP_FORK_SIZE);
 
     WR32(pb + 32, buf);
     WR32(pb + 36, 16);
     WR16(pb + 44, 2);                    /* from the end */
     WR32(pb + 46, (uint32_t)-4);
-    CHECK_EQ((int16_t)call_pb(0xA002, pb, 0), -39); /* Read: the last four bytes, then eofErr */
+    CHECK_EQ((int16_t)call_pb(0xA002, pb, 0), -39);
     CHECK_EQ(RD32(pb + 40), 4);
     CHECK_EQ(RD32(buf), 0xA5A5A5A5u);
     CHECK_EQ(RD32(pb + 46), APP_FORK_SIZE);
 
-    CHECK_EQ((int16_t)call_pb(0xA003, pb, 0), -61); /* Write: read-only */
-    CHECK_EQ(call_pb(0xA001, pb, 0), 0);            /* Close leaves it usable */
+    CHECK_EQ((int16_t)call_pb(0xA003, pb, 0), -61);
+    CHECK_EQ(call_pb(0xA001, pb, 0), 0);
     CHECK_EQ(call_pb(0xA011, pb, 0), 0);
 }
 

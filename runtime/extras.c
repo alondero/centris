@@ -1,5 +1,3 @@
-/* Less common Toolbox and OS calls: OS utilities, Palette Manager, extra Dialog, TextEdit,
- * Scrap and package calls. */
 #include <math.h>
 #include "wm.h"
 #include "qd.h"
@@ -71,13 +69,11 @@ static void t_Gestalt(uint32_t op) {
     D(0) = (uint32_t)(int32_t)err;
 }
 
-/* ---- memory management unit, caches, power: nothing to manage, the calls only report ------ */
 static void t_SwapMMUMode(uint32_t op) {
     (void)op;
     uint8_t old = RD8(LM_MMU32Bit), mmu_mode = (uint8_t)D(0);
     WR8(LM_MMU32Bit, mmu_mode);
 #if !RT_CPU_PPC
-    /* A program switches to 32-bit addressing to reach the screen itself. */
     if (!old && mmu_mode) wm_screen_open();
     rt_addr_mask = mmu_mode ? ADDR_MASK_32 : ADDR_MASK_24;
     if (old && !mmu_mode) wm_screen_close();
@@ -87,7 +83,6 @@ static void t_SwapMMUMode(uint32_t op) {
 static void t_HWPriv(uint32_t op) { (void)op; }
 static void t_IdleState(uint32_t op) { (void)op; D(0) = 0; }
 
-/* ---- Font Manager outline calls ------------------------------------------------------------- */
 #define fontNotOutlineErr (-32615)
 static void t_FontDispatch(uint32_t op) {
     static uint8_t outline_preferred, preserve_glyph;
@@ -108,8 +103,6 @@ static void t_FontDispatch(uint32_t op) {
     }
 }
 
-/* ---- temporary memory and the Process Manager ----------------------------------------------- */
-/* The program is the only process; its serial number is what a Finder-launched one would have. */
 #define PSN_LOW 0x2001u
 #define procNotFound (-600)
 
@@ -163,7 +156,7 @@ static void t_OSDispatch(uint32_t op) {
         break;
     case 0x39:                                                  /* GetFrontProcess(VAR psn; filler) */
         pop_l();
-        /* fall through */
+        __attribute__((fallthrough));
     case 0x37:                                                  /* GetCurrentProcess(VAR psn) */
         a = pop_l();
         WR32(a, 0);
@@ -376,8 +369,6 @@ void t_MovePortTo(uint32_t op) {
     int16_t v = pop_w(), h = pop_w();
     uint32_t port = qd_port();
     if (wm_is_window(port)) {
-        /* For a window's port, MovePortTo places the port rectangle at global (h, v), which is
-         * how this game repositions its windows (the Window Manager does the same internally). */
         wm_move_window_to(port, h, v);
         return;
     }
@@ -578,8 +569,6 @@ static void scriptutil_extended_to_string(void) {
     ret_w(0);
 }
 
-/* FUNCTION StyledLineBreak(textPtr: Ptr; textLen, textStart, textEnd, flags: LONGINT;
- *     VAR textWidth: Fixed; VAR textOffset: LONGINT): StyledLineBreakCode; */
 static void scriptutil_styled_line_break(void) {
     uint32_t offset = pop_l(), fixed = pop_l();
     pop_l();
@@ -593,14 +582,11 @@ static void scriptutil_styled_line_break(void) {
     WR8(A(7), (uint8_t)code);
 }
 
-/* ---- Script Manager: a machine with only the Roman script installed ---- */
 enum { smVersion = 0, smEnabled = 4, smFontForce = 8, smIntlForce = 10, smVariables = 44 };
 static uint32_t script_manager_vars[smVariables / 2] = {
     [smVersion / 2] = 0x0710, [smEnabled / 2] = 1, [smFontForce / 2] = 0, [smIntlForce / 2] = 0xFF
 };
 
-/* FUNCTION GetScript(script: ScriptCode; verb: INTEGER): LONGINT; the font verbs hold a family number
- * in the high word and a size in the low one. */
 static uint32_t script_variable(int script, int verb) {
     if (script != 0 && script != -1 && script != -2) return 0;      /* smRoman, smSystemScript, smCurrentScript */
     switch (verb) {
@@ -720,8 +706,6 @@ static void t_FindDialogItem(uint32_t op) {
 extern void t_TENew(uint32_t op);
 static void t_TEStylNew(uint32_t op) { t_TENew(op); }
 
-/* Operating system queues: element in A0, header in A1, result code in D0. The header holds the
- * first and last elements; each element starts with a link to the next one, 0 for the last. */
 #define Q_HEAD 2
 #define Q_TAIL 6
 #define Q_ERR 0xFFFFFFFFu
@@ -733,7 +717,6 @@ static void t_Enqueue(uint32_t op) {
     WR32(queue + Q_TAIL, element);
     D(0) = 0;
 }
-/* The removed element keeps its link: programs remove elements while walking a queue. */
 static void t_Dequeue(uint32_t op) {
     (void)op;
     uint32_t element = A(0), queue = A(1), previous = 0;
@@ -760,7 +743,6 @@ static void t_Pack1(uint32_t op) {
     rt_fatal("Pack1 selector %04X not implemented", sel);
 }
 
-/* Disk Initialization dispatches through Pack2 with the selector on the stack. */
 static void t_Pack2(uint32_t op) {
     (void)op;
     uint16_t sel = pop_uw();

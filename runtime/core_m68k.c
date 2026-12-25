@@ -1,4 +1,3 @@
-/* 68k programs: the A5 world, dynamic dispatch of indirect calls and calls back into the game. */
 #include "runtime.h"
 #if !RT_CPU_PPC
 
@@ -23,8 +22,6 @@ static int module_loaded_at(const CodeModule *m, uint32_t base) {
     return 1;
 }
 
-/* The function at `addr` in a copy of a recompiled module, wherever the program loaded it. Only a
- * function whose first instruction is there is worth comparing, so a miss costs little. */
 static GuestFn module_lookup(uint32_t addr) {
     for (int i = 0; i < rt_module_count; i++) {
         const CodeModule *m = &rt_modules[i];
@@ -38,8 +35,6 @@ static GuestFn module_lookup(uint32_t addr) {
     return NULL;
 }
 
-/* A program that unpacks its own code leaves nothing for the recompiler to find beforehand. Save
- * the block it called so the project can name it as an [[m68k.module]]. */
 static void unknown_code(uint32_t addr) {
     uint32_t start, size;
     if (mm_block_at(addr, &start, &size)) {
@@ -77,9 +72,6 @@ uint32_t rt_def_entry(uint32_t type, int id) {
     return 0;
 }
 
-/* Where to call a definition function whose resource was recompiled at `entry`. Some programs keep
- * only a placeholder in the resource and write a jump to one of their own routines over its start
- * once it is loaded; then that copy is the definition function. */
 uint32_t rt_def_code(uint32_t entry) {
     for (int i = 0; i < rt_def_count; i++) {
         if (rt_defs[i].base != entry) continue;
@@ -89,16 +81,6 @@ uint32_t rt_def_code(uint32_t entry) {
     return entry;
 }
 
-/* Glue: a few instructions that a program or its libraries write into data while they run, only to
- * reach real code, so the recompiler never sees them. Two common kinds:
- *
- * - THINK C sends an object message with `jsr -n(a5)`: the address holds a branch to
- *   `jsr resolver(a5); jmp (a0)`, and the resolver, ordinary recompiled code, reads the selector
- *   from the caller's jsr instruction and leaves the method's address in A0;
- * - a callback or trap patch in the heap, `bsr.s past; dc.l routine; past: movea.l (a7)+,a1;
- *   movea.l (a1),a1; jmp (a1)`, or an address pushed and reached with rts.
- *
- * Follow glue from `pc`. With `run` clear only check that all of it is of these forms. */
 static int glue(uint32_t pc, int run) {
     int pushed = 0;     /* longs this glue put on the stack and has not taken back */
     for (int steps = 0; steps < 12; steps++) {
@@ -117,7 +99,7 @@ static int glue(uint32_t pc, int run) {
             if (run) {
                 PUSH32(pc + 4);
                 rt_call(A(5) + (uint32_t)(int16_t)RD16(pc + 2));
-                if (cpu.pc != pc + 4) return 1;                         /* unwinding past this call */
+                if (cpu.pc != pc + 4) return 1;
             }
             pc += 4;
         } else if ((op & 0xF1FF) == 0x205F && dst != 7) {               /* movea.l (a7)+,An */
@@ -156,8 +138,6 @@ void rt_call(uint32_t addr) {
     else unknown_code(addr & ADDR_MASK);
 }
 
-/* Indirect JMP leaving the current function: a tail call when the target is a
- * known function, otherwise a return into some caller's continuation. */
 void rt_tail_jump(uint32_t addr) {
     GuestFn fn = rt_lookup(addr);
     if (fn) fn();
@@ -267,7 +247,6 @@ void guest_start(void) {
     PUSH32(LAYOUT_CALLBACK_RET);
     WR16(LM_CurJTOffset, rt_jump_table_offset);
     rt_call(rt_entry_point);
-    /* An address no recompiled function owns unwinds every caller and arrives here. */
     if (cpu.pc != LAYOUT_CALLBACK_RET)
         rt_fatal("the program continued at %06X, which was not recompiled: usually a computed jump the "
                  "analysis could not follow (see centris survey) or a missing [m68k] extra_entries address",

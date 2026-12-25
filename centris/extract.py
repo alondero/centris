@@ -103,7 +103,6 @@ def ensure_inputs(game, source=None, force=False):
     wrote = False
     if stamp and not force and os.path.exists(rsrc_path) and source is None \
             and not os.path.exists(game.path(game.source.archive or "")):
-        # already extracted and the original is no longer around: keep using the extracted copy
         pass
     else:
         src = resolve_source(game, source)

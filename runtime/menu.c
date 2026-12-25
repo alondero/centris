@@ -1,10 +1,8 @@
-/* Menu Manager: MenuInfo handles, menu bar, pull-down tracking, key equivalents. */
 #include "wm.h"
 
 #define MAXMENUS 16
 static uint32_t bar[MAXMENUS];
 static int nbar;
-/* Menus inserted with beforeID -1: not in the bar, but opened by an item of another menu. */
 static uint32_t subs[MAXMENUS];
 static int nsubs;
 static int16_t hilited_id;
@@ -108,7 +106,6 @@ static void append_item(uint32_t m, const char *text, int icon, int key, int mar
     }
 }
 
-/* AppendMenu meta-character parsing: ; separates items, ^icon !mark <style /key (disabled */
 static void append_meta(uint32_t m, const char *data) {
     const char *s = data;
     while (*s) {
@@ -133,9 +130,6 @@ static void append_meta(uint32_t m, const char *data) {
     calc_size(m);
 }
 
-/* ---- native menu bar data ------------------------------------------------------------- */
-/* The menus are shown by the native menu bar of the main window (plat_win32.c), which reads
- * them through these functions whenever it is rebuilt or a menu is opened. */
 int menu_bar_count(void) { return nbar; }
 uint32_t menu_bar_get(int index) { return index >= 0 && index < nbar ? bar[index] : 0; }
 int16_t menu_get_id(uint32_t m) { return menu_id(m); }
@@ -153,8 +147,6 @@ static int find_sub_index(int16_t id) {
     return -1;
 }
 
-/* A key equivalent of $1B marks a hierarchical item, whose mark is then the submenu's ID; $1C..$1F
- * say something about the item's script or icon. */
 #define HMENU_CMD 0x1B
 static int item_key(uint32_t p) {
     int key = RD8(p + RD8(p) + 2);
@@ -178,7 +170,6 @@ void menu_item_state(uint32_t m, int item, MenuItemState *out) {
     }
 }
 
-/* The script command `dumpmenus`: the Mac's own menus, so it works in headless runs too. */
 static void dump_menu(FILE *f, uint32_t m) {
     char text[256];
     int id = menu_id(m), n = count_items(m);
@@ -219,16 +210,12 @@ static uint32_t menu_key(int ch) {
     return 0;
 }
 
-/* A choice from the native menu bar reaches the game as a click in the menu bar. */
 static uint32_t menu_select(Point start) {
     uint32_t r = wm_take_menu_choice(start);
     if (r && find_bar_index((int16_t)(r >> 16)) >= 0) hilited_id = (int16_t)(r >> 16);
     return r;
 }
 
-/* ---- traps ------------------------------------------------------------------------------------ */
-/* A menu from a 'MENU' resource is that resource's handle: loading it again finds the same menu,
- * so a program may fetch a menu that is already in the bar and change it. */
 uint32_t menu_load(int16_t id) {
     int was_loaded = rsrc_loaded_data(FOURCC('M', 'E', 'N', 'U'), id) != 0;
     uint32_t m = rsrc_get(FOURCC('M', 'E', 'N', 'U'), id);
@@ -239,7 +226,6 @@ uint32_t menu_load(int16_t id) {
 }
 
 static uint32_t menu_bar_handle(void) {
-    /* the menus of the bar, then, if there are submenus, a zero and the submenus */
     uint32_t h = mm_new_handle((uint32_t)(nsubs ? nbar + 1 + nsubs : nbar) * 4);
     uint32_t p = deref(h);
     for (int i = 0; i < nbar; i++) WR32(p + 4 * i, bar[i]);
@@ -274,7 +260,6 @@ void t_InsertMenuItem(uint32_t op) {
     uint32_t d = pop_l(), m = pop_l();
     char s[256];
     pstr_to_c(d, s, sizeof s);
-    /* insert by rebuilding: append to a temp menu then splice */
     int n = count_items(m);
     if (after >= n) { append_meta(m, s); return; }
     uint32_t tmp = new_menu(0, "");
@@ -347,7 +332,6 @@ void t_DeleteMenu(uint32_t op) {
 }
 void t_ClearMenuBar(uint32_t op) { (void)op; nbar = nsubs = 0; plat_menu_changed(); }
 void t_DrawMenuBar(uint32_t op) { (void)op; plat_menu_changed(); wm_draw_menu_bar(); }
-/* A Mac redraws the bar at the next event; here it is redrawn at once. */
 void t_InvalMenuBar(uint32_t op) { t_DrawMenuBar(op); }
 void t_HiliteMenu(uint32_t op) { (void)op; hilited_id = pop_w(); }
 void t_FlashMenuBar(uint32_t op) { (void)op; pop_w(); }
@@ -514,14 +498,9 @@ void menu_register(void) {
     TB(0xA9C0, t_GetNewMBar);
 }
 
-/* ---- popup menus ------------------------------------------------------------------------------ */
 int menu_count_items(uint32_t m) { return count_items(m); }
 void menu_item_text(uint32_t m, int item, char *out, int max) { item_text(m, item, out, max); }
 
-/* A pop-up menu drops down from its control as a Windows list does, never covering it. Releasing
- * the press on an item picks it; releasing anywhere else leaves the list open for a click, which
- * picks the item under it, or nothing if it lands elsewhere or Escape is pressed. Headless runs
- * lay the list out below the control with ITEM_H rows. */
 int menu_popup_select(uint32_t m, Rect control, int cur) {
     int item = plat_popup_menu(m, control, cur);
     if (item >= 0) return item;
@@ -552,10 +531,6 @@ int menu_popup_select(uint32_t m, Rect control, int cur) {
     return item <= n && item_enabled(m, item) && !is_separator(m, item) ? item : 0;
 }
 
-/* ---- PopUpMenuSelect ------------------------------------------------------------------------- */
-/* A pop-up menu is shown on a screen-sized overlay copied from the current screen. Standard
- * menus are drawn by the runtime; custom 68k 'MDEF' resources are recompiled and called with
- * the Menu Manager messages (mSizeMsg, mPopUpMsg, mDrawMsg, mChooseMsg). */
 enum { mDrawMsg = 0, mChooseMsg = 1, mSizeMsg = 2, mPopUpMsg = 3 };
 
 static uint32_t overlay_begin(int *ok) {
@@ -602,12 +577,9 @@ typedef struct {
 
 static int popup_track(PopupTrack *t) {
     if (!plat_button()) {
-        /* A scripted click delivers its mouse-down and mouse-up together: if the release that
-         * belongs to the click is still queued, it ends the menu as soon as it opens. */
         if (ev_popup_take_mouse_up()) {
             return t->update(t->ctx, plat_mouse());
         }
-        /* Opened without a press in progress: keep the menu up until the next click or Escape. */
         while (!plat_button()) {
             if (ev_popup_take_escape()) return 0;
             if (ev_popup_take_mouse_down()) break;
@@ -626,7 +598,6 @@ static int popup_track(PopupTrack *t) {
     }
 }
 
-/* ---- standard menu drawing and tracking ------------------------------------------------------- */
 typedef struct {
     uint32_t menu;
     int n, hover;
@@ -716,7 +687,6 @@ static int popup_standard(uint32_t m, int top, int left, int init) {
     return result > 0 ? result : 0;
 }
 
-/* ---- custom MDEF menus ------------------------------------------------------------------------ */
 static uint32_t mdef_entry(uint32_t m) {
     uint32_t proc = RD32(mp(m) + 6);
     if (!proc) return 0;
@@ -785,9 +755,6 @@ static int popup_mdef(uint32_t m, uint32_t entry, int top, int left, int init) {
     return result > 0 ? result : 0;
 }
 
-/* A custom menu whose definition procedure is not available (for example a PowerPC program
- * with a 68k MDEF) still shows a popup frame and can be dismissed, instead of leaving the icon
- * unresponsive. */
 typedef struct { Rect box; } FallbackPopup;
 
 static int fallback_update(void *ctx, Point p) {

@@ -168,7 +168,6 @@ def _decode_rgb24(data, width, height, mask, header=0):
     n = width * height
     mask_ok = mask is not None and len(mask) >= n
     if len(payload) == 4 * n:
-        # Uncompressed ARGB or XRGB pixels; a zero padding byte means XRGB.
         has_alpha = any(payload[0::4])
         out = bytearray(n * 4)
         for i in range(n):
@@ -241,8 +240,6 @@ def _decode_icns(data):
         if image is not None:
             out[size] = image
 
-    # 24-bit RGB elements override the indexed/1-bit versions of the same size.  Without an
-    # 8-bit mask, fall back to the 1-bit mask from the matching 1-bit icon element.
     mono_masks = {
         size: _expand_mask(_mask_from_list(elements.get(mono_type), size, size), size, size)
         for mono_type, size in ((b"ics#", 16), (b"ICN#", 32), (b"ich#", 48))

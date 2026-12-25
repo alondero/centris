@@ -1,5 +1,3 @@
-/* Entry point of a recompiled program. On POSIX the runtime runs on a thread with a large
- * stack, matching the 64 MB stack the Windows executable reserves at link time. */
 #include "runtime.h"
 #ifndef _WIN32
 #include <pthread.h>

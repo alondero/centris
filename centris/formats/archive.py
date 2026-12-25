@@ -16,12 +16,12 @@ from dataclasses import dataclass
 
 from ..fetch_unar import ensure_unar
 
-SEGMENT_HEADER = 100     # bytes before the archive data in each file of a segmented StuffIt archive
+SEGMENT_HEADER = 100
 
 
 @dataclass
 class MacFile:
-    path: str            # colon-separated, e.g. "Example App 1.0:Example App"
+    path: str
     data: bytes
     rsrc: bytes
     type: bytes = b"????"
@@ -91,7 +91,6 @@ def hfs_partition(image: bytes):
     is followed by an Apple partition map, one entry per 512-byte block. None when there is none."""
     if image[:2] != b"ER" and image[512:514] != b"PM":
         return None
-    # the map counts in the block size of its own entries, which is 512 or the CD's 2048
     for unit in (512, 2048):
         entry = unit
         while image[entry:entry + 2] == b"PM" and len(image) >= entry + 80:
@@ -186,7 +185,7 @@ def _join_stuffit_segments(files):
         joined = b"".join(parts[n].data[SEGMENT_HEADER:] for n in sorted(parts))
         if first is None or sorted(parts) != list(range(1, len(parts) + 1)) or joined[:4] != b"SIT!" \
                 or len(joined) < struct.unpack(">I", joined[6:10])[0]:
-            continue            # a segment is missing: leave the files as they are
+            continue
         with tempfile.TemporaryDirectory(prefix="centris-") as tmp:
             whole, dest = os.path.join(tmp, "joined.sit"), os.path.join(tmp, "out")
             with open(whole, "wb") as f:
@@ -196,7 +195,6 @@ def _join_stuffit_segments(files):
             except subprocess.CalledProcessError:
                 continue
             inside = list(_host_tree(dest))
-        # the first segment is also the installer application, so its own files keep a folder of their own
         folder = first.path + " contents"
         members = list(parts.values())
         files = [f for f in files if not any(f is m for m in members)]

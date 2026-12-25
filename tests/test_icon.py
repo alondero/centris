@@ -9,8 +9,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from centris import config, gen, icon  # noqa: E402
-from centris.layout import Layout  # noqa: E402
+from centris import config, gen, icon
+from centris.layout import Layout
 
 
 def resource_fork(resources):
@@ -101,7 +101,6 @@ class IconExtractTest(unittest.TestCase):
     def test_bundle_selects_application_icon_family(self):
         # BNDL: document FREF 128 -> local 0 -> ICN# 128; APPL FREF 208 -> local 2 -> ICN# 200.
         bundle = bndl(b"TEST", [(0, 128), (2, 208)], [(0, 128), (2, 200)])
-        # Icon 128 is a decoy document icon; icon 200 is the application icon.
         decoy8 = indexed(8, 32, 32, [0] * (32 * 32))
         pixels32 = [0] * (32 * 32)
         pixels32[0] = 5      # yellow in the standard 8-bit palette
@@ -124,14 +123,13 @@ class IconExtractTest(unittest.TestCase):
         self.assertEqual([(im.width, im.height) for im in images], [(16, 16), (32, 32)])
         im32 = images[1]
         self.assertEqual(tuple(im32.rgba[0:4]), (255, 255, 0, 255))
-        self.assertEqual(im32.rgba[7], 0)  # (1, 0) is masked out by ICN# 200
-        self.assertEqual(tuple(im32.rgba[8:12]), (255, 255, 255, 255))  # 8-bit index 0 is white
+        self.assertEqual(im32.rgba[7], 0)
+        self.assertEqual(tuple(im32.rgba[8:12]), (255, 255, 255, 255))
         im16 = images[0]
         self.assertEqual(tuple(im16.rgba[0:4]), (255, 255, 255, 255))
         self.assertEqual(tuple(im16.rgba[4:8]), (0xFC, 0xF3, 0x05, 255))
 
     def test_monochrome_icon_uses_bits_and_mask(self):
-        # Put a known black pixel inside the mask and a white one next to it.
         bits = bytearray(128)
         bits[0] = 0x80  # (0,0) black
         bits[8] = 0x40  # (1,2) black, mask set
@@ -139,7 +137,6 @@ class IconExtractTest(unittest.TestCase):
         mask[8] &= 0xBF  # (1,2) transparent
         mono32 = bytes(bits + mask)
         fork = resource_fork([(b"ICN#", 128, mono32)])
-        # Without a BNDL the fallback picks the conventional ID 128.
         images = icon.application_icon(fork)
         self.assertEqual([(im.width, im.height) for im in images], [(32, 32)])
         rgba = images[0].rgba
@@ -168,15 +165,14 @@ class IconExtractTest(unittest.TestCase):
         it32 = b"\0\0\0\0" + rle_solid(1, n) + rle_solid(2, n) + rle_solid(3, n)
         t8mk = bytes([200]) * n
         payload = icns_element(b"it32", it32) + icns_element(b"t8mk", t8mk)
-        data = payload  # also accept an element set without the 8-byte file header
+        data = payload
         fork = resource_fork([(b"icns", 128, data)])
         images = icon.application_icon(fork)
         self.assertEqual([(im.width, im.height) for im in images], [(128, 128)])
         self.assertEqual(tuple(images[0].rgba[0:4]), (1, 2, 3, 200))
 
     def test_icns_rle_literal_runs(self):
-        # rle_literal builds literal runs; make sure the channel decoder handles them.
-        plane = bytes(range(256)) * 4  # 1024 bytes
+        plane = bytes(range(256)) * 4
         il32 = rle_literal(plane) * 3
         l8mk = bytes([255]) * 1024
         payload = icns_element(b"il32", il32) + icns_element(b"l8mk", l8mk)

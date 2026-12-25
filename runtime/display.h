@@ -1,20 +1,9 @@
-/* Display model: variable modes (geometry and depth), double-buffered pages and vblank flips.
- *
- * The initial mode has the host's native screen geometry (the work area in a desktop run, 640x480
- * headless, rt_game.screen_w x screen_h when fixed, or --screen WxH) at rt_game.screen_depth.
- * The mode list adds standard Macintosh
- * resolutions that fit within it, at every QuickDraw depth (1, 2, 4, 8, 16 and 32 bits).
- *
- * Games and hooks can enumerate modes with display_mode_count()/display_mode_info(), switch with
- * display_set_mode() (or display_set_mode_index()), and use Double-buffer presentation with
- * display_set_double_buffer() and display_flip()/display_flip_now(). A queued flip swaps the
- * pages on the next 60 Hz tick when vblank locking is enabled (the default). */
 #pragma once
 #include "runtime.h"
 
 typedef struct {
     int width, height, depth;
-    short id;          /* mode identifier returned by HasDepth (>= 0x100) */
+    short id;
 } DisplayMode;
 
 #define DISPLAY_MODE_ID_BASE 0x100
@@ -57,5 +46,4 @@ uint32_t display_flip_count(void);
 uint32_t display_vblank_count(void);
 void display_tick(uint32_t ticks);
 
-/* Internal: called by qd_init_screen() and on mode/page changes. */
 int display_init(int native_w, int native_h, int initial_depth, uint32_t *err);

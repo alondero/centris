@@ -1,0 +1,685 @@
+# "pass", "fail" or "update"
+# "pass", "fail" or "update"
+# "pass", "fail", "update" or "skip"
+# (0,0) black
+# (1,2) black, mask set
+# (1,2) transparent
+# +4, cumulative position 4
+# +4, cumulative position 8
+# 40-byte far-model header: A5 relocation stream at 0x58, PC stream at 0x5E.
+# A far tail call is JMP absolute-long; like JSR its operand is relocated by adding A5.
+# A5 stream: relocate 0x40, then use the two-byte form for the 0x1C0-byte gap to 0x200.
+# A5-relative reference
+# BNDL: document FREF 128 -> local 0 -> ICN# 128; APPL FREF 208 -> local 2 -> ICN# 200.
+# CodecDispatch
+# FCF305 in the standard 4-bit palette
+# FPCR to a0
+# FSDispatch / HFSDispatch
+# First relocation at 0x80, then a five-byte delta of -0x40 back to 0x40.
+# HighLevelFSDispatch
+# PC stream: use the five-byte form for a first relocation at 0x10000.
+# Pack15 (Picture Utilities)
+# PaletteDispatch
+# [(signed destination offset from A5, bytes)]
+# _InsXTime; rts
+# _Pack3 (auto-pop)
+# _Pack3 (auto-pop); nop; rts
+# absolute address of a TOC slot -> import index
+# absolute position 0x100
+# add.w d0,d0; move.w table(pc,d0),d0; jmp table(pc,d0): no compare, so the table sizes itself.
+# adda.w CurJTOffset,a0 ; jsr $12(a0): how the 32-bit bootstrap starts the program.
+# addc r4, r3, r5
+# adde r6, r4, r7
+# addi r0, r22, 0x1234
+# addme. r25, r22
+# addr -> message (decode failure / out of code)
+# addresses in their own segment that far segments hold
+# bcl 12,0,+16
+# bcl 20,31,$+4
+# bcla 12,0,0x1010,+16
+# bcla 20,31,0x1008,$+4
+# beq.s exit
+# bl -16
+# blockCopy
+# blt default; add.w d0,d0; lea 2(a0,d0.w),a0; default: move.w (a0),d0; beq *; jmp 0(a0,d0.w)
+# bra.s main
+# bra.s main
+# bra.s main
+# bra.s main
+# bra.s main
+# bra.s main
+# bra.s main
+# bra.s main
+# bra.s main
+# bra.s main
+# bsr.s callee; final bytes of the segment
+# bsr.s glue
+# bsr.s glue; moveq #7,d3; rts; glue: _Pack3 (auto-pop)
+# bsr.w bsr_helper
+# bsr/jsr addrs whose direct callee cannot return
+# callee: ExitToShell
+# callee: ExitToShell
+# callee: ExitToShell
+# callee: ExitToShell
+# callee: bne.s exit
+# callee: bra.s callee
+# callee: jmp exit
+# callee: movea.l (a7)+,a0
+# callee: movea.l -4(a5),a0
+# callee: nop
+# cmp.w #2,d0; bhi default; add.w d0,d0;
+# cmpi.l #2,d0; bgt default; add.l d0,d0; move.w table(pc,d0.l),d0; jmp base(pc,d0.w)
+# code offset -> import index
+# cror 0,1,2
+# crxor 2,2,2
+# data: length-prefixed printable string (16 spaces) + pad, which decodes as legal
+# dcbi r3, r12
+# dcbz r20, r21
+# eqv r2, r8, r9
+# exit: ExitToShell
+# exit: ExitToShell
+# exit: ExitToShell
+# fabs f14, f3
+# fadd f11, f1, f2
+# fadd.d (a0),fp0 ; rts
+# fadd.d (a0),fp0 ; rts
+# fadd.d (a0),fp0 and fadd.x fp1,fp0
+# fadds. f5, f1, f2
+# far entry for CODE 1
+# far-model marker
+# fbeq target; moveq #0; bra merge; target: moveq #42; rts
+# fbne.w *+4
+# fbne.w *+4 and fdbeq d1,*+4
+# fcmpu cr2, f1, f2
+# fctiw f22, f2
+# fctiw f26, f1
+# fctiwz f21, f3
+# fctiwz f25, f1
+# fdivs f10, f1, f2
+# first relocated longword at 0x30
+# first relocated longword at 0x34
+# fmod.x fp1,fp0
+# fmove.l #$40000000,fpcr
+# fmove.l #$40000000,fpcr ; rts
+# fmove.l #...,fpcr/fpsr/fpiar
+# fmove.l a0,fpiar
+# fmove.l d0,fpcr
+# fmove.l d0,fpcr ; rts
+# fmove.l fpcr,d0
+# fmove.l fpcr,d0 ; rts
+# fmove.x #1,fp0
+# fmove.x #imm,fp0: the extended-precision immediate is six extension words
+# fmove.x fp0,(a0)
+# fmove.x fp1,fp0 ; rts
+# fmove.x fp3,-(a7) ; rts
+# fmove.x fp3,-(a7) and fmove.x (a0)+,fp0
+# fmovecr.x #$00,fp3 (pi)
+# fmovecr.x #$00,fp3 ; rts
+# fmovem.x (a0)+,fp0/fp1
+# fmovem.x 0(pc),fp0
+# fmovem.x 0(pc),fp0
+# fmovem.x fp0/fp1,(a0)
+# fmovem.x fp0/fp1,-(a7)
+# fmsubs f7, f1, f2, f4
+# fmul f12, f1, f4
+# fmuls f6, f1, f2
+# fnabs f15, f1
+# fneg f13, f1
+# fnmsubs f8, f1, f2, f4
+# fnop ; moveq #42,d0 ; rts
+# fnop ; rts
+# fnop ; rts
+# four literals, a run of 16 from four bytes back, two literals
+# four-byte segment header, rts
+# four-byte segment header, rts
+# fres f19, f2
+# frestore -(a0)
+# frsp f16, f2
+# frsqrte f20, f4
+# fsadd.x fp1,fp0 ; rts
+# fsave (a0)+
+# fsave -(a7); frestore (a7)+
+# fsel f17, f1, f2, f4
+# fsel f18, f3, f2, f4
+# fseq.b -(a0)
+# fseq.b -(a0)
+# fsqrt f5, f2
+# fsqrts f6, f2
+# fsubs f9, f1, f2
+# ftrapcc eq
+# ftrapcc.l eq #2
+# ftrapcc.w eq #$1234
+# ftrapf
+# ftrapf.l #0
+# ftrapf.w #$1234
+# glue: moveq #1,d2
+# instructions and would otherwise fall through into func's link prologue.
+# interleave repeat block with copy / zero
+# jmp (An) addr -> [case targets]
+# jmp (An) that returns through a popped return address
+# jmp (a0)
+# jmp (a0)
+# jmp helper(pc)
+# jsr (a0)
+# jsr 0x22(a5); final bytes of the segment
+# jsr addr -> (kind, cases [(value, target)], default, extra)
+# jsr callee; final bytes of the segment
+# jsr callee; final bytes of the segment
+# jsr callee; final bytes of the segment
+# jsr callee; final bytes of the segment
+# jsr callee; final bytes of the segment
+# jsr callee; final bytes of the segment
+# jsr callee; final bytes of the segment
+# jsr jsr_helper(pc)
+# jsr jump_table_slot(a5); final bytes of the segment
+# jump table starts at A5 + 0x20
+# lea -2(pc),a0 (loads CODE 1 base); move.l a0,-0x20(a5); rts
+# lea callback,a0; rts
+# lea data(pc),a0; move.l (a0),d0; bsr.s sub; rts; data: dc.l 0; sub: rts
+# lea table(pc),a0; movea.w #2,a1; jmp -2(a0,a1.w*2): a 68020 lands on table + 2.
+# lea target(pc),a0
+# lfdux f4, r6, r25
+# lfs f1, 0(r30)
+# lfsu f2, 0(r30)
+# lfsx f3, r6, r0
+# lhau r28, 2(r24)
+# lhzu r27, 0(r24)
+# link a6,#0; unlk a6; rts
+# link.w #0,a6
+# list of (entry_index, call_address, target_address, segnum)
+# lswi r13, r9, 12
+# lswi r16, r9, 5
+# lswi r31, r1, 8 (wraps r31->r0)
+# lwarx r18, r9, r5
+# lwbrx r4, r3, r5
+# lwbrx r8, r3, r17
+# main: move.l #$12345678,-(a7)
+# main: unlk a6
+# main: unlk a6
+# main: unlk a6
+# main: unlk a6
+# main: unlk a6
+# main: unlk a6
+# main: unlk a6
+# main: unlk a6
+# main: unlk a6
+# main: unlk a6
+# mcrf cr2, cr1
+# mcrfs cr3, cr1
+# mcrxr cr3
+# mfcr r31
+# mfctr r29
+# mffs f23
+# mfspr r0, XER
+# mfsr r1, sr2
+# mfsr r1, sr2
+# mfsrin r10, r9
+# mftb r30
+# move.l a0,-(a7)
+# move.l d0,-(sp) ; nop
+# move.l d0,-(sp) ; nop
+# move.w (a0),d0 ; jmp 2(pc,d0.w): the index comes from memory, so no table can be sized.
+# move.w 4(a7),d0; jsr stub(pc); count 1: case 7, default. stub: jmp helper(pc)
+# move.w d2,-(a7)
+# move.w table(pc,d0),d0; jmp table(pc,d0)
+# move.w table(pc,d1),d1; lea table(pc,d1),a0; moveq #0,d4; tst.w d2; beq +2; nop; jmp (a0)
+# movea.l (a7)+,a0
+# movea.l (a7)+,a0; move.w (a0)+,d1; loop: move.w (a0)+,d2; cmp (a0)+,d0; dbeq d1,loop;
+# movea.l (a7)+,a0; move.w (a0)+,d1; move.w (a0)+,d2; cmp.w d2,d0; bgt default; sub.w d1,d0;
+# movem.l d0-d1,-(sp) ; rts
+# moveq #0,d0 ; rts
+# moveq #0,d0 ; rts
+# moveq #1,d0 ; rts
+# moveq #7,d3
+# moveq #99,d3: belongs to the next routine
+# mtcrf cr1, r31 (0x40)
+# mtcrf cr7, r23 (0x01)
+# mtfsb0 1
+# mtfsb1 1
+# mtfsb1 2
+# mtfsf 0xff, f24
+# mtfsfi cr1, 9
+# mtsr sr2, r7
+# mtsrin r8, r9
+# mulhw r21, r22, r23
+# mulhwu r24, r22, r23
+# near entry for CODE 2
+# offset just after the compressed chunks
+# pea data(pc) ; pea func(pc) ; rts
+# raw target 0x28 after the four-byte base
+# relocate 0x2A
+# relocate 0x2A
+# relocate 0x2A, then 0x34
+# relocate the JSR operand at 0x2A
+# relocation stream starts at EOF
+# repeatedBlock
+# rlwimi r8,r9,4,28,3
+# rlwinm r13,r14,0,28,3
+# rlwnm r10,r11,r12,0,31
+# rts
+# rts
+# rts
+# rts
+# rts
+# rts
+# rts at the first byte after the far header
+# segment 1, offset from segment start
+# slw r15, r16, r17
+# srw r19, r20, r17
+# stfdu f2, -8(r2)
+# stfiwx f11, r3, r12
+# stfs f1, 4(r30)
+# stfsx f3, r6, r29
+# sthbrx r23, r3, r5
+# sthu r26, 2(r24)
+# stswi r10, r9, 12
+# stswi r31, r22, 8 (wraps r31->r0)
+# stwbrx r7, r3, r17
+# stwcx. r19, r9, r5
+# subfe r28, r22, r23
+# subfme r27, r22
+# subfze r26, r22
+# switch to 32-bit entries
+# the first routine, counted from the end of the header
+# the same register loaded again in between hides the table: movea.l d4,a0 for tst.w/beq
+# three empty relocation streams follow
+# three streams, each a list of longword positions
+# tst.w d2; beq *; jmp d(a0,d2.w)
+# two control registers to d0
+# with the entries counted from base, two bytes before the table.
+# yellow in the standard 8-bit palette
+# zero
+/* ---- host regions: per-row sorted boundary lists ([x0,x1) [x2,x3) ...) ------------ */
+/* -2.0 */
+/* 0 = 8x8 bit pattern with fg/bk, 1 = colour pixels */
+/* 0 = no direction pending, 1 = last read, 2 = last write */
+/* 0 visible; positive = hidden that many times */
+/* 0 while sharing a display page as a full-screen window */
+/* 0xRRGGBB */
+/* 0xRRGGBB */
+/* 32768.0 */
+/* A NumVersion: major, minor and fix, stage, release. This is 3.0, final. */
+/* A list with the submenus it opens. Returns as show_menu_list does; *menu becomes the menu the * chosen item belongs to. */
+/* A width x height icon image, RGBA bytes in row-major order (top row first). */
+/* Allocate/free a block in LAYOUT_PIXELS_START..LAYOUT_PIXELS_END; returns 0 when full. */
+/* Binary to decimal record: sgn byte, pad, exp word, sig Pascal string (<= 20 digits). */
+/* Build the host path for a Mac name relative to a volume/working directory and optional * directory ID. Returns an OSError; *exists tells whether the final component exists. */
+/* CCrsr hot spot: offset 84 (after crsr1Data and crsrMask). */
+/* CIcon: iconPMap(0,50) iconMask(50,14) iconBMap(64,14) iconData(78,4) iconMaskData(82..) */
+/* CQDProcs: the 13 QDProcs fields plus opcodeProc and newProc1..newProc6 (20 pointers). */
+/* CTabHandle for indexed pixmaps, 0 = default for depth */
+/* CTabHandle per depth */
+/* CharByte */
+/* CharByte(textBuf: Ptr; textOffset: INTEGER): INTEGER */
+/* Clip region */
+/* Color, DeepGWorlds, DirectPixMaps */
+/* Command ids carry the Mac menu id and item: (id << 8) | item. */
+/* Content in Mac global coordinates; pixels is the Mac address of width x height pixels at * depth (1/2/4/8/16/32) with the given color table for indexed depths. */
+/* DIBadMount(Point pt, LONGINT evtmess) -> INTEGER */
+/* DIFormat(INTEGER dn) -> OSErr */
+/* DILoad */
+/* DITL id */
+/* DITL id */
+/* DIUnload */
+/* DIVerify(INTEGER dn) -> OSErr */
+/* DIZero(INTEGER dn, StringPtr vname) -> OSErr */
+/* DefHilite */
+/* DisposPictInfo(id) */
+/* DrawJust(textPtr, textLength, slop) */
+/* FB2D */
+/* FPROCEXIT: restore the saved environment, accumulating new exception flags */
+/* FTESTXCP: test exception bit index 0..4, answer in the high byte */
+/* FX2Z: convert from extended */
+/* FZ2X: convert to extended */
+/* FillPixPat */
+/* FillRect */
+/* FindFolder */
+/* FlushFonts */
+/* Font2Script */
+/* Font2Script(fontNumber: INTEGER): INTEGER */
+/* FontScript */
+/* FontScript: INTEGER */
+/* GDHandle */
+/* Gestalt returns 0 and writes *value on success, or gestaltUndefSelectorErr (-5551) * and writes 0 when the selector is unknown. Shared by the 68k trap and PPC import. */
+/* GetCurrentProcess(VAR psn) */
+/* GetEnvirons(smEnabled) */
+/* GetEnvirons(verb: INTEGER): LONGINT */
+/* GetFrontProcess(VAR psn; filler) */
+/* GetNextProcess(VAR psn) */
+/* GetOutlinePreferred */
+/* GetPreserveGlyph */
+/* GetProcessInformation(psn, VAR info) */
+/* GetScript(script, verb: INTEGER): LONGINT */
+/* GetScript(smRoman, smScriptAppFond) */
+/* GrafPort rather than CGrafPort (basic OpColor defaults) */
+/* HiliteColor */
+/* Host alert dialog: type 0 stop, 1 note, 2 caution, 3 plain. buttons is up to three * labels; default_button is 1-based. Returns the 1-based button chosen. */
+/* IntlScript: INTEGER */
+/* IsOutline(numer, denom) */
+/* KeyScript(code: INTEGER) */
+/* LAddColumn */
+/* LAddToCell */
+/* LAutoScroll */
+/* LCellSize */
+/* LClrCell */
+/* LDelColumn */
+/* LDoDraw */
+/* LGetCell */
+/* LNew */
+/* LNew */
+/* LNextCell */
+/* LRect */
+/* LSearch */
+/* LSetCell */
+/* LSetSelect */
+/* MACEVersion */
+/* MBAR_H for the main window, 0 otherwise */
+/* Mac address of the pw x ph pixels at depth */
+/* Mac address of the pw x ph pixels at depth */
+/* Mac global coordinates */
+/* Mac global coordinates */
+/* MenuInfo: menuID(0) menuWidth(2) menuHeight(4) menuProc(6) enableFlags(10) title(14) items... */
+/* OSErr return slot */
+/* OpColor */
+/* Open a resource file at a host path, returning its resource reference number (> 0) or an * OSError. Create writes an empty resource map at path (the caller's data fork already exists). * Shared with the high-level File Manager calls (FSpOpenResFile / FSpCreateResFile). */
+/* OutlineMetrics */
+/* OvSize Point: vertical (height), horizontal (width) */
+/* PBGetForeignPrivs */
+/* PBGetUGEntry */
+/* PBHCopyFile */
+/* PBHGetDirAccess */
+/* PBHGetLogInInfo */
+/* PBHMapID */
+/* PBHMapName */
+/* PBHMoveRename */
+/* PBHOpenDeny */
+/* PBHOpenRFDeny */
+/* PBHSetDirAccess */
+/* PBSetForeignPrivs */
+/* PBShare */
+/* PBUnshare */
+/* Pack2 DILoad */
+/* PackBits literal run of eight bytes */
+/* PackBitsRect */
+/* PixMapHandle for the main screen */
+/* PixPat: patType(0) patMap(2) patData(6) patXData(10) patXValid(14) patXMap(16) pat1Data(20) */
+/* PnLocHFrac */
+/* PopUpMenuSelect: show menu m with item (1-based; 0 means the first) at global top-left, * track the mouse and return the chosen item, or 0 when cancelled. */
+/* PrClose, PrDrvrClose */
+/* PrDrvrDCE */
+/* PrDrvrVers */
+/* PrError */
+/* PrJobDialog */
+/* PrOpen, PrDrvrOpen */
+/* PrOpenDoc */
+/* PrSetError */
+/* PrStlDialog, PrJobDialog */
+/* PrValidate */
+/* PrintDefault */
+/* PrintDefault */
+/* PrintDefault on a TPrint handle */
+/* Read BkPixPat/PnPixPat/FillPixPat data per Inside Macintosh Appendix A Listing A-1. */
+/* Returns the chosen item (1-based), 0 for cancel, -2 to switch to another bar menu (in * *switch_to), -3 when the window was asked to close, or -4 to go back from a submenu to the list * it was opened from. */
+/* SFGetFile(where, prompt, fileFilter, numTypes, typeList, dlgHook, reply) */
+/* SFPutFile */
+/* SFPutFile(where, prompt, origName, dlgHook, reply) */
+/* SPBVersion */
+/* SameProcess(psn1, psn2, VAR result) */
+/* SetEnvirons(smFontForce) */
+/* SetEnvirons(verb: INTEGER; param: LONGINT): OSErr */
+/* SetFrontProcess, WakeUpProcess(psn) */
+/* SetOutlinePreferred */
+/* SetPreserveGlyph */
+/* SetScript(script, verb: INTEGER; param: LONGINT): OSErr */
+/* SndChannel pointer in 68k memory */
+/* SndChannelStatus */
+/* SndChannelStatus, older interfaces */
+/* SndDoubleBufferHeader being played, or 0 */
+/* SndGetSysBeepState */
+/* SndManagerStatus */
+/* SndManagerStatus */
+/* SndPlayDoubleBuffer */
+/* SndPlayDoubleBuffer */
+/* SndSetSysBeepState */
+/* SndSoundManagerVersion */
+/* SndStartFilePlay: refused, but cleanly */
+/* StandardGetFile(fileFilter, numTypes, typeList, reply) */
+/* StandardPutFile */
+/* StandardPutFile(prompt, defaultName, reply) */
+/* StyledLineBreak: a byte result */
+/* TEContinuousStyle */
+/* TEGetHeight */
+/* TEGetPoint */
+/* TEGetStyle */
+/* TEGetStyleScrapHandle */
+/* TENumStyles */
+/* TESetStyleHandle */
+/* TEStyleInsert */
+/* TempDisposeHandle(h, VAR result) */
+/* TempFreeMem */
+/* TempHLock, TempHUnlock(h, VAR result) */
+/* TempMaxMem(VAR grow) */
+/* TempNewHandle(size, VAR result) */
+/* TempTopMem */
+/* The File menu of a 400 by 200 window, "Open" and "Options", and the submenu of "Options", * "Sound" and "A long name to make the list wide". Rows are 16 pixels below a bar of 20. */
+/* The host's view of a run of pixel memory, or NULL if it is not wholly inside one of the areas. */
+/* TxRatio */
+/* VisibleLength */
+/* VisibleLength(textPtr, textLen) */
+/* What a Mac screen would show: the frontmost window's content, otherwise the screen itself. * *raw receives the stored pixel value, which on an indexed screen is the colour table index. */
+/* XER[25:31] byte count for lswx/stswx */
+/* a compressed format */
+/* a hierarchical item is reported as soon as the pointer is on it */
+/* a transferred highlight bit must be reset */
+/* adMin */
+/* addMax */
+/* addOver */
+/* addOver, subOver -> srcXor */
+/* addPin */
+/* addPin, addMax -> srcBic */
+/* all devices, ignore rgn */
+/* and with the argument size */
+/* answers of ctab_index: depth << 24 | rgb */
+/* app1Evt */
+/* awCTable */
+/* badFormat */
+/* bitmap PackBits scanlines */
+/* bits */
+/* bits 26-31 */
+/* blend */
+/* blend -> srcCopy */
+/* bra.s */
+/* bsr.s */
+/* btnCtrl */
+/* cDepthErr */
+/* cDepthErr */
+/* channels */
+/* chkCtrl */
+/* clutType */
+/* clutType or directType */
+/* cmpCount */
+/* cmpSize */
+/* colour pixel pattern */
+/* contents held in memory instead of a host file (see app_file) */
+/* controlErr */
+/* courteous */
+/* createFolder */
+/* crossCursor */
+/* ctSeed */
+/* data offset = 0x00000100 */
+/* default highlight colour: yellow */
+/* desktop pixels where Mac global (0, 0) lands */
+/* desktop pixels where Mac global (0, 0) lands */
+/* destRect.top */
+/* destination of the texture in window pixels */
+/* destination of the texture in window pixels */
+/* device CLUT index overwritten by the palette */
+/* device CLUT index referenced by the palette */
+/* device CLUT index reserved for an animated entry */
+/* diffVolErr */
+/* directType */
+/* disabled btnCtrl */
+/* disabled editText */
+/* display, second button default */
+/* ditherPat */
+/* dontMatch */
+/* editText */
+/* empty ColorTable: size field -1 */
+/* enabled statText */
+/* entry 0: pmAnimated */
+/* entry 1: pmTolerant */
+/* erase */
+/* evType */
+/* every observed colour, one entry per unit of weight */
+/* evtNotEnb */
+/* evtNotEnb */
+/* evtQWhere */
+/* fRectHeight (ascent+descent) */
+/* fill */
+/* first ' ', last '"', 5 wide, 4 high, ascent 3, one word a row; '!' and the symbol have ink */
+/* fnfErr */
+/* folderType */
+/* four greys */
+/* frame */
+/* from the end */
+/* full precision, for matching */
+/* gdDevType */
+/* gdDevType|ext32Device|noDriver|allInit|mainScreen|ramInit|screenDevice|screenActive */
+/* gestaltUndefSelectorErr */
+/* global: the content while visible, empty while hidden */
+/* gw x height, one byte per pixel */
+/* headless or no audio device: tick at which playback ends */
+/* headless or no audio device: when the current buffer ends */
+/* host-owned when type 1 */
+/* iBeamCursor */
+/* iPrVersion */
+/* iTabRes */
+/* id = index + 1 */
+/* id = index + 1 */
+/* inContent */
+/* inDrag */
+/* inGoAway */
+/* inGrow */
+/* inZoomOut */
+/* invert */
+/* its address in memory, 0 if not loaded */
+/* jmp (An), d16(a5), address */
+/* jsr d16(a5) */
+/* kCurrentProcess */
+/* kind: 0 paint (pen pat/mode), 1 erase (bk pat), 2 invert, 3 fill (fill pat, copy) */
+/* kind: 0 paint, 1 erase, 2 invert, 3 fill, 4 frame */
+/* launched by the Finder, long gone */
+/* local coordinate of pixel (0,0) is (bounds.left, bounds.top) */
+/* local coordinates */
+/* longs this glue put on the stack and has not taken back */
+/* low byte of contrlRefCon */
+/* map length = 30 */
+/* map offset = 0x00000100 */
+/* mark while there is no host file: an empty resource fork, or image */
+/* master pointer address, 0 for plain pointers */
+/* maximum load, channels, current load */
+/* menu bar entry index, or -1 for a control pop-up */
+/* modes: background, 32-bit and high-level event aware */
+/* move.l #value,-(a7) */
+/* movea.l #address,An */
+/* movea.l (Am),An */
+/* movea.l (a7)+,An */
+/* name list offset */
+/* native popup menu at global top-left where; returns the item, 0 for none, -1 when headless */
+/* native resize started from the Mac grow box; returns 0 if the size did not change */
+/* native window, 0 when headless or virtual */
+/* near pi */
+/* near pi/2 */
+/* nine compressed bytes in this row */
+/* no types */
+/* nop */
+/* of the application's file: differs from the embedded fork */
+/* offset */
+/* one per import of the program, NULL when unimplemented */
+/* original device CLUT colour for owned indexes */
+/* packSize */
+/* packSize */
+/* packType 0: default packing */
+/* packType 1: no packing */
+/* paint */
+/* paintRect */
+/* palette entry -> device CLUT index, -1 if unmapped */
+/* palette entry owning an overwritten index, -1 if shared */
+/* patType 1: PixMap without baseAddr (46 bytes), then ColorTable, then PixData */
+/* per-field nibble: LT=8 GT=4 EQ=2 SO=1 */
+/* permission */
+/* permission: the host files are opened as needed */
+/* pixelType: indexed */
+/* plusCursor */
+/* pmAnimated */
+/* pmAnimated */
+/* pmTable follows as a ColorTable */
+/* pmTolerant */
+/* pmTolerant */
+/* pmTolerant + pmExplicit */
+/* pmVersion */
+/* prInfo and prInfoPT */
+/* prJob: first, last, copies */
+/* prStl: page size in 1/120 inch */
+/* presents to repeat although nothing changed */
+/* qErr: no longer in the queue */
+/* rPaper */
+/* raw IEEE-754 double bit patterns (single values widened) */
+/* returns 1 and fills ev if an event matching mask is available */
+/* rgbOpColor: blend weights / addPin max / subPin min */
+/* rmvResFailed */
+/* rows [top, bottom) */
+/* rts, to the address pushed */
+/* runtime-owned Enhancements menu */
+/* scChannelBusy */
+/* screen pixels per Mac pixel; 0 picks one that fits the desktop */
+/* seconds since 1904, matching Mac File Manager dates */
+/* segment registers for mfsr/mtsr/mfsrin/mtsrin */
+/* sfReplacing */
+/* shield rect */
+/* signature: not kept with the resource fork */
+/* single device pass */
+/* six items: the count is stored minus one */
+/* smBreakWord */
+/* smRoman, smSystemScript, smCurrentScript */
+/* smScriptAppFond: Geneva */
+/* smScriptAppFondSize */
+/* smScriptEnabled */
+/* smScriptHelpFondSize */
+/* smScriptMonoFondSize: Monaco */
+/* smScriptPrefFondSize */
+/* smScriptSmallFondSize */
+/* smScriptSysFond: Chicago */
+/* smScriptSysFondSize */
+/* smScriptVersion */
+/* smSingleByte */
+/* sorted by address */
+/* srcCopy */
+/* stage 0: display, button 1 default */
+/* start[i] .. start[i+1] index xs for row top+i */
+/* statusErr */
+/* subOver */
+/* subPin */
+/* subPin, transparent, adMin -> srcOr */
+/* submenu is the menu a hierarchical item opens, 0 for an ordinary item. */
+/* sysBeepEnable */
+/* texture size in Mac pixels and menu bar rows in it */
+/* the content's pixels (at the display depth), in the pixel area */
+/* the game's desktop/Background window: virtual, never a native window */
+/* the item whose submenu is showing, or 0 */
+/* the list this submenu was opened from, or NULL */
+/* the main display's CTabHandle */
+/* the used block holding addr */
+/* three items */
+/* two items */
+/* type list offset */
+/* underline */
+/* unimpErr */
+/* vRefNum */
+/* visible.top */
+/* wNoHit falls through */
+/* watchCursor */
+/* where the content starts in buf: its screen position on a display page */
+/* which of its two buffers comes next */
+/* window pixels per texture pixel */
+/* window pixels per texture pixel */

@@ -1,5 +1,3 @@
-/* Deferred tasks: Time Manager timers, vertical-retrace tasks and asynchronous callback
- * completion, all dispatched from the runtime's ordinary event/tick polling points. */
 #include "runtime.h"
 
 #define TM_ACTIVE 0x8000u
@@ -16,7 +14,6 @@
 #define V_TYP_ERR (-2)
 #define PB_COMPLETION 12
 #define PB_RESULT 16
-/* 24 hours 22 minutes in milliseconds: the revised Time Manager's hardware-counter range. */
 #define TM_MAX_MS 87724005
 
 typedef struct TmEntry {
@@ -138,8 +135,6 @@ static VblEntry *vbl_find(uint32_t task) {
     return NULL;
 }
 
-/* The queue is also visible to programs: the header at LM_VBLQueue (flags, head, tail) and the
- * link in each task name the installed tasks in order. */
 static void vbl_sync_links(void) {
     uint32_t tail = 0;
     for (VblEntry *e = vbl_head; e; e = e->next) {
@@ -150,9 +145,6 @@ static void vbl_sync_links(void) {
     WR32(LM_VBLQueue + 6, tail);
 }
 
-/* Some drivers move their task to the front by relinking the queue themselves. Take over the new
- * order, but only of a chain that holds exactly the installed tasks: following anything else could
- * lead through memory that has been reused. */
 static void vbl_adopt_order(void) {
     VblEntry *order = NULL, **tail = &order;
     uint32_t task = RD32(LM_VBLQueue + 2);
@@ -209,8 +201,6 @@ int16_t vbl_remove(uint32_t task) {
     return noErr;
 }
 
-/* Revised Time Manager tasks receive their record in A1 on 68k; VBL tasks receive it in A0.
- * PowerPC tasks receive it as the first explicit parameter. */
 static void call_guest_task(uint32_t proc, uint32_t task, int addr_reg) {
     GuestState *saved = guest_state_save();
 #if RT_CPU_PPC
@@ -255,9 +245,6 @@ static void io_dispatch_completions(void) {
     }
 }
 
-/* Decrement one VBL entry across a single tick boundary. Returns the procedure when the guest
- * count has just reached zero; the count has already been written back so a repeating task can
- * reset it from its callback. */
 static uint32_t vbl_advance_one_tick(VblEntry *e) {
     e->last_tick++;
     int16_t count = (int16_t)RD16(e->task + VBL_COUNT);
@@ -292,7 +279,6 @@ static void vbl_dispatch_due(void) {
             uint32_t proc = vbl_advance_one_tick(e);
             if (proc) {
                 call_guest_task(proc, task, 0);
-                /* The task stays in the queue only if its callback reloaded vblCount. */
                 if (vbl_find(task) == e && !(int16_t)RD16(task + VBL_COUNT)) vbl_remove(task);
             }
         }
@@ -315,8 +301,6 @@ static void tm_dispatch_due(void) {
     }
 }
 
-/* Run callbacks whose time has arrived. This is a deferred callback context, not a hardware
- * interrupt: the interrupted guest register state is saved and restored around every callback. */
 void tasks_pump(void) {
     if (in_pump) return;
     in_pump = 1;

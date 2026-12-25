@@ -1,13 +1,3 @@
-/* Shared Win32 host platform: native window integration, menu bar, input, timing, file dialogs and test scripts.
- * Included by plat_sdl.c or plat_win32.c, which select the presentation backend before inclusion.
- *
- * Every Mac window is a native window whose client area shows that window's own pixels, scaled.
- * Mac global (h, v) maps from the Mac screen origin on the desktop: the main window's client
- * origin after native chrome, shifted for a main window that does not sit at (0,0). Native chrome
- * never moves the Mac window frame; it moves the screen origin, so secondary windows stay aligned
- * with the main window's content and a screen-covering window still matches the display bounds.
- * The main window carries the game's menus as a native menu bar and owns the other windows, so
- * panels and dialogs stay above it. */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <windowsx.h>
@@ -41,8 +31,6 @@ static int qhead, qtail;
 static HostEvent pending_autokey;
 static int autokey_pending;
 
-/* Headless runs use virtual time only: it advances when the game waits or polls, never with the
- * wall clock, so scripted runs behave the same on a fast and a slow machine. */
 static double now_ms(void) {
     if (plat_headless) return virtual_ms;
     LARGE_INTEGER t;
@@ -133,7 +121,6 @@ void plat_set_data_dir(const char *dir) {
     while (n > 3 && (data_dir[n - 1] == '\\' || data_dir[n - 1] == '/')) data_dir[--n] = 0;
 }
 
-/* ---- host file-system primitives for the File Manager ------------------------------------- */
 static uint32_t plat_fs_mactime(const FILETIME *ft) {
     ULARGE_INTEGER u;
     u.LowPart = ft->dwLowDateTime;
@@ -263,7 +250,7 @@ static int special_char(int vk) {
     }
 }
 
-static uint16_t script_mods;   /* modifier keys held by the script */
+static uint16_t script_mods;
 
 uint16_t plat_modifiers(void) {
     uint16_t m = script_mods;
@@ -279,12 +266,10 @@ uint16_t plat_modifiers(void) {
 
 static void set_key(int mac, int down) {
     if (mac < 0 || mac > 127) return;
-    /* KeyMap bit order: byte k/8, bit k%8 (little-endian bits within each byte) */
     if (down) keymap[mac >> 3] |= (uint8_t)(1 << (mac & 7));
     else keymap[mac >> 3] &= (uint8_t)~(1 << (mac & 7));
 }
 
-/* Mac text is Mac Roman (code page 10000). */
 static void mac_to_wide(const char *s, WCHAR *out, int n) {
     if (!MultiByteToWideChar(10000, 0, s, -1, out, n)) MultiByteToWideChar(CP_ACP, 0, s, -1, out, n);
 }
@@ -303,7 +288,6 @@ static void wide_to_utf8(const WCHAR *s, char *out, int n) {
 
 static int floor_div(int a, int b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
 
-/* ---- native windows ---------------------------------------------------------------------- */
 #define MAXHOST 64
 typedef struct {
 #if HOST_BACKEND_SDL
@@ -321,7 +305,7 @@ typedef struct {
     uint32_t pixels;   /* Mac address of the pw x ph pixels at depth */
     int pw, ph, depth;
     uint32_t ctab;
-    int fullscreen;    /* borderless full-screen presentation */
+    int fullscreen;
 #if HOST_BACKEND_SDL
     int texw, texh, targetw, targeth;
 #endif
@@ -332,7 +316,7 @@ typedef struct {
 
 static HostWin hosts[MAXHOST];   /* id = index + 1 */
 static int main_id;
-static int syncing;              /* the runtime is changing native windows itself */
+static int syncing;
 static int grow_tracking, grow_w, grow_h;
 static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp);
 #if !HOST_BACKEND_SDL
@@ -376,9 +360,6 @@ static void unsubclass_window(HostWin *hw) {
 
 #endif
 
-/* Native frames for the Mac window kinds: the main window is an application window, whose close
- * button runs the game's own Close or Quit (see sync_close_box and WM_CLOSE); dialog-style windows are captioned
- * popups, with a close button only if the Mac window has a close box; document windows are tool windows, resizable if they have a grow box. */
 static int panel_window(const HostWin *hw) {
     return host_id(hw) != main_id && wm_borderless_panel(hw->proc, hw->go_away, hw->title);
 }
@@ -394,7 +375,6 @@ static void host_style(const HostWin *hw, int is_main, DWORD *style, DWORD *ex) 
         *style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | sizing;
         *ex = 0;
     } else if (wm_borderless_panel(hw->proc, hw->go_away, hw->title)) {
-        /* An untitled plainDBox with no close box is a borderless overlay panel. */
         *style = WS_POPUP;
         *ex = WS_EX_TOOLWINDOW;
     } else if (hw->proc == 1 || hw->proc == 2 || hw->proc == 3 || hw->proc == 5) {
@@ -407,9 +387,6 @@ static void host_style(const HostWin *hw, int is_main, DWORD *style, DWORD *ex) 
 }
 
 static void apply_title(HostWin *hw) {
-    /* Mac windows with a dialog-box frame have no title bar, so their title was never shown;
-     * natively they get a caption and carry the game's name. A borderless panel has no caption
-     * and no title. */
     int titled = !(hw->proc == 1 || hw->proc == 2 || hw->proc == 3) && !panel_window(hw);
     const char *title = panel_window(hw) ? "" : (titled && hw->title[0] ? hw->title : rt_game.name);
     WCHAR w[256];
@@ -419,11 +396,8 @@ static void apply_title(HostWin *hw) {
     syncing--;
 }
 
-/* ---- application icon ---------------------------------------------------------------------- */
 static HICON app_icon_big, app_icon_small;
 
-/* Build an icon resource image (BITMAPINFOHEADER + bottom-up BGRA + 1-bit AND mask) so
- * CreateIconFromResourceEx can turn it into a native taskbar and title-bar icon. */
 static HICON make_app_hicon(const RtIcon *ic) {
     if (!ic || !ic->rgba || ic->width <= 0 || ic->height <= 0 || ic->width > 256 || ic->height > 256) return NULL;
     int w = ic->width, h = ic->height;
@@ -498,8 +472,6 @@ static void apply_icon(HostWin *hw) {
     if (app_icon_big) SendMessageW(hw->hwnd, WM_SETICON, ICON_BIG, (LPARAM)app_icon_big);
 }
 
-/* Where the pixels are drawn inside the client area: the window's own scaled frame, or a
- * borderless full-screen view fitted to the client area with its aspect ratio kept. */
 static int dest_rect(const HostWin *hw, RECT cr, int *dx, int *dy, int *dw, int *dh) {
     if (hw->pw <= 0 || hw->ph <= 0) return 0;
     if (!hw->fullscreen) {
@@ -525,8 +497,6 @@ static void place(HostWin *hw);
 static void reposition_after_origin_change(HostWin *except);
 static int repositioning;
 
-/* Move and size the native window so its client area covers the Mac content, allowing for the
- * frame, the menu bar (which may wrap) and a scaled position that is off by less than a pixel. */
 static void place(HostWin *hw) {
     if (!hw->hwnd || IsIconic(hw->hwnd)) return;
     if (hw->fullscreen) {
@@ -582,8 +552,6 @@ static void place(HostWin *hw) {
                      SWP_NOZORDER | SWP_NOACTIVATE);
     }
 #endif
-    /* Move the outer window (keeping its size) so its client area lands on the Mac content's
-     * desktop position, with the native frame and menu bar kept inside the work area. */
     o = (POINT){0, 0};
     ClientToScreen(hw->hwnd, &o);
     int dx = want.left - o.x, dy = want.top - o.y;
@@ -601,7 +569,6 @@ static void place(HostWin *hw) {
         POINT np = {0, 0};
         ClientToScreen(hw->hwnd, &np);
         if (host_id(hw) == main_id) {
-            /* Keep the Mac window where it is; the native frame pushed the screen origin instead. */
             int nsx = np.x - hw->content.left * scale;
             int nsy = np.y - hw->content.top * scale;
             if (nsx != screen_x || nsy != screen_y) {
@@ -610,7 +577,6 @@ static void place(HostWin *hw) {
                 reposition_after_origin_change(hw);
             }
         } else {
-            /* The native frame was kept on the desktop, so move the Mac window with its client area. */
             int h = floor_div(np.x - screen_x, scale), v = floor_div(np.y - screen_y, scale);
             if (h != hw->content.left || v != hw->content.top) {
                 hw->content = rect_offset(hw->content, h - hw->content.left, v - hw->content.top);
@@ -620,8 +586,6 @@ static void place(HostWin *hw) {
     }
 }
 
-/* Every window follows the Mac screen origin. Re-place the others when the main window's native
- * chrome or the user moves it; guard against re-entering from one of those placements. */
 static void reposition_after_origin_change(HostWin *except) {
     if (repositioning) return;
     repositioning = 1;
@@ -632,12 +596,8 @@ static void reposition_after_origin_change(HostWin *except) {
     repositioning = 0;
 }
 
-/* The close button, Alt+F4 and the window menu's Close follow the Mac close box, except on the
- * main window: it is the application's window, so it can always be closed (see WM_CLOSE). */
 static uint32_t game_menu_choice(const char *item);
 
-/* The native close button works when there is something for it to do: the Mac window has a
- * close box, or it is the main window and the game's Game/File menu offers Close or Quit. */
 static void sync_close_box(HostWin *hw) {
     HMENU sys = GetSystemMenu(hw->hwnd, FALSE);
     int on = hw->go_away || ((int)(hw - hosts) + 1 == main_id && (game_menu_choice("Close") || game_menu_choice("Quit")));
@@ -659,7 +619,6 @@ static void restyle(HostWin *hw) {
     place(hw);
 }
 
-/* The rows of a window's own buffer or display page, NULL when the span is out of range. */
 static const uint8_t *host_pixel_base(HostWin *hw, int depth, int *row_bytes) {
     int rb = display_pixmap_row_bytes(hw->pw, depth);
     *row_bytes = rb;
@@ -686,8 +645,6 @@ static void destroy_renderer(HostWin *hw) {
     hw->targetw = hw->targeth = 0;
 }
 
-/* Resize notifications can arrive through the Win32 proc while SDL's renderer still has the old
- * output size, so make the renderer track the actual client area before presenting. */
 static void sync_renderer_output(HostWin *hw) {
     if (!hw->renderer) return;
     RECT cr;
@@ -699,7 +656,6 @@ static void sync_renderer_output(HostWin *hw) {
     hw->renderer = create_renderer(hw->window);
 }
 
-/* Show a window's pixels, scaled; anything past them (while a resize is pending) is the desktop-neutral background. */
 static int ensure_texture(HostWin *hw) {
     if (!hw->renderer || hw->pw <= 0 || hw->ph <= 0) return 0;
     if (hw->texture && hw->texw == hw->pw && hw->texh == hw->ph) return 1;
@@ -813,8 +769,6 @@ static void fill_gutter(HDC dc, const RECT *cr, int l, int t, int r, int b, HBRU
     if (IntersectRect(&out, &area, cr)) FillRect(dc, &out, bg);
 }
 
-/* Paint only the margins around the presented pixels. Filling the whole client first leaves the
- * unbuffered clear visible between FillRect and StretchDIBits, flashing the background colour. */
 static void blit(HostWin *hw, HDC dc) {
     RECT cr;
     GetClientRect(hw->hwnd, &cr);
@@ -1008,7 +962,6 @@ void plat_win_enable(int id, int enable) {
     if (hw && !IsWindowEnabled(hw->hwnd) != !enable) EnableWindow(hw->hwnd, enable);
 }
 
-/* ---- menu bar ------------------------------------------------------------------------------- */
 #define MAXPOP 16
 static struct { HMENU h; uint32_t mac; } popups[MAXPOP];
 static int npopups;
@@ -1054,7 +1007,6 @@ static void fill_popup_level(HMENU pm, uint32_t m, int depth) {
         AppendMenuW(pm, MF_STRING | (st.enabled ? 0 : MF_GRAYED) | (st.checked ? MF_CHECKED : 0), (UINT_PTR)((id << 8) | i), label);
     }
 }
-/* DeleteMenu also destroys the submenus, which are filled again with their parent. */
 static void fill_popup(HMENU pm, uint32_t m) { fill_popup_level(pm, m, 0); }
 
 #define ID_UI_SCALE_2X 0xF001
@@ -1062,7 +1014,6 @@ static void fill_popup(HMENU pm, uint32_t m) { fill_popup_level(pm, m, 0); }
 #define ID_UI_SCALE_4X 0xF003
 #define ID_UI_SCALE_5X 0xF004
 
-/* Runtime-owned Enhancements menu (shown before Help) for games that ask for it. */
 static void append_enhancements(HMENU bar) {
     HMENU scale_menu = CreatePopupMenu();
     AppendMenuW(scale_menu, MF_STRING, ID_UI_SCALE_2X, L"&2x");
@@ -1078,12 +1029,10 @@ static void append_enhancements(HMENU bar) {
     AppendMenuW(bar, MF_POPUP, (UINT_PTR)enh, L"&Enhancements");
 }
 
-/* The Apple menu (titled with the Apple character) becomes Help, at the end as on Windows. */
 static void rebuild_menubar(void) {
     menu_dirty = 0;
     HostWin *mw = host(main_id);
     if (!mw) return;
-    /* The native menu bar stays attached in full-screen too: menu-driven games need it. */
     sync_close_box(mw);
     HMENU bar = CreateMenu();
     npopups = 0;
@@ -1096,7 +1045,7 @@ static void rebuild_menubar(void) {
             menu_get_title(m, t, sizeof t);
             int apple = t[0] == 0x14;
             if (apple != pass) continue;
-            if (!apple && !t[0] && menu_count_items(m) == 0) continue; /* invisible placeholder */
+            if (!apple && !t[0] && menu_count_items(m) == 0) continue;
             HMENU pm = CreatePopupMenu();
             fill_popup(pm, m);
             popups[npopups].h = pm;
@@ -1121,7 +1070,6 @@ static void rebuild_menubar(void) {
     place(mw);
 }
 
-/* The UI scale chosen in the Enhancements menu is remembered in the data folder. */
 static void host_settings_path(char *out, int n) { snprintf(out, n, "%s\\settings.ini", data_dir); }
 
 static int load_saved_ui_scale(void) {
@@ -1148,8 +1096,6 @@ static void save_ui_scale(int s) {
     fclose(f);
 }
 
-/* Change the UI scale live: every native window keeps its Mac coordinates and is resized and
- * repositioned to the new pixel scale. */
 void plat_set_ui_scale(int s) {
     if (s < 2 || s > 5) return;
     int changed = s != scale;
@@ -1167,7 +1113,6 @@ void plat_set_ui_scale(int s) {
     syncing--;
 }
 
-/* Handle a native menu command: the shell's own items first, then the Mac game's menus. */
 static int run_menu_command(UINT id) {
     if (id == ID_UI_SCALE_2X) { plat_set_ui_scale(2); return 1; }
     if (id == ID_UI_SCALE_3X) { plat_set_ui_scale(3); return 1; }
@@ -1180,7 +1125,6 @@ static int run_menu_command(UINT id) {
     return 0;
 }
 
-/* An enabled item of the named menu (by its Mac text), as a menu choice result, or 0. */
 static uint32_t named_menu_choice(const char *menu_title, const char *item) {
     for (int i = 0; i < menu_bar_count(); i++) {
         uint32_t m = menu_bar_get(i);
@@ -1231,9 +1175,6 @@ void plat_win_set_main(int id) {
     }
 }
 
-/* Mac global coordinates to desktop screen pixels: mapped from the Mac screen origin when no
- * sized host window is available, or from the window's client area (scaled 1:1 when windowed, or
- * through the fitted full-screen view). */
 static void host_mac_to_screen(const HostWin *hw, int h, int v, int *x, int *y) {
     if (!hw || hw->pw <= 0 || hw->ph <= 0) {
         *x = screen_x + h * scale;
@@ -1262,8 +1203,6 @@ static void host_mac_to_screen(const HostWin *hw, int h, int v, int *x, int *y) 
     *y = p.y;
 }
 
-/* A drop-down list below the control (above it near the bottom of the desktop), never covering
- * it, with the current item ticked. Released where it was pressed, it stays open for a click. */
 int plat_popup_menu(uint32_t m, Rect control, int cur) {
     if (plat_headless) return -1;
     HMENU pm = CreatePopupMenu();
@@ -1286,7 +1225,6 @@ int plat_popup_menu(uint32_t m, Rect control, int cur) {
     return cmd ? (cmd & 0xFF) : 0;
 }
 
-/* ---- changes the user makes to native windows ---------------------------------------------- */
 static void post_part(HostWin *hw, int part, uint32_t result) {
     plat_post_mouse_down((Point){hw->content.top, hw->content.left}, hw->macw, part, result);
 }
@@ -1296,7 +1234,6 @@ static void host_moved(HostWin *hw) {
     POINT o = {0, 0};
     ClientToScreen(hw->hwnd, &o);
     if (host_id(hw) == main_id) {
-        /* Dragging the main window moves the Mac screen origin and its secondary windows with it. */
         int nsx = o.x - hw->content.left * scale;
         int nsy = o.y - hw->content.top * scale;
         if (nsx == screen_x && nsy == screen_y) return;
@@ -1311,8 +1248,6 @@ static void host_moved(HostWin *hw) {
     wm_host_moved(hw->macw, h, v);
 }
 
-/* The game resizes its windows itself (GrowWindow then SizeWindow), so a native resize is handed
- * over as a click in the grow box. */
 static void host_resized(HostWin *hw) {
     if (hw->fullscreen) return;
     RECT cr;
@@ -1374,8 +1309,6 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (hw && hw->go_away) {
             post_part(hw, inGoAway, 0);
         } else if (hw && (int)(hw - hosts) + 1 == main_id) {
-            /* No Mac close box to click: close the main window the game's own way, Close in
-             * its Game or File menu while a document is open, otherwise Quit. */
             uint32_t choice = game_menu_choice("Close");
             if (!choice) choice = game_menu_choice("Quit");
             if (choice) plat_post_mouse_down((Point){0, 0}, 0, inMenuBar, choice);
@@ -1453,7 +1386,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         } else {
             pending_vk_code = mk;
         }
-        if (msg == WM_SYSKEYDOWN) break; /* Alt and F10 open the menu bar, Alt+F4 closes */
+        if (msg == WM_SYSKEYDOWN) break;
         return 0;
     }
     case WM_KEYUP:
@@ -1487,7 +1420,6 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
 #endif
 }
 
-/* The Mac screen covers the work area, at least 640x480. */
 static void choose_screen_size(void) {
     if (!plat_headless) {
         RECT wa;
@@ -1507,7 +1439,6 @@ static void choose_screen_size(void) {
     if (screen_h > 4095) screen_h = 4095;
 }
 
-/* A GUI program has no console; started from one, its traces and test output still go there. */
 void plat_attach_console(void) {
     HANDLE e = GetStdHandle(STD_ERROR_HANDLE);
     if ((e && e != INVALID_HANDLE_VALUE) || !AttachConsole(ATTACH_PARENT_PROCESS)) return;
@@ -1521,9 +1452,6 @@ void plat_init(bool headless, int sc) {
     scale = sc >= 1 ? sc : 2;
     QueryPerformanceFrequency(&freq);
     QueryPerformanceCounter(&t0);
-    /* TickCount counts 60 Hz ticks since boot on the Mac; the game seeds its RNG from it.
-     * Windowed runs start from system uptime so separate launches get different seeds;
-     * headless runs keep virtual time zero-based for repeatable scripted tests. */
     boot_ms = headless ? 0.0 : (double)GetTickCount64();
     if (!data_dir[0]) {
         GetModuleFileNameA(NULL, data_dir, MAX_PATH);
@@ -1571,7 +1499,6 @@ void plat_shutdown(void) {
 #endif
 }
 
-/* Look for drawing done straight into screen memory, at most once a frame. */
 static void note_screen_writes(void) {
     static DWORD last;
     DWORD now = GetTickCount();
@@ -1623,7 +1550,6 @@ int plat_win_read_pixel(int id, int x, int y, uint32_t *rgb) {
     GetClientRect(hw->hwnd, &cr);
     if (cr.right != hw->targetw || cr.bottom != hw->targeth || x >= hw->targetw || y >= hw->targeth) return 0;
     if (SDL_SetRenderTarget(hw->renderer, hw->target) != 0) return 0;
-    /* SDL 2.0.20's Direct3D 11 renderer binds a newly selected target only while flushing a draw. */
     SDL_RenderDrawPoint(hw->renderer, -1, -1);
     uint32_t px = 0;
     SDL_Rect r = {x, y, 1, 1};
@@ -1642,15 +1568,10 @@ void plat_maybe_present(void) {
     if (!plat_headless && GetTickCount() - last_present_ms >= 15) plat_present();
 }
 
-/* What a poll or a Toolbox call costs in a headless run. A millisecond keeps polling loops
- * short; a program that makes thousands of calls a frame needs less (script command "pace"). */
 static double poll_ms = 1.0;
 
 void plat_pump(int wait_ms) {
     if (plat_headless) {
-        /* Polling loops still consume a little virtual time so delays and scripts progress.
-         * A zero-time poll inside an atomic definition call is only a query, though, and
-         * must not perturb the outer operation's timing. */
         if (wait_ms > 0 || !rt_poll_suspended()) virtual_ms += wait_ms > 0 ? wait_ms : poll_ms;
         script_tick();
         return;
@@ -1710,8 +1631,6 @@ int plat_alert(int type, const char *title, const char *text,
 
 static char **script_lines;
 
-/* The answer when nobody can be asked: the suggested or default name in the data folder. As in
- * the dialog, only a file that exists can be opened; otherwise it counts as cancelled. */
 static int scripted_file(int save, const char *defname, char *out, int outlen) {
     snprintf(out, outlen, "%s\\%s", data_dir, defname && *defname ? defname : rt_game.default_save);
     PlatFsInfo info;
@@ -1741,7 +1660,6 @@ int plat_file_dialog(int save, const char *prompt, const char *defname, char *ou
     return 1;
 }
 
-/* ---- input scripts -------------------------------------------------------------------------- */
 static int script_n, script_pos;
 static double script_wait_until;
 static int script_wait_line = -1;
@@ -1770,8 +1688,6 @@ static void script_add(char *line) {
     script_lines[script_n++] = _strdup(line);
 }
 
-/* "-" reads the commands from standard input while the program runs. Virtual time stands still until
- * the next line arrives, so typing a session by hand gives the same run as a script file with it. */
 void script_load(const char *path) {
     for (int i = 0; i < script_n; i++) free(script_lines[i]);
     script_n = script_pos = 0;
@@ -1807,7 +1723,6 @@ static uint32_t script_window(const char *title) {
     return w;
 }
 
-/* One line per native window, for tests: fields separated by '|'. */
 static void dump_windows(const char *path) {
     FILE *f = fopen(path, "w");
     if (!f) return;
@@ -1881,7 +1796,6 @@ static void dump_windows(const char *path) {
     fclose(f);
 }
 
-/* Translate a script key name to a Mac virtual key code and character code. */
 static int script_key(const char *name, int *keycode, int *charcode) {
     static const struct { const char *name; int key, ch; } named[] = {
         {"space", 0x31, 0x20}, {"return", 0x24, 0x0D}, {"enter", 0x4C, 0x03},
@@ -1911,8 +1825,6 @@ static int script_key(const char *name, int *keycode, int *charcode) {
     return 0;
 }
 
-/* A key press or release as the keyboard would deliver it: the key map changes too. */
-/* A modifier key changes the state later events carry; like on a Mac it is not an event itself. */
 static int script_modifier(const char *name, int down) {
     static const struct { const char *name; int key; uint16_t bit; } mods[] = {
         {"command", 0x37, modCmdKey}, {"shift", 0x38, modShiftKey}, {"capslock", 0x39, modAlphaLock},
@@ -2072,7 +1984,6 @@ void script_tick(void) {
     }
 }
 
-/* The Mac screen as a Mac would show it: windows in their stacking order over the desktop. */
 void plat_screenshot(const char *path) {
     FILE *f = fopen(path, "wb");
     if (!f) return;
@@ -2100,7 +2011,6 @@ void plat_screenshot(const char *path) {
     rt_log("script: screenshot %s", path);
 }
 
-/* Clipboard text: Mac line ends (CR) <-> Windows CRLF; bytes are passed through. */
 void plat_clipboard_set(const char *mac_text, int n) {
     if (plat_headless || !OpenClipboard(NULL)) return;
     EmptyClipboard();

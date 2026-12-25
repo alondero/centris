@@ -87,7 +87,7 @@ def _display_path(directory):
     """The folder as the user would type it: relative when it is under the current folder."""
     try:
         rel = os.path.relpath(directory)
-    except ValueError:      # another drive
+    except ValueError:
         rel = directory
     return (directory if rel.startswith("..") else rel).replace("\\", "/")
 

@@ -1,0 +1,49 @@
+# 30. Fit Mac windows into the native desktop
+
+Status: accepted. Recorded 2026-12-25 from comments in the code.
+
+## Context
+
+Native frames, menu bars and focus rules change where a window's content can be, and a Mac program expects exact positions.
+
+## Decision
+
+Native chrome moves the origin of the Mac screen on the desktop, never the Mac window. User actions reach the program as the matching Mac clicks.
+
+- `rt_main` (`runtime/main.c`): On POSIX the runtime runs on a thread with a large stack, matching the 64 MB stack the Windows executable reserves at link time.
+- `runtime/plat_host_posix.inc`: Every Mac window is an SDL window showing that window's own pixels, scaled. The main window reserves `MBAR_H` Mac pixels at the top for the game's menu bar. Drop-down and pop-up menus are drawn over the owning window so that they work on X11 and Wayland alike. Mac global mouse coordinates map onto each window's content directly, so native window placement is only cosmetic.
+- `control_char_sc` (`runtime/plat_host_posix.inc`): Control characters delivered as text on the Mac but not through SDL_TEXTINPUT.
+- `window_metrics` (`runtime/plat_host_posix.inc`): The texture holds the window content below the main window's menu bar; it is scaled by the integer UI scale when windowed, or fitted to the full-screen window.
+- `place` (`runtime/plat_host_posix.inc`): When native chrome or the desktop edge pushes the main window, the Mac screen origin moves.
+- `menu_mouse` (`runtime/plat_host_posix.inc`): While the button is down SDL reports the mouse relative to the window with the keyboard focus, which need not be the one with the menu.
+- `SUBMENU_LEAVE_MS` (`runtime/plat_host_posix.inc`): The delay is long enough to cross a corner of the parent on the way to the submenu.
+- `show_menu_list` (`runtime/plat_host_posix.inc`): When the pointer moves quickly, the last position is not skipped to: a submenu item on the way must not be missed.
+- `handle_sdl_event` (`runtime/plat_host_posix.inc`): X can report a size the window had before the program's own resize, late enough to look like the user's. The size expected then follows and settles it.
+- `script_modifier` (`runtime/plat_host_posix.inc`, `runtime/plat_host_win32.inc`): A modifier key changes the state later events carry; like on a Mac it is not an event itself.
+- `runtime/plat_host_win32.inc`: `plat_sdl.c` or `plat_win32.c` includes this file and selects the presentation backend. Every Mac window is a native window whose client area shows that window's own pixels, scaled. Mac global (h, v) maps from the Mac screen origin on the desktop: the main window's client origin after native chrome, shifted for a main window that does not sit at (0,0). Native chrome never moves the Mac window frame; it moves the screen origin, so secondary windows stay aligned with the main window's content and a screen-covering window still matches the display bounds. The main window carries the game's menus as a native menu bar and owns the other windows, so panels and dialogs stay above it.
+- `panel_window` (`runtime/plat_host_win32.inc`): Native frames for the Mac window kinds: the main window is an application window, whose close button runs the game's own Close or Quit (see sync_close_box and WM_CLOSE); dialog-style windows are captioned popups, with a close button only if the Mac window has a close box; document windows are tool windows, resizable if they have a grow box.
+- `apply_title` (`runtime/plat_host_win32.inc`): Mac windows with a dialog-box frame have no title bar, so their title was never shown; natively they get a caption and carry the game's name. A borderless panel has no caption and no title.
+- `place` (`runtime/plat_host_win32.inc`): Move and size the native window so its client area covers the Mac content, allowing for the frame, the menu bar (which may wrap) and a scaled position that is off by less than a pixel.
+- `place` (`runtime/plat_host_win32.inc`): The Mac window stays where it is; the native frame pushes the screen origin instead.
+- `place` (`runtime/plat_host_win32.inc`): For a secondary window whose native frame was kept on the desktop, the Mac window moves with its client area.
+- `reposition_after_origin_change` (`runtime/plat_host_win32.inc`): Every window follows the Mac screen origin. Re-place the others when the main window's native chrome or the user moves it; guard against re-entering from one of those placements.
+- `game_menu_choice` (`runtime/plat_host_win32.inc`): The close button, Alt+F4 and the window menu's Close follow the Mac close box, except on the main window: it is the application's window, so it can always be closed (see WM_CLOSE).
+- `sync_close_box` (`runtime/plat_host_win32.inc`): The native close button works when there is something for it to do: the Mac window has a close box, or it is the main window and the game's Game/File menu offers Close or Quit.
+- `sync_renderer_output` (`runtime/plat_host_win32.inc`): Resize notifications can arrive through the Win32 proc while SDL's renderer still has the old output size, so make the renderer track the actual client area before presenting.
+- `blit` (`runtime/plat_host_win32.inc`): Paint only the margins around the presented pixels. Filling the whole client first leaves the unbuffered clear visible between FillRect and StretchDIBits, flashing the background colour.
+- `fill_popup` (`runtime/plat_host_win32.inc`): DeleteMenu also destroys the submenus, which are filled again with their parent.
+- `rebuild_menubar` (`runtime/plat_host_win32.inc`): The Apple menu (titled with the Apple character) becomes Help, at the end as on Windows.
+- `rebuild_menubar` (`runtime/plat_host_win32.inc`): The native menu bar stays attached in full-screen too: menu-driven games need it.
+- `host_moved` (`runtime/plat_host_win32.inc`): Dragging the main window moves the Mac screen origin and its secondary windows with it.
+- `host_resized` (`runtime/plat_host_win32.inc`): The game resizes its windows itself (GrowWindow then SizeWindow), so a native resize is handed over as a click in the grow box.
+- `wndproc` (`runtime/plat_host_win32.inc`): No Mac close box to click: close the main window the game's own way, Close in its Game or File menu while a document is open, otherwise Quit.
+- `plat_attach_console` (`runtime/plat_host_win32.inc`): A GUI program has no console; started from one, its traces and test output still go there.
+- `plat_win_read_pixel` (`runtime/plat_host_win32.inc`): SDL 2.0.20's Direct3D 11 renderer binds a newly selected target only while flushing a draw.
+- `HOST_BACKEND_SDL` (`runtime/plat_sdl.c`): On Windows the SDL backend drives native Win32 windows and menus through SDL. On other systems the host implements presentation and input itself with SDL2.
+- `HostEvent` (`runtime/runtime.h`): A mouse-down from a native window names that window (win); a native close button, resize or menu choice also names the window part it stands for and its answer (result).
+- `host_sync` (`runtime/wm.c`): A front dialog with a modal frame (or any dialog, for games that set wm_all_dialogs_modal) disables the real windows behind it, as native modal dialogs do. Windows are enabled before and disabled after the dialog is shown or hidden, so activation stays with us.
+- `tests/runtime_win32_present_test.c`: The Win32 presentation test checks that `blit` does not clear the presented pixels before `StretchDIBits` and still paints the surrounding margins. Its build redirects `FillRect` and `StretchDIBits` to recording stand-ins.
+
+## Consequences
+
+Secondary windows stay aligned with the main one. Workarounds for host libraries stay in the platform files.

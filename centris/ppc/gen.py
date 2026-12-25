@@ -5,7 +5,7 @@ from .analyze import Analysis
 from .emit import emit_function, fname
 
 PRELUDE = '#include "runtime.h"\n#include "gen.h"\n\n'
-CHUNKS = 16   # generated files, so the C compiler can work on them in parallel
+CHUNKS = 16
 
 
 def load(pef_bytes, layout, cfg):

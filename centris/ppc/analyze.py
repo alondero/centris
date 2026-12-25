@@ -71,8 +71,6 @@ class Analysis:
         slot_to_import = self.import_slots
         self.glue = {}          # code offset -> import index
         self.stub_offsets = set()
-        # regular 6-instruction stubs:
-        # lwz r12,disp(r2); stw r2,20(r1); lwz r0,0(r12); lwz r2,4(r12); mtctr r0; bctr
         pat_stw = bytes.fromhex("90410014")
         pat_lwz0 = bytes.fromhex("800c0000")
         pat_lwz2 = bytes.fromhex("804c0004")
@@ -92,8 +90,6 @@ class Analysis:
             if slot in slot_to_import:
                 self.glue[off] = slot_to_import[slot]
                 self.stub_offsets.add(off)
-        # generic TVector call stub:
-        # lwz r0,0(r12); stw r2,20(r1); mtctr r0; lwz r2,4(r12); bctr
         pat_generic = bytes.fromhex("800c0000904100147c0903a6804c00044e800420")
         self.tvector_stub = None
         for off in range(0, len(code) - 20, 4):
@@ -101,7 +97,6 @@ class Analysis:
                 self.tvector_stub = off
                 self.stub_offsets.add(off)
                 break
-        # The linker puts its glue after the program's own functions.
         self.code_end = min(self.stub_offsets) if self.stub_offsets else len(code) & ~3
 
     def _find_tvectors(self):
@@ -136,11 +131,10 @@ class Analysis:
                 else:
                     target = (i.bd - self.layout.CODE_BASE) if i.aa else (i.addr + i.bd)
                 if target == i.addr + 4:
-                    continue        # get-PC idiom (bcl/bcla 20,31,$+4), not a call
+                    continue
                 if target not in self.glue and target != self.tvector_stub:
                     entries.add(target)
         entries = sorted(e for e in entries if 0 <= e < self.code_end)
-        # Verify functions form a contiguous partition of the code section.
         self.functions = []
         for idx, entry in enumerate(entries):
             end = entries[idx + 1] if idx + 1 < len(entries) else self.code_end
@@ -162,7 +156,6 @@ class Analysis:
             for k, ins in enumerate(insns):
                 if ins.op != "bcctr" or ins.lk:
                     continue
-                # Find the nearest preceding addi rX, r2, imm (the table base)
                 table_off = None
                 bound = None
                 for back in range(k - 1, max(-1, k - 10), -1):
@@ -176,7 +169,7 @@ class Analysis:
                         bound = j.uimm
                         break
                 if table_off is None or bound is None:
-                    continue        # ordinary indirect jump/call, not a table switch
+                    continue
                 targets = []
                 for idx in range(bound + 1):
                     o = table_off + idx * 4

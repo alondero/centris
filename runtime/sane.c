@@ -1,4 +1,3 @@
-/* SANE floating point (Pack 4, FP68K) on host 80-bit long doubles. */
 #include <math.h>
 #include <fenv.h>
 #include "runtime.h"
@@ -33,7 +32,7 @@ static void wr_ext(uint32_t a, long double v) {
         m = 0;
     } else {
         int e;
-        long double f = frexpl(fabsl(v), &e); /* f in [0.5,1) */
+        long double f = frexpl(fabsl(v), &e);
         m = (uint64_t)ldexpl(f, 64);
         int be = e - 1 + 16383;
         if (be <= 0) {

@@ -1,7 +1,3 @@
-/* Palette Manager: Palette handles, the device colour table and indexed drawing.
- *
- * 'pltt' resources and NewPalette records are a 16-byte Palette header (entry count at offset 0)
- * followed by 16-byte ColorInfo entries (RGBColor at +0, usage at +6, tolerance at +8). */
 #pragma once
 #include "runtime.h"
 #include "qd.h"

@@ -1,6 +1,3 @@
-/* Small operating-system differences shared by the runtime modules: case-insensitive
- * comparison, path limits/separators and string duplication. The desktop hosts live in
- * plat_host_win32.inc and plat_host_posix.inc. */
 #pragma once
 #include <stddef.h>
 #include <stdlib.h>
@@ -19,7 +16,6 @@ static inline int rt_stricmp(const char *a, const char *b) { return _stricmp(a, 
 static inline int rt_stricmp(const char *a, const char *b) { return strcasecmp(a, b); }
 #endif
 
-/* Windows paths are historically MAX_PATH (260); POSIX paths are effectively unbounded. */
 #ifndef RT_PATH_MAX
 #define RT_PATH_MAX 4096
 #endif
@@ -31,7 +27,6 @@ static inline char *rt_strdup(const char *s) {
     return p;
 }
 
-/* Last component of a host path, accepting either separator. */
 static inline const char *rt_path_base(const char *path) {
     const char *base = path;
     for (const char *p = path; p && *p; p++)

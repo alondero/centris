@@ -17,11 +17,8 @@ from .traps import trap_name
 
 RUNTIME = build_mod.RUNTIME
 
-# traps whose routine selector is pushed as the last argument (word or long)
 STACK_SELECTOR = {0xA9E7, 0xA9EA, 0xA9EB, 0xA9EE, 0xA9ED, 0xA82E, 0xA8B5}
-# traps whose selector is in D0
 D0_SELECTOR = {0xAB1D, 0xAA52, 0xA060, 0xA260, 0xA8B5, 0xA0DD, 0xAAA2, 0xAAAA, 0xAAA3, 0xA831}
-# File Manager HFS traps (bit 9 set) share a trap number with an MFS trap but are distinct.
 HFS_TRAP_NUMBERS = {0x00, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x10, 0x14, 0x15, 0x41, 0x42, 0x60}
 
 
@@ -106,7 +103,6 @@ def implemented_imports(game):
 
 
 HANDLER = re.compile(r"^void (t_\w+)\(uint32_t op\)\s*\{(.*?)(?:^\}|\}[ \t]*$)", re.M | re.S)
-# statements that only take the arguments off the stack or answer with a constant
 IDLE_STATEMENT = re.compile(r"(?:\(void\)\s*)?(?:op|pop_\w+\(\)|POP\d+\(\)|ret_\w+\(\s*-?\w*\d\w*\s*\)|return)?")
 
 

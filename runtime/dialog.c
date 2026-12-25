@@ -1,4 +1,3 @@
-/* Dialog Manager: DLOG/DITL dialogs driven by ModalDialog. */
 #include "wm.h"
 #include "ui_theme.h"
 
@@ -30,7 +29,6 @@ static DlgInfo *dinfo(uint32_t w) {
 
 int dialog_is(uint32_t w) { return dinfo(w) != NULL; }
 
-/* ---- item list access ---------------------------------------------------------------- */
 static int item_count(uint32_t d) { return (int16_t)RD16(deref(RD32(d + D_ITEMS))) + 1; }
 
 static uint32_t item_at(uint32_t d, int item) {
@@ -71,8 +69,6 @@ static void param_subst(const char *in, char *out, int max) {
     out[o] = 0;
 }
 
-/* ---- the active edit item --------------------------------------------------------------- */
-/* textH is a TextEdit record on the active edit item; its selection is the dialog's selection. */
 static void edit_attach(uint32_t d, int item) {
     uint32_t te = RD32(d + D_TEXTH), h = item_handle(d, item);
     Rect r = item_rect(d, item);
@@ -91,7 +87,6 @@ static void edit_selection(uint32_t d, int *start, int *end) {
     if (te) te_selection(te, start, end);
 }
 
-/* ---- text layout ---------------------------------------------------------------------- */
 void text_box(DrawCtx *c, Rect r, const uint8_t *s, int n, int font, int size, int face) {
     int asc, desc, wid, lead;
     font_info(font, size, face, &asc, &desc, &wid, &lead);
@@ -106,7 +101,6 @@ void text_box(DrawCtx *c, Rect r, const uint8_t *s, int n, int font, int size, i
     }
 }
 
-/* ---- drawing ---------------------------------------------------------------------------- */
 static void erase_rect(uint32_t w, DrawCtx *c, Rect r) {
     if (rt_game.modern_controls) {
         ctx_solid_rect(c, r, UI_DIALOG_BG);
@@ -117,7 +111,6 @@ static void erase_rect(uint32_t w, DrawCtx *c, Rect r) {
     pat_free(&bk);
 }
 
-/* Colour icons for icon items, built once per resource ID like GetCIcon would. */
 static uint32_t dialog_cicn(int16_t id) {
     static struct { int16_t id; uint32_t h; } cache[16];
     static int n;
@@ -242,7 +235,6 @@ int dialog_draw_te(uint32_t te) {
     return 0;
 }
 
-/* ---- creation --------------------------------------------------------------------------- */
 static void set_edit_field(uint32_t d, int item, int sel_all) {
     int old = (int16_t)RD16(d + D_EDITFIELD) + 1;
     WR16(d + D_EDITFIELD, (uint16_t)(item - 1));
@@ -341,10 +333,8 @@ static void dispose_dialog(uint32_t d, int free_storage) {
     if (free_storage && owns) mm_dispose_ptr(d);
 }
 
-/* A hidden item keeps its place in the list with a rectangle far off to the right. */
 enum { hiddenBeyond = 8192, hiddenShift = 16384 };
 
-/* What an item covers: the frame around editable text lies outside its rectangle. */
 static Rect item_extent(uint32_t d, int i) {
     Rect r = item_rect(d, i);
     if ((item_type(d, i) & 0x7F) == editText) r = mkrect(r.top - 3, r.left - 3, r.bottom + 3, r.right + 3);
@@ -366,7 +356,6 @@ static void invalidate_local(uint32_t d, Rect r) {
     hr_free(&rgn);
 }
 
-/* PROCEDURE HideDialogItem(theDialog: DialogRef; itemNo: INTEGER); */
 void t_HideDialogItem(uint32_t op) {
     (void)op;
     int i = pop_w();
@@ -376,7 +365,7 @@ void t_HideDialogItem(uint32_t op) {
     int type = item_type(d, i) & 0x7F;
     if ((type & ~3) == btnCtrl && item_handle(d, i)) {
         PUSH32(item_handle(d, i));
-        TRAP(0xA958);                               /* HideControl */
+        TRAP(0xA958);
     }
     move_item(d, i, hiddenShift);
     if (type == editText && (int16_t)RD16(d + D_EDITFIELD) == i - 1) edit_attach(d, i);
@@ -387,7 +376,6 @@ void t_HideDialogItem(uint32_t op) {
     invalidate_local(d, r);
 }
 
-/* PROCEDURE ShowDialogItem(theDialog: DialogRef; itemNo: INTEGER); */
 void t_ShowDialogItem(uint32_t op) {
     (void)op;
     int i = pop_w();
@@ -397,13 +385,12 @@ void t_ShowDialogItem(uint32_t op) {
     int type = item_type(d, i) & 0x7F;
     if ((type & ~3) == btnCtrl && item_handle(d, i)) {
         PUSH32(item_handle(d, i));
-        TRAP(0xA957);                               /* ShowControl */
+        TRAP(0xA957);
     }
     if (type == editText && (int16_t)RD16(d + D_EDITFIELD) == i - 1) edit_attach(d, i);
     invalidate_local(d, item_extent(d, i));
 }
 
-/* ---- modal loop ---------------------------------------------------------------------------- */
 static int find_item(uint32_t d, Point local) {
     int n = item_count(d);
     for (int i = 1; i <= n; i++) {
@@ -559,7 +546,6 @@ static int modal_dialog(uint32_t filter, uint32_t item_ptr) {
     }
 }
 
-/* ---- modeless event dispatch ------------------------------------------------------------------- */
 static int control_item_type(int type) {
     return type == btnCtrl || type == chkCtrl || type == radCtrl || type == resCtrl;
 }
@@ -635,7 +621,6 @@ void t_DialogSelect(uint32_t op) {
     ret_bool(hit != 0);
 }
 
-/* ---- traps ------------------------------------------------------------------------------------ */
 void t_InitDialogs(uint32_t op) {
     (void)op;
     pop_l();
@@ -780,7 +765,6 @@ void t_ModalDialog(uint32_t op) {
 
 void t_DrawDialog(uint32_t op) { (void)op; dialog_draw(pop_l()); }
 
-/* ---- Alert Manager -------------------------------------------------------------------------- */
 static int be16(const uint8_t *p) { return (p[0] << 8) | p[1]; }
 
 static void alert_append(char *out, int *len, int max, const char *s) {
@@ -789,7 +773,6 @@ static void alert_append(char *out, int *len, int max, const char *s) {
     out[*len] = 0;
 }
 
-/* Read the text and button titles from a DITL resource without building a dialog window. */
 static int alert_read_ditl(int16_t id, char *text, int textmax, char labels[3][64],
                            int button_items[3], int *nbuttons) {
     uint32_t len;
@@ -852,7 +835,7 @@ static void alert_common(int type) {
     if (stage < 0) stage = 0;
     if (stage > 3) stage = 3;
     int nib = (stages >> (4 * stage)) & 0xF;
-    if (nib == 0) nib = 4; /* unset/zeroed stage shows the default alert */
+    if (nib == 0) nib = 4;
     stage++;
     if (stage > 3) stage = 3;
     WR16(LM_ACount, (uint16_t)stage);
@@ -917,7 +900,7 @@ void dialog_register(void) {
     TB(0xA97B, t_InitDialogs);
     TB(0xA97C, t_GetNewDialog);
     TB(0xA97D, t_NewDialog);
-    TB(0xAA4B, t_NewDialog);       /* NewCDialog: every window here has a colour port */
+    TB(0xAA4B, t_NewDialog);
     TB(0xA982, t_CloseDialog);
     TB(0xA983, t_DisposeDialog);
     TB(0xA98B, t_ParamText);
@@ -943,5 +926,4 @@ void dialog_register(void) {
     TB(0xA97A, t_FreeDialog);
 }
 
-/* The item under a point in the dialog's local coordinates, 0 when there is none. */
 int16_t dialog_find_item(uint32_t d, Point local) { return (int16_t)find_item(d, local); }
