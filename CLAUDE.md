@@ -6,20 +6,23 @@ program is a project in its own folder or repository that builds against this ch
 `docs/architecture.md` before changing the runtime and `docs/porting-guide.md` before starting a
 project.
 
-## Commands (run from PowerShell, from the repository root)
+## Commands (from the repository root)
 
-```powershell
-.venv\Scripts\python -m centris build <project folder> [--clean]
-.venv\Scripts\python -m centris render <project folder> [more project folders]
-.venv\Scripts\python -m centris survey <project folder>
-.venv\Scripts\python -m centris check-runtime
-.venv\Scripts\python -m unittest discover -s tests -v
-.venv\Scripts\python -m ruff check .
+```sh
+.venv/bin/python -m centris build <project folder> [--clean]
+.venv/bin/python -m centris render <project folder> [more project folders]
+.venv/bin/python -m centris survey <project folder>
+.venv/bin/python -m centris check-runtime
+.venv/bin/python -m unittest discover -s tests -v
+.venv/bin/python -m ruff check .
 ```
 
-On Linux use `.venv/bin/python` or `python3`; `check-runtime` and `build` need gcc/clang,
-`pkg-config`, SDL2 and FreeType development files (`libsdl2-dev libfreetype-dev` on Debian/Ubuntu).
-The runtime is compiled with `-Wall -Wextra -Werror`.
+In PowerShell use `.venv\Scripts\python`. Windows and Linux (including the Steam Deck) are equally
+supported: a change to one host's `plat_host_*.inc` or `file_*.inc` usually needs its twin, and CI runs
+both. The runtime is compiled with `-Wall -Wextra -Werror`.
+
+Before calling a change done, follow the `verify` skill (`.claude/skills/verify/SKILL.md`): it says
+which check proves which kind of change, without needing a copy of any real program.
 
 ## Rules
 
@@ -27,9 +30,9 @@ The runtime is compiled with `-Wall -Wextra -Werror`.
   `tests/test_library.py` enforces part of this.
 - Program-specific behaviour goes in the program's `game.toml` or its `hooks.c` through a hook
   variable; add a hook rather than a program check in `runtime/`.
-- A runtime change is a library change: keep the library tests green and check it against a project.
-- After changing rendering code, run `centris render` over the project folders available locally
-  (at least one 68k and one PowerPC project); update goldens only when the new output is intended.
+- A runtime change is a library change: keep the library tests green, and check it against real
+  projects when their folders and original archives are available (at least one 68k and one PowerPC).
+  Say so when they were not. Update goldens only when the new output is intended.
 - Headless runs use virtual time only. Keep it that way: tests compare screenshots exactly.
 - Addresses shared by recompiler and runtime come from `centris/layout.py` (generated `layout.h`);
   never hard-code one in C.

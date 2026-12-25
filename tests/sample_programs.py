@@ -4,7 +4,9 @@ take a whole program through the build without anyone's copy of a real one.
 Both do the same thing: open a window, paint a rectangle, frame five squares at computed positions,
 then invert the rectangle on each mouse click and quit on a key.
 """
+import os
 import struct
+import sys
 
 import machfs
 
@@ -238,3 +240,12 @@ def _pef(code, data):
         body += section
         position += len(section)
     return header + body
+
+
+if __name__ == "__main__":
+    # python -m tests.sample_programs FOLDER: write the disk images, for `centris new --source`
+    os.makedirs(sys.argv[1], exist_ok=True)
+    for name, program in (("sample68k.dsk", m68k_program), ("sampleppc.dsk", ppc_program)):
+        with open(os.path.join(sys.argv[1], name), "wb") as out:
+            out.write(program())
+        print(os.path.join(sys.argv[1], name))
