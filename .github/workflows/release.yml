@@ -75,7 +75,7 @@ jobs:
           assert os.path.exists(os.path.join(RUNTIME, 'core.c')), RUNTIME
           assert os.path.basename(os.path.dirname(RUNTIME)) == 'centris', RUNTIME
           try:
-              import runtime  # noqa: F401
+              import runtime
           except ModuleNotFoundError:
               pass
           else:
