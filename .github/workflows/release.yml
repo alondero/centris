@@ -73,6 +73,13 @@ jobs:
           from centris.build import RUNTIME
           assert os.path.exists(os.path.join(RUNTIME, 'runtime.h')), RUNTIME
           assert os.path.exists(os.path.join(RUNTIME, 'core.c')), RUNTIME
+          assert os.path.basename(os.path.dirname(RUNTIME)) == 'centris', RUNTIME
+          try:
+              import runtime  # noqa: F401
+          except ModuleNotFoundError:
+              pass
+          else:
+              raise AssertionError('the wheel must not install a top-level runtime package')
           print('installed runtime:', RUNTIME)
           PY
       - uses: actions/upload-artifact@v4

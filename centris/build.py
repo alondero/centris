@@ -12,7 +12,9 @@ from . import extract
 from .layout import Layout
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-RUNTIME = os.path.join(ROOT, "runtime")
+CHECKOUT_RUNTIME = os.path.join(ROOT, "runtime")
+PACKAGE_RUNTIME = os.path.join(os.path.dirname(os.path.abspath(__file__)), "runtime")
+RUNTIME = CHECKOUT_RUNTIME if os.path.isdir(CHECKOUT_RUNTIME) else PACKAGE_RUNTIME
 WINDOWS = os.name == "nt"
 
 COMMON = ["-std=gnu11", "-O3", "-g", "-fno-strict-aliasing"]
