@@ -17,7 +17,10 @@ dev = ["capstone>=5", "ruff", "unicorn>=2.1"]
 centris = "centris.cli:main"
 
 [tool.setuptools]
-packages = ["centris", "centris.formats", "centris.m68k", "centris.ppc"]
+packages = ["centris", "centris.formats", "centris.m68k", "centris.ppc", "runtime"]
+
+[tool.setuptools.package-data]
+runtime = ["*.c", "*.h", "*.inc"]
 
 [tool.ruff]
 line-length = 140
