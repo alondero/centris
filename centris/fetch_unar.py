@@ -13,8 +13,18 @@ import zipfile
 
 URL = "https://cdn.theunarchiver.com/downloads/unarWindows.zip"
 SHA256 = "61a6b299606282f72f51c278801eac11d3dccfac83e2d68bccce33539912e0dd"
-DEST = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools", "unar")
 WINDOWS = os.name == "nt"
+
+
+def cache_dir():
+    if WINDOWS:
+        root = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local")
+        return os.path.join(root, "Centris", "unar")
+    root = os.environ.get("XDG_CACHE_HOME", os.path.join(os.path.expanduser("~"), ".cache"))
+    return os.path.join(root, "centris", "unar")
+
+
+DEST = cache_dir()
 
 
 def unar_path():
