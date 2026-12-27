@@ -66,6 +66,9 @@ python -m venv .venv
 # Recompile, compile and link: writes ..\somegame\somegame.exe
 .venv\Scripts\python -m centris build ..\somegame
 
+# Pack a build without the original's data, for people who have their own copy
+.venv\Scripts\python -m centris package ..\somegame v1.0.0
+
 # Run the project's golden-screenshot regression scenes (visual check after runtime changes)
 .venv\Scripts\python -m centris render ..\somegame
 ```

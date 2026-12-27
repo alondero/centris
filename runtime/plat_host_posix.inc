@@ -1662,24 +1662,38 @@ void plat_set_ui_scale(int s) {
     }
 }
 
+void plat_program_dir(char *out, size_t size) {
+    ssize_t n = readlink("/proc/self/exe", out, size - 1);
+    out[n > 0 ? n : 0] = 0;
+    char *slash = strrchr(out, '/');
+    if (slash) *slash = 0;
+    else snprintf(out, size, ".");
+}
+
+int plat_run_importer(const char *path) {
+    pid_t child = fork();
+    if (child == 0) {
+        execl(path, path, (char *)NULL);
+        _exit(127);
+    }
+    int status = 0;
+    return child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+void plat_startup_error(const char *title, const char *text) {
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, title, text, NULL);
+}
+
 void plat_init(bool headless, int sc) {
     plat_headless = headless;
     scale = sc >= 1 ? sc : 2;
     host_t0_ms = host_uptime_ms();
     boot_ms = headless ? 0.0 : host_t0_ms;
     if (!data_dir[0]) {
-        char exe[RT_PATH_MAX];
-        ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);
-        if (n > 0) {
-            exe[n] = 0;
-            char *slash = strrchr(exe, '/');
-            if (slash) *slash = 0;
-            char tmp[RT_PATH_MAX];
-            snprintf(tmp, sizeof tmp, "%s/%s", exe, rt_game.data_dir);
-            plat_set_data_dir(tmp);
-        } else {
-            plat_set_data_dir(rt_game.data_dir);
-        }
+        char dir[RT_PATH_MAX], tmp[RT_PATH_MAX];
+        plat_program_dir(dir, sizeof dir);
+        snprintf(tmp, sizeof tmp, "%s/%s", dir, rt_game.data_dir);
+        plat_set_data_dir(tmp);
     }
     mkdir(data_dir, 0777);
     if (sc < 1) {

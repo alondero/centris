@@ -4,6 +4,7 @@
 #include <commdlg.h>
 #include <errno.h>
 #include <io.h>
+#include <process.h>
 #if HOST_BACKEND_SDL
 #include <SDL.h>
 #include <SDL_syswm.h>
@@ -1447,6 +1448,22 @@ void plat_attach_console(void) {
     if (!o || o == INVALID_HANDLE_VALUE) freopen("CONOUT$", "w", stdout);
 }
 
+void plat_program_dir(char *out, size_t size) {
+    GetModuleFileNameA(NULL, out, (DWORD)size);
+    char *slash = strrchr(out, '\\');
+    if (slash) *slash = 0;
+}
+
+int plat_run_importer(const char *path) {
+    char quoted[MAX_PATH + 3];
+    snprintf(quoted, sizeof quoted, "\"%s\"", path);
+    return _spawnl(_P_WAIT, path, quoted, NULL) == 0;
+}
+
+void plat_startup_error(const char *title, const char *text) {
+    MessageBoxA(NULL, text, title, MB_OK | MB_ICONSTOP | MB_SETFOREGROUND);
+}
+
 void plat_init(bool headless, int sc) {
     plat_headless = headless;
     scale = sc >= 1 ? sc : 2;
@@ -1454,9 +1471,7 @@ void plat_init(bool headless, int sc) {
     QueryPerformanceCounter(&t0);
     boot_ms = headless ? 0.0 : (double)GetTickCount64();
     if (!data_dir[0]) {
-        GetModuleFileNameA(NULL, data_dir, MAX_PATH);
-        char *slash = strrchr(data_dir, '\\');
-        if (slash) *slash = 0;
+        plat_program_dir(data_dir, MAX_PATH);
         strncat(data_dir, "\\", MAX_PATH - strlen(data_dir) - 1);
         strncat(data_dir, rt_game.data_dir, MAX_PATH - strlen(data_dir) - 1);
     }

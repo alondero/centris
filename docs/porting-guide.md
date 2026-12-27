@@ -256,7 +256,21 @@ Get-FileHash build\app.rsrc -Algorithm SHA256
 Get-FileHash build\app.data -Algorithm SHA256
 ```
 
-## 9. Keep it green
+## 9. Share a build
+
+An ordinary build holds the original's resources and data: keep it to yourself. To let other people play with their own copy, run
+
+```powershell
+.venv\Scripts\python -m pip install pyinstaller
+.venv\Scripts\python -m centris package D:\src\crystalquest v1.0.0
+```
+
+This writes `dist/crystalquest-v1.0.0-windows-x64.zip` (`.tar.gz` on Linux) with an executable that leaves the original out and an
+importer. The player puts their copy, named as `[source] archive` says, beside the executable; the first start reads it. The
+command checks that no block of the original is in the executable and that the completed package draws what the ordinary build
+draws. The executable does contain the translated code, so consider whether you may publish it.
+
+## 10. Keep it green
 
 In the library checkout:
 

@@ -268,14 +268,16 @@ def build(game, clean=False, source=None, backend=None, exe=None, main_src=None,
         if freetype:
             libs += freetype.get("libs") or ["-lfreetype"]
         libs += ["-pthread", "-lm"]
-    r = subprocess.run([gcc, "-o", exe] + [j[1] for j in jobs] + libs + gui, capture_output=True, text=True)
+    strip = [] if game.embed_original else ["-s"]
+    r = subprocess.run([gcc, "-o", exe] + [j[1] for j in jobs] + libs + gui + strip, capture_output=True, text=True)
     if r.returncode != 0:
         raise BuildError("link failed\n" + r.stdout + r.stderr)
     if WINDOWS and sdl and os.path.exists(sdl.get("dll", "")):
         dest = os.path.join(os.path.dirname(os.path.abspath(exe)), "SDL2.dll")
         if os.path.abspath(sdl["dll"]) != os.path.abspath(dest):
             shutil.copyfile(sdl["dll"], dest)
-    extract.copy_data_files(game, os.path.join(os.path.dirname(os.path.abspath(exe)), game.data_dir))
+    if game.embed_original:
+        extract.copy_data_files(game, os.path.join(os.path.dirname(os.path.abspath(exe)), game.data_dir))
     if not quiet:
         print(f"built {exe} ({cpu}, {backend} backend)")
     return exe

@@ -3569,8 +3569,10 @@ class M68kAnalysisTest(unittest.TestCase):
         text = FuncEmitter(analysis, functions[module.base], functions).emit()
         self.assertIn("rt_module_base", text)
         self.assertIn("A(0) = (mb + 0xAu);", text)
-        tables = "\n".join(_module_tables(prog, functions))
+        tables, original = _module_tables(prog, functions)
         self.assertIn("const int rt_module_count = 1;", tables)
+        self.assertIn("extern const uint8_t rt_module0_code[];", tables)
+        self.assertEqual(original, [("rt_module0_code", bytes(module.data[0:10]) + bytes(module.data[0x10:0x12]))])
         with self.assertRaises(ValueError):
             Module(0, "driver", b"\x4e\x75", [2])
 

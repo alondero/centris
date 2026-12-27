@@ -4,6 +4,7 @@
     python -m unittest discover -s tests -v
 """
 import contextlib
+import dataclasses
 import io
 import os
 import subprocess
@@ -17,7 +18,7 @@ if ROOT not in sys.path:
 
 import capstone
 
-from centris import build, cli, config
+from centris import build, cli, config, package
 from centris.render import read_bmp
 from tests import sample_programs
 
@@ -58,6 +59,44 @@ class EndToEnd:
         cls.run_result = subprocess.run(
             [config.load(cls.dir).exe_path, "--headless", "--script", "script.txt", "--screen", "640x480", "--data-dir", "data"],
             cwd=cls.dir, capture_output=True, text=True, timeout=60)
+
+    def run_bare(self, *arguments):
+        return subprocess.run([self.bare_exe, "--headless", *arguments], cwd=os.path.dirname(self.bare_exe),
+                              capture_output=True, text=True, timeout=60)
+
+    def test_a_build_without_the_original_needs_it_and_then_draws_the_same(self):
+        player = os.path.join(self.dir, "player")
+        os.makedirs(player)
+        with open(os.path.join(self.dir, "game.toml"), encoding="utf-8") as f, \
+                open(os.path.join(player, "game.toml"), "w", encoding="utf-8") as copy:
+            copy.write(f.read())
+        game = dataclasses.replace(config.load(self.dir), embed_original=False, work_dir=os.path.join(self.dir, "bare"))
+        self.bare_exe = os.path.join(player, os.path.basename(game.exe_path))
+        build.build(game, exe=self.bare_exe, quiet=True)
+
+        original = package.original_files(game)
+        package.assert_without_original(self.bare_exe, original)
+        with self.assertRaisesRegex(package.PackageError, "holds"):
+            package.assert_without_original(game.exe_path, original)
+
+        refused = self.run_bare()
+        self.assertEqual(refused.returncode, 4)
+        self.assertIn("needs your own copy", refused.stderr)
+
+        source = config.load(self.dir).source.archive
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(["import-original", player, source]), 0)
+        shot = os.path.join(player, "shot.bmp")
+        with open(os.path.join(player, "script.txt"), "w", encoding="utf-8") as f:
+            f.write("wait 60\nscreenshot shot.bmp\nquit\n")
+        ran = self.run_bare("--script", "script.txt", "--screen", "640x480", "--data-dir", "data")
+        self.assertEqual(ran.returncode, 0, ran.stderr[-3000:])
+        self.assert_picture(shot, sample_programs.expected_rgb())
+
+        with open(os.path.join(player, "original.dat"), "r+b") as f:
+            f.seek(300)
+            f.write(b"another release")
+        self.assertEqual(self.run_bare().returncode, 4)
 
     def assert_picture(self, name, expected):
         image = read_bmp(os.path.join(self.dir, name))

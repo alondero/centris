@@ -59,6 +59,8 @@ typedef struct RtGame {
     int screen_w, screen_h;
     const RtIcon *icons;
     int icon_count;
+    const char *original_name;
+    uint32_t original_size, original_crc;
     void (*init)(void);
 } RtGame;
 extern const RtGame rt_game;
@@ -330,6 +332,10 @@ uint16_t plat_modifiers(void);
 void plat_keymap(uint8_t out[16]);
 void plat_beep(void);
 const char *plat_data_dir(void);
+void plat_program_dir(char *out, size_t size);
+int plat_run_importer(const char *path);
+void plat_startup_error(const char *title, const char *text);
+void rt_load_original(int argc, char **argv);
 typedef struct {
     int is_dir;
     uint64_t size;
