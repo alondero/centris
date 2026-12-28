@@ -237,6 +237,28 @@ class ImporterTest(unittest.TestCase):
             image[(4 + start) * block:(5 + start) * block] = fork[i * block:(i + 1) * block].ljust(block, b"\0")
         self.assert_finds(bytes(image), [fork])
 
+    def test_an_archive_in_segments_on_several_disks(self):
+        whole = archive(STUFFIT)
+        cuts = (0, 900, 1700, len(whole))
+        for signature in (b"\x21\xcf", b"\x41\xa7"):
+            headers = [(signature + struct.pack(">H", n + 1) + b"\5Setup").ljust(100, b"\0") for n in range(3)]
+            segments = [headers[n] + whole[cuts[n]:cuts[n + 1]] for n in range(3)]
+            for order, complete in (((2, 0, 1), True), ((2, 0), False)):
+                with self.subTest(signature=signature, order=order):
+                    disks = io.BytesIO()
+                    with zipfile.ZipFile(disks, "w") as z:
+                        for n in order:
+                            volume = machfs.Volume()
+                            file = machfs.File()
+                            file.data = segments[n]
+                            volume["Setup"] = file
+                            z.writestr(f"disk {n}", volume.write(800 * 1024))
+                    if complete:
+                        self.assert_finds(disks.getvalue(), STUFFIT_FORKS)
+                    else:
+                        r = self.import_copy(disks.getvalue(), recipe_of([TEXT], {"all": (TEXT, True)}))
+                        self.assertEqual(r.returncode, 1)
+
     def test_mac_binary(self):
         forks = [random.Random(4).randbytes(500), random.Random(5).randbytes(900)]
         self.assert_finds(mac_binary(*forks), forks)

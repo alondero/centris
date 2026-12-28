@@ -1,16 +1,19 @@
 package org.centris;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
@@ -28,9 +31,11 @@ final class MacContainers {
     private static final int STUFFIT5_ENTRY = 0xA5A5A5A5, STUFFIT5_DIRECTORY = 0x40, STUFFIT5_ENCRYPTED = 0x20;
     private static final int STORED = 0, LZ_HUFFMAN = 13, ARSENIC = 15;
     private static final String STUFFIT5_NAME = "StuffIt (c)1997-";
+    private static final int INSTALLER_SEGMENT = 0x21CF, NEWER_INSTALLER_SEGMENT = 0x41A7, SEGMENT_HEADER = 100;
     private static final int CATALOG_FILE = 4, FILE_RECORD = 2, EXTENTS_PER_RECORD = 3, RESOURCE_FORK = 0xFF;
 
     private final Finder finder;
+    private final Map<String, TreeMap<Integer, byte[]>> segmentedArchives = new TreeMap<>();
     private String problem;
 
     private MacContainers(Finder finder) {
@@ -42,6 +47,7 @@ final class MacContainers {
         try (ZipFile zip = openZip(file)) {
             if (zip != null) {
                 search.readZip(zip);
+                search.readSegmentedArchives();
                 return search.problem;
             }
         }
@@ -49,6 +55,7 @@ final class MacContainers {
             if (channel.size() > Integer.MAX_VALUE) throw new IOException("the file is too large");
             search.visit(channel.map(FileChannel.MapMode.READ_ONLY, 0, channel.size()), 0);
         }
+        search.readSegmentedArchives();
         return search.problem;
     }
 
@@ -86,6 +93,7 @@ final class MacContainers {
 
     private void offer(byte[] fork, int nesting) {
         if (finder.wants(fork.length)) finder.found(fork);
+        if (isSegment(ByteBuffer.wrap(fork))) keepSegment(fork);
         if (!finder.finished() && nesting < MAX_NESTING) visit(ByteBuffer.wrap(fork), nesting);
     }
 
@@ -102,8 +110,37 @@ final class MacContainers {
         }
     }
 
+    private static boolean isSegment(ByteBuffer data) {
+        if (data.limit() <= SEGMENT_HEADER) return false;
+        int signature = u16(data, 0);
+        return signature == INSTALLER_SEGMENT || signature == NEWER_INSTALLER_SEGMENT;
+    }
+
+    private void keepSegment(byte[] segment) {
+        ByteBuffer header = ByteBuffer.wrap(segment);
+        int titleEnd = Math.min(5 + u8(header, 4), SEGMENT_HEADER);
+        String archive = u16(header, 0) + new String(segment, 5, titleEnd - 5, StandardCharsets.ISO_8859_1);
+        TreeMap<Integer, byte[]> segments = segmentedArchives.get(archive);
+        if (segments == null) segmentedArchives.put(archive, segments = new TreeMap<>());
+        segments.put(u16(header, 2), segment);
+    }
+
+    private void readSegmentedArchives() {
+        for (TreeMap<Integer, byte[]> segments : new ArrayList<>(segmentedArchives.values())) {
+            if (finder.finished()) return;
+            if (segments.firstKey() != 1 || segments.lastKey() != segments.size()) {
+                if (problem == null) problem = "a disk of the installer is missing";
+                continue;
+            }
+            ByteArrayOutputStream whole = new ByteArrayOutputStream();
+            for (byte[] segment : segments.values()) whole.write(segment, SEGMENT_HEADER, segment.length - SEGMENT_HEADER);
+            visit(ByteBuffer.wrap(whole.toByteArray()), 1);
+        }
+    }
+
     private static boolean isContainer(ByteBuffer head, long size) {
-        return isStuffIt(head) || isStuffIt5(head) || isHfs(head, 0) || isDiskCopy(head) || isPartitioned(head) || isMacBinary(head, size);
+        return isStuffIt(head) || isStuffIt5(head) || isHfs(head, 0) || isDiskCopy(head) || isPartitioned(head) || isMacBinary(head, size)
+                || isSegment(head);
     }
 
     private static int u16(ByteBuffer data, int at) {

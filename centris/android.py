@@ -360,7 +360,7 @@ def assemble(kit, game, libraries, dex, recipe, work, debug, apk):
             for file in files:
                 z.write(file, f"lib/{abi}/{os.path.basename(file)}")
     run([kit.tool("zipalign"), "-f", "-p", "4", bare, aligned])
-    run([kit.tool("apksigner", ".bat"), "sign", *signing_options(kit), "--out", apk, aligned])
+    run([kit.tool("apksigner", ".bat"), "sign", "--v4-signing-enabled", "false", *signing_options(kit), "--out", apk, aligned])
     return apk
 
 

@@ -106,7 +106,7 @@ def make_recipe(game, source):
     """The recipe, not yet compressed, for a game generated without its original."""
     forks = {fork for file in archive.unpack(source) for fork in (file.data, file.rsrc) if fork}
     files = imported_files(game)
-    pieces = [fork for fork in map(read, program_forks(game)) if fork in forks]
+    pieces = [fork for fork in map(read, program_forks(game)) if fork in forks or game.source.extract]
     if not pieces:
         raise RecipeError(f"the application's own bytes are not a file of {source}, so the app could not find them in the player's copy")
     index = index_pieces(pieces)
