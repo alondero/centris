@@ -98,7 +98,9 @@ def write_common(w, game, layout, blobs, rsrc_path, tables=()):
     if os.path.exists(rsrc_path):
         with open(rsrc_path, "rb") as f:
             fork = f.read()
-    parts = [("rt_rsrc_fork", fork)] + [(BLOB + name, data) for name, _, data in blobs] + list(tables)
+    icons = icon.application_icon(fork) if game.window_icon else []
+    icon_parts = [(f"rt_app_icon_{i}", image.rgba) for i, image in enumerate(icons)]
+    parts = [("rt_rsrc_fork", fork)] + [(BLOB + name, data) for name, _, data in blobs] + list(tables) + icon_parts
     original = b""
     if game.embed_original:
         asm = [READ_ONLY_SECTION, incbin("rt_rsrc_fork", rsrc_path), *fork_end]
@@ -122,17 +124,11 @@ def write_common(w, game, layout, blobs, rsrc_path, tables=()):
     w.write("images.S", "\n".join(asm) + "\n")
     w.write("blobs.c", "\n".join(img) + "\n")
 
-    icons = icon.application_icon(fork) if game.embed_original else []
-
     init = game.init
     cfg = ['#include "runtime.h"', ""]
     if init:
         cfg.append(f"void {init}(void);")
-    for i, image in enumerate(icons):
-        cfg.append(f"static const uint8_t rt_app_icon_{i}[] = {{")
-        for off in range(0, len(image.rgba), 16):
-            cfg.append("    " + ", ".join(f"0x{b:02X}u" for b in image.rgba[off:off + 16]) + ",")
-        cfg.append("};")
+    cfg += [f"extern const uint8_t {symbol}[];" for symbol, _ in icon_parts]
     if icons:
         cfg.append("static const RtIcon rt_app_icons[] = {")
         for i, image in enumerate(icons):

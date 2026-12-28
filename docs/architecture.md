@@ -30,6 +30,7 @@ your copy of the game (.sit, disk image, ...)
 | `gen.py` | files common to both CPUs: embedded images, the application icon, trap names, the `rt_game` settings |
 | `build.py` | drives extract → generate → compile → link |
 | `android.py`, `android_app/` | `centris android`: builds SDL2, FreeType and the game for Android and packs them with a small Java activity |
+| `android_icon.py` | the launcher icon made from the original's Finder icon, for projects that set `[android] icon = "original"` |
 | `android_import.py` | the recipe with which an Android app makes the game's files from the player's copy (`OriginalImporter.java`) |
 | `runtime_check.py` | compiles the runtime without a game, for both CPU modes |
 | `survey.py` | which Toolbox calls a game uses, and which the runtime lacks |

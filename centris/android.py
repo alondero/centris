@@ -3,8 +3,8 @@
     python -m centris android path/to/game
 
 It needs a JDK and the Android SDK and NDK, but no Gradle. SDL2 and FreeType are downloaded once, checked
-against a SHA-256 and compiled into a cache. The app holds nothing of the original: it asks for the player's
-copy at its first start.
+against a SHA-256 and compiled into a cache. The app asks for the player's copy of the original at
+its first start, and holds nothing of it but its icon, if the project sets `[android] icon = "original"`.
 """
 import concurrent.futures
 import dataclasses
@@ -22,8 +22,10 @@ import zlib
 from dataclasses import dataclass
 from xml.sax.saxutils import quoteattr
 
-from . import android_import, build, extract
+from . import android_icon, android_import, build, extract
+from .config import ORIGINAL_ICON
 from .fetch_unar import cache_root
+from .icon import application_icon
 from .package import assert_without_original, original_files
 
 WINDOWS = os.name == "nt"
@@ -339,7 +341,20 @@ def assert_imports(kit, game, source, classes, recipe):
                 raise AndroidError(f"the app imports {name} incorrectly from {source}")
 
 
-def assemble(kit, game, libraries, dex, recipe, work, debug, apk):
+def write_icon(game, forks, resources):
+    """Write the launcher icon game.toml names, a PNG file or the original's own, into the resource folder."""
+    if game.android.icon == ORIGINAL_ICON:
+        try:
+            android_icon.write_resources(next(filter(None, map(application_icon, forks)), []), resources)
+        except android_icon.IconError as e:
+            raise AndroidError(f"[android] icon: {e}") from None
+        return
+    png = os.path.join(resources, "mipmap-xxxhdpi", "icon.png")
+    os.makedirs(os.path.dirname(png), exist_ok=True)
+    shutil.copyfile(game.path(game.android.icon), png)
+
+
+def assemble(kit, game, forks, libraries, dex, recipe, work, debug, apk):
     """Pack the native libraries {abi: [files]}, the Java code, the recipe and the icon, then align and sign."""
     bare, aligned = (os.path.join(work, n) for n in ("bare.apk", "aligned.apk"))
     manifest_path = os.path.join(work, "AndroidManifest.xml")
@@ -348,11 +363,11 @@ def assemble(kit, game, libraries, dex, recipe, work, debug, apk):
     link = [kit.tool("aapt2"), "link", "-o", bare, "-I", kit.platform_jar, "--manifest", manifest_path,
             "-A", os.path.dirname(recipe), "-0", "recipe"]
     if game.android.icon:
-        png = os.path.join(work, "res", "mipmap-xxxhdpi", "icon.png")
-        os.makedirs(os.path.dirname(png), exist_ok=True)
-        shutil.copyfile(game.path(game.android.icon), png)
-        run([kit.tool("aapt2"), "compile", png, "-o", work])
-        link.append(os.path.join(work, "mipmap-xxxhdpi_icon.png.flat"))
+        resources, compiled = os.path.join(work, "res"), os.path.join(work, "res.zip")
+        shutil.rmtree(resources, ignore_errors=True)
+        write_icon(game, forks, resources)
+        run([kit.tool("aapt2"), "compile", "--dir", resources, "-o", compiled])
+        link.append(compiled)
     run(link)
     with zipfile.ZipFile(bare, "a", zipfile.ZIP_DEFLATED) as z:
         z.write(dex, "classes.dex")
@@ -367,7 +382,7 @@ def assemble(kit, game, libraries, dex, recipe, work, debug, apk):
 def build_app(game, source=None, clean=False, abis=None, debug=False):
     """Build <exe>.apk in the project folder and return its path."""
     abis = abis or ["arm64-v8a"]
-    if game.android.icon and not os.path.isfile(game.path(game.android.icon)):
+    if game.android.icon not in (None, ORIGINAL_ICON) and not os.path.isfile(game.path(game.android.icon)):
         raise AndroidError(f"[android] icon: {game.path(game.android.icon)} is not a file")
     source = extract.resolve_source(game, source)
     kit = find_toolkit()
@@ -376,7 +391,7 @@ def build_app(game, source=None, clean=False, abis=None, debug=False):
     work = os.path.join(game.build_dir, "android")
     if clean:
         shutil.rmtree(work, ignore_errors=True)
-    bare = dataclasses.replace(game, embed_original=False, work_dir=os.path.join(work, "game"))
+    bare = dataclasses.replace(game, embed_original=False, window_icon=False, work_dir=os.path.join(work, "game"))
     libraries = {}
     for abi in abis:
         target = cross_target(kit, abi, sources, cache)
@@ -392,4 +407,5 @@ def build_app(game, source=None, clean=False, abis=None, debug=False):
     os.makedirs(os.path.dirname(recipe))
     write_recipe(bare, source, recipe)
     assert_imports(kit, bare, source, classes, recipe)
-    return assemble(kit, game, libraries, dex, recipe, work, debug, os.path.join(game.dir, game.exe + ".apk"))
+    forks = [android_import.read(p) for p in android_import.program_forks(bare)]
+    return assemble(kit, game, forks, libraries, dex, recipe, work, debug, os.path.join(game.dir, game.exe + ".apk"))

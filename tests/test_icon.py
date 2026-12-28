@@ -1,4 +1,5 @@
 """Tests for extracting a classic Mac Finder application icon from a resource fork."""
+import dataclasses
 import os
 import struct
 import sys
@@ -251,6 +252,23 @@ class IconExtractTest(unittest.TestCase):
         self.assertIn("{ 32, 32, rt_app_icon_1 },", text)
         self.assertIn(".icons = rt_app_icons,", text)
         self.assertIn(".icon_count = 2,", text)
+
+    def test_a_build_without_the_original_takes_its_icon_from_the_players_copy(self):
+        fork = resource_fork([(b"ICN#", 128, icon_list(32, 32, [(3, 4)]))])
+        rgba = icon.application_icon(fork)[0].rgba
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "game.toml"), "w", encoding="utf-8") as f:
+                f.write('[game]\nname = "Test Game"\n')
+            fork_path = os.path.join(tmp, "app.rsrc")
+            with open(fork_path, "wb") as f:
+                f.write(fork)
+            for window_icon in (True, False):
+                game = dataclasses.replace(config.load(tmp), embed_original=False, window_icon=window_icon)
+                gen.write_common(gen.Writer(tmp), game, Layout(), [], fork_path)
+                with open(os.path.join(tmp, gen.ORIGINAL_BIN), "rb") as f:
+                    self.assertEqual(f.read().endswith(rgba), window_icon)
+                with open(os.path.join(tmp, "game.c"), encoding="utf-8") as f:
+                    self.assertIn(f".icon_count = {int(window_icon)},", f.read())
 
 
 if __name__ == "__main__":

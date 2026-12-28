@@ -1,17 +1,19 @@
 """The parts of `centris android` that need no Android SDK."""
 import io
 import os
+import struct
 import sys
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
+import zlib
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from centris import android, build, config
+from centris import android, android_icon, build, config, icon
 
 NAMESPACE = "{http://schemas.android.com/apk/res/android}"
 
@@ -20,6 +22,23 @@ def project(folder, text='[game]\nname = "Some Game"\n'):
     with open(os.path.join(folder, "game.toml"), "w", encoding="utf-8") as f:
         f.write(text)
     return config.load(folder)
+
+
+def read_png(path):
+    """The size and {(x, y): RGBA} of an unfiltered PNG."""
+    with open(path, "rb") as f:
+        png = f.read()
+    chunks, at = {}, 8
+    while at < len(png):
+        length, kind = struct.unpack_from(">I4s", png, at)
+        chunks[kind] = png[at + 8:at + 8 + length]
+        assert zlib.crc32(kind + chunks[kind]) == struct.unpack_from(">I", png, at + 8 + length)[0]
+        at += 12 + length
+    width, height, *form = struct.unpack(">IIBBBBB", chunks[b"IHDR"])
+    assert png[:8] == b"\x89PNG\r\n\x1a\n" and form == [8, 6, 0, 0, 0] and b"IEND" in chunks
+    rows, stride = zlib.decompress(chunks[b"IDAT"]), width * 4 + 1
+    assert len(rows) == stride * height and not any(rows[::stride])
+    return (width, height), {(x, y): rows[y * stride + 1 + x * 4:y * stride + 5 + x * 4] for y in range(height) for x in range(width)}
 
 
 class TemporaryFolderTest(unittest.TestCase):
@@ -50,10 +69,28 @@ class ConfigTest(TemporaryFolderTest):
 class IconTest(TemporaryFolderTest):
     def test_an_icon_that_is_no_file_stops_the_build_at_once(self):
         os.makedirs(os.path.join(self.tmp, "folder"))
-        for icon in ("missing.png", "folder"):
-            game = project(self.tmp, f'[game]\nname = "G"\n[android]\nicon = "{icon}"\n')
-            with self.subTest(icon), self.assertRaisesRegex(android.AndroidError, icon):
+        for name in ("missing.png", "folder"):
+            game = project(self.tmp, f'[game]\nname = "G"\n[android]\nicon = "{name}"\n')
+            with self.subTest(name), self.assertRaisesRegex(android.AndroidError, name):
                 android.build_app(game)
+
+
+    def test_the_icon_of_the_original_fills_whole_pixels_and_stays_inside_a_round_mask(self):
+        pixels = bytearray(32 * 32 * 4)
+        pixels[:4] = red = b"\xFF\0\0\xFF"
+        android_icon.write_resources([icon.IconImage(16, 16, bytes(16 * 16 * 4)), icon.IconImage(32, 32, bytes(pixels))], self.tmp)
+        for name, side, margin in (("icon", 192, 0), ("icon_foreground", 432, 120)):
+            size, pixels = read_png(os.path.join(self.tmp, "mipmap-xxxhdpi", name + ".png"))
+            self.assertEqual(size, (side, side))
+            square = {(x, y) for x in range(margin, margin + 6) for y in range(margin, margin + 6)}
+            self.assertEqual({at for at, pixel in pixels.items() if pixel == red}, square)
+            self.assertEqual({pixel for at, pixel in pixels.items() if at not in square}, {bytes(4)})
+        adaptive = ET.parse(os.path.join(self.tmp, "mipmap-anydpi-v26", "icon.xml")).getroot()
+        self.assertEqual([e.get(NAMESPACE + "drawable") for e in adaptive], ["@color/icon_background", "@mipmap/icon_foreground"])
+
+    def test_an_original_without_an_icon_is_refused(self):
+        with self.assertRaisesRegex(android_icon.IconError, "no icon"):
+            android_icon.write_resources([], self.tmp)
 
 
 class ManifestTest(TemporaryFolderTest):

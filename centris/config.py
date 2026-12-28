@@ -49,6 +49,9 @@ class PpcConfig:
     patches: list = field(default_factory=list)
 
 
+ORIGINAL_ICON = "original"
+
+
 @dataclass
 class AndroidConfig:
     package: str
@@ -79,6 +82,7 @@ class Game:
     ppc: PpcConfig
     android: AndroidConfig
     embed_original: bool = True
+    window_icon: bool = True
     work_dir: str | None = None
 
     @property
@@ -147,7 +151,7 @@ def _android(table, slug):
         raise ConfigError("[android] version_code must be a whole number from 1 to 2100000000")
     icon = table.get("icon")
     if icon is not None and (not isinstance(icon, str) or not icon):
-        raise ConfigError("[android] icon must be the name of a PNG file")
+        raise ConfigError("[android] icon must be the name of a PNG file, or \"original\"")
     return AndroidConfig(package, str(table.get("version_name", "1.0")), version_code, icon)
 
 
