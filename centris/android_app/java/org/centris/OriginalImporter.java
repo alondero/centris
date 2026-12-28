@@ -84,8 +84,12 @@ final class OriginalImporter implements MacContainers.Finder {
             try (OutputStream out = new FileOutputStream(partial)) {
                 out.write(content);
             }
-            if (!partial.renameTo(file)) throw new IOException("cannot create " + file);
+            if (!replaceWith(partial, file)) throw new IOException("cannot create " + file);
         }
+    }
+
+    private static boolean replaceWith(File partial, File file) {
+        return partial.renameTo(file) || file.delete() && partial.renameTo(file);
     }
 
     private byte[] buildFile() throws IOException {
