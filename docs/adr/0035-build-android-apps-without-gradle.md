@@ -14,6 +14,7 @@ Gradle project would add a second build system, its plugin and its wrapper to a 
 - `CrossTarget` (`centris/build.py`): `build` compiles for another system with the same job list as an ordinary build, into its own object folder, and links a shared library.
 - `CROSS_CFLAGS` (`centris/android.py`): `char` is unsigned on ARM and the compiler may fuse a multiplication and an addition there. Both are set to what the code was written and tested with on x86.
 - `SDL2`, `FREETYPE` (`centris/android.py`): Sources are pinned by SHA-256 and built once per NDK into the user's cache. SDL2's version and its Java half come from the same archive, because they must match.
+- `compile_java` (`centris/android.py`): `-parameters` is for `d8` 34 and earlier, which fail on the nameless parameters that JDK 21 records for anonymous classes otherwise. `core-lambda-stubs.jar` holds the lambda classes that `android.jar` leaves out.
 - `write_data_archive` (`centris/android.py`): `aapt2` leaves out files whose name starts with a dot, which the resource fork sidecars do, so the documents travel in one zip.
 - `unpackDocuments` (`CentrisActivity.java`): Documents are unpacked after each install or update, and never over a file that exists, which may be a save.
 - `onDestroy` (`CentrisActivity.java`): The process ends with the activity. The runtime's state is static, so a second start in the same process would find the first one's, and SDL would wait on the main thread for a program that may be asking a question there.

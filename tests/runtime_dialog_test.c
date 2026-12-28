@@ -769,6 +769,20 @@ static void test_activation_skips_windows_never_in_front(void) {
     call_trap(0xA914, 'V', "L", a);
 }
 
+static void test_only_the_current_field_shows_a_caret(void) {
+    uint32_t d = new_test_dialog(), ev = mm_new_ptr(16), dialog_out = mm_new_ptr(4), item_out = mm_new_ptr(2);
+    int left = dialogLeft + 10, right = dialogLeft + 200, first = dialogTop + 70, second = dialogTop + 160, height = 20;
+    set_mouse_event(ev, left + 5, first + 5);
+    dialog_select(ev, dialog_out, item_out);
+    CHECK(dark_pixels(left, first, right, first + height) > 0);
+    CHECK_EQ(dark_pixels(left, second, right, second + height), 0);
+    set_mouse_event(ev, left + 5, second + 5);
+    dialog_select(ev, dialog_out, item_out);
+    CHECK_EQ(dark_pixels(left, first, right, first + height), 0);
+    CHECK(dark_pixels(left, second, right, second + height) > 0);
+    call_trap(0xA983, 'V', "L", d);
+}
+
 int main(int argc, char **argv) {
     char menu_dump[1024];
     snprintf(menu_dump, sizeof menu_dump, "%s.menus", argc > 1 ? argv[1] : "dialog");
@@ -798,6 +812,7 @@ int main(int argc, char **argv) {
     test_list_scroll_bar_follows_drawing();
     test_text_scrolls();
     test_activation_skips_windows_never_in_front();
+    test_only_the_current_field_shows_a_caret();
     if (failures)
         fprintf(stderr, "dialog tests: %d failure(s)\n", failures);
     else

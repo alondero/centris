@@ -182,6 +182,23 @@ public class CentrisActivity extends SDLActivity {
         show(dialog, choice);
     }
 
+    private static File parentOf(File folder) {
+        try {
+            return folder.getCanonicalFile().getParentFile();
+        } catch (IOException e) {
+            return folder;
+        }
+    }
+
+    private boolean isInsideDocuments(File folder) {
+        try {
+            File documents = getFilesDir().getCanonicalFile(), parent = folder.getCanonicalFile().getParentFile();
+            return parent != null && parent.getPath().startsWith(documents.getPath() + File.separator);
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
     private void askForFile(Choice choice, String title, File folder) {
         final List<String> names = new ArrayList<>();
         String[] found = folder.list((dir, name) -> !name.startsWith("."));
@@ -189,7 +206,7 @@ public class CentrisActivity extends SDLActivity {
             Arrays.sort(found, String.CASE_INSENSITIVE_ORDER);
             names.addAll(Arrays.asList(found));
         }
-        if (!folder.getParentFile().equals(getFilesDir())) names.add(0, PARENT_FOLDER);
+        if (isInsideDocuments(folder)) names.add(0, PARENT_FOLDER);
         String[] shown = new String[names.size()];
         for (int i = 0; i < shown.length; i++) {
             String name = names.get(i);
@@ -198,7 +215,7 @@ public class CentrisActivity extends SDLActivity {
         AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle(shown.length > 0 ? title : title + " (no files)");
         dialog.setItems(shown, (d, which) -> {
             String name = names.get(which);
-            File file = name.equals(PARENT_FOLDER) ? folder.getParentFile() : new File(folder, name);
+            File file = name.equals(PARENT_FOLDER) ? parentOf(folder) : new File(folder, name);
             if (file.isDirectory()) askForFile(choice, title, file);
             else choice.make(file.getPath());
         });

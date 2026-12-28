@@ -327,8 +327,26 @@ static void draw_stage(void) {
         if (pad_keys[i].shown) draw_pad_key(&pad_keys[i]);
 }
 
+enum { SURFACE_SETTLE_MS = 1500, SETTLE_FRAME_MS = 50 };
+static Uint32 surface_changed_ms;
+static int surface_settling;
+
+static void surface_changed(void) {
+    stage.dirty = surface_settling = 1;
+    surface_changed_ms = SDL_GetTicks();
+}
+
+static int settling_frame_due(void) {
+    if (!surface_settling) return 0;
+    if (SDL_GetTicks() - surface_changed_ms >= SURFACE_SETTLE_MS) {
+        surface_settling = 0;
+        return 1;
+    }
+    return plat_uptime_ms() - last_present_ms >= SETTLE_FRAME_MS;
+}
+
 static void present_stage(void) {
-    int dirty = stage.dirty;
+    int dirty = stage.dirty || settling_frame_due();
     for (int i = 0; i < MAXHOST; i++) dirty |= hosts[i].window && hosts[i].visible && hosts[i].dirty;
     if (!dirty) return;
     stage.dirty = 0;
@@ -492,13 +510,13 @@ static void stage_mouse_down(int px, int py) {
 static int stage_handles(const SDL_Event *ev) {
     switch (ev->type) {
     case SDL_WINDOWEVENT:
-        stage.dirty = 1;
+        surface_changed();
         return 1;
     case SDL_RENDER_DEVICE_RESET:
         drop_stage_textures();
         return 1;
     case SDL_RENDER_TARGETS_RESET:
-        stage.dirty = 1;
+        surface_changed();
         return 1;
     case SDL_MOUSEMOTION:
         update_mouse_for(&stage, ev->motion.x, ev->motion.y);

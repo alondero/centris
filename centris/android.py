@@ -311,8 +311,8 @@ def compile_java(kit, sdl_source, work):
         os.makedirs(folder)
     sources = java_files(os.path.join(sdl_source, "android-project", "app", "src", "main", "java"))
     sources += java_files(os.path.join(APP, "java"))
-    run([kit.javac, "-nowarn", "-Xlint:-options", "-encoding", "UTF-8", "-source", "8", "-target", "8",
-         "-bootclasspath", kit.platform_jar, "-d", classes, *sources])
+    run([kit.javac, "-nowarn", "-parameters", "-Xlint:-options", "-encoding", "UTF-8", "-source", "8", "-target", "8",
+         "-bootclasspath", os.pathsep.join([kit.platform_jar, os.path.join(kit.build_tools, "core-lambda-stubs.jar")]), "-d", classes, *sources])
     with zipfile.ZipFile(jar, "w") as z:
         for base, _, names in os.walk(classes):
             for name in sorted(names):

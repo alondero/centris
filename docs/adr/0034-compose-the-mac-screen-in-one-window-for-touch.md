@@ -22,6 +22,7 @@ Linux, so everything but the Java half is tested without a device.
 - `plat_text_field` (`runtime/runtime.h`): A click in a TextEdit record or a dialog's text item raises the keyboard, and disposing of or deactivating the field lowers it. The call comes from the user's click and not from `TEActivate`, because many programs keep a field active while nobody means to type.
 - `keyboard_up` (`runtime/plat_touch.inc`): SDL reports text input as active from the start on desktops, so the stage keeps its own record, and notices a keyboard dismissed by the system from SDL's event state.
 - `tracking_event` (`runtime/plat_touch.inc`): Scripts go on while a menu is open or a window is dragged, since a scripted finger has to release what it holds.
+- `surface_changed` (`runtime/plat_stage.inc`): Frames drawn while Android swaps the surface, on a turn of the device or a return to the app, are lost without an error. The stage redraws for 1.5 s after any window event, since a still Mac screen would otherwise stay black.
 - `rest_in_background` (`runtime/plat_stage.inc`): The Mac's clock stops while the app is in the background. Android may end the app there without notice, so the program's changes to its own resource file are saved first.
 
 ## Consequences

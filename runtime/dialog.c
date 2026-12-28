@@ -460,7 +460,6 @@ static void edit_click(uint32_t d, int i, Point local) {
             pos = k;
             break;
         }
-    WR16(d + D_EDITFIELD, (uint16_t)(i - 1));
     set_edit_field(d, i, 0);
     edit_select(d, pos, pos);
     draw_item(d, i);
