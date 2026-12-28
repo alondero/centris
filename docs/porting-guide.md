@@ -69,6 +69,7 @@ Recompiler errors at this stage are about code it could not follow:
 | `call to unknown code address` at run time | A function reached only through a pointer. Add its address to `[m68k] extra_entries` |
 | `call to unknown code address …, offset … of a …-byte memory block` | Code the program loaded or unpacked into the heap itself, such as a sound driver. The run saved the block; keep that file in the project and name it, with the offset as an entry, in a `[[m68k.module]]` (or name the resource type if the code is a plain resource) |
 | Animation, messages or a demo race in a window but not in scripts | The program counts passes of its event loop. Set `[runtime] null_event_ms` |
+| Pictures appear at the top left of the screen and the window stays blank | The program writes to the screen itself and expects a compact Mac's. Set `[runtime] screen = "512x342"` |
 | 68k: the code after a `switch` runs wild | A compiler `switch` helper followed by an inline table. Add it to `[m68k.switch_helpers]` |
 | PowerPC: `cannot resolve switch at …` | A jump-table shape the analysis does not know yet; extend `_analyse_switches` in `centris/ppc/analyze.py` |
 | `unimplemented toolbox trap A9xx (Name)` / `unimplemented import Name` | Implement it (step 6) |
@@ -95,6 +96,9 @@ A script is a text file, one command per line. Times are in ticks (1/60 s) of th
 | `pace MICROSECONDS` | virtual time one Toolbox call takes in a headless run (default 1000); lower it, to 20 for example, when a program makes thousands of calls a frame and lags behind its events |
 | `watchpixel X Y`, `watchpixel off` | log every system call that changes this screen pixel, and whether it drew it or only changed its colour table entry |
 | `trace N` | switch the trap trace on (1) or off (0) from here |
+| `tap X Y` | a finger taps at Mac screen coordinates (this and the next two need `--touch` or Android) |
+| `finger down ID X Y`, `finger move ID X Y`, `finger up ID X Y` | one finger of a gesture |
+| `padkey NAME`, `padkeydown NAME`, `padkeyup NAME` | an on-screen key: `keyboard`, `pointer`, `more`, `command`, `option`, `shift`, `escape`, `tab`, `return`, `space`, `up`, `down`, `left`, `right` |
 | `quit` | end the run |
 
 In `--headless` mode time is virtual and fully deterministic, so the same script always produces
@@ -269,6 +273,23 @@ This writes `dist/crystalquest-v1.0.0-windows-x64.zip` (`.tar.gz` on Linux) with
 importer. The player puts their copy, named as `[source] archive` says, beside the executable; the first start reads it. The
 command checks that no block of the original is in the executable and that the completed package draws what the ordinary build
 draws. The executable does contain the translated code, so consider whether you may publish it.
+
+`centris android` always leaves the original out: the app asks for the player's copy on its first start and unpacks it itself. It
+reads zip, StuffIt and StuffIt 5 (stored, or with compression methods 13 and 15), HFS disk images, plain, in Disk Copy files or
+partitioned, MacBinary, and installer archives split over several floppies. The build runs the app's importer on your copy and stops if it cannot read it. A `[[m68k.module]]` whose
+code is in a project `file`, or is stored `packing`-compressed in the original, cannot be found in the player's copy as it is; the
+build says so, and the app then holds that code.
+
+### Try it with touch
+
+Run `somegame --touch 1600x900` on Linux before building the app: it shows the same display. Check that each window fits the
+640x480 screen (or set `[runtime] screen`), that what the program expects from the keyboard is among the on-screen keys, and that
+tapping its text fields raises the keyboard. A program that draws its own text fields, without TextEdit or a dialog, needs the
+Keyboard key. On a device, `adb logcat -s centris` shows the log, and a `--debug` build takes options:
+
+```sh
+adb shell am start -n org.centris.somegame/org.centris.CentrisActivity --es args "--trace-traps"
+```
 
 ## 10. Keep it green
 

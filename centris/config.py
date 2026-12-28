@@ -50,6 +50,14 @@ class PpcConfig:
 
 
 @dataclass
+class AndroidConfig:
+    package: str
+    version_name: str = "1.0"
+    version_code: int = 1
+    icon: str | None = None
+
+
+@dataclass
 class Game:
     dir: str
     name: str
@@ -69,6 +77,7 @@ class Game:
     source: Source
     m68k: M68kConfig
     ppc: PpcConfig
+    android: AndroidConfig
     embed_original: bool = True
     work_dir: str | None = None
 
@@ -128,6 +137,20 @@ def _modules(items, game_dir):
     return out
 
 
+def _android(table, slug):
+    _check_keys(table, {"package", "version_name", "version_code", "icon"}, "[android]")
+    package = table.get("package", f"org.centris.{slug if slug[0].isalpha() else 'app' + slug}")
+    if not isinstance(package, str) or not re.fullmatch(r"[A-Za-z]\w*(\.[A-Za-z]\w*)+", package, re.ASCII):
+        raise ConfigError('[android] package must be a name such as "org.example.game"')
+    version_code = table.get("version_code", 1)
+    if type(version_code) is not int or not 1 <= version_code <= 2100000000:
+        raise ConfigError("[android] version_code must be a whole number from 1 to 2100000000")
+    icon = table.get("icon")
+    if icon is not None and (not isinstance(icon, str) or not icon):
+        raise ConfigError("[android] icon must be the name of a PNG file")
+    return AndroidConfig(package, str(table.get("version_name", "1.0")), version_code, icon)
+
+
 def _check_keys(table, allowed, where):
     unknown = sorted(set(table) - set(allowed))
     if unknown:
@@ -158,7 +181,7 @@ def load(path):
         with open(local, "rb") as f:
             raw = _merge(raw, tomllib.load(f))
 
-    _check_keys(raw, {"game", "source", "runtime", "m68k", "ppc"}, "game.toml")
+    _check_keys(raw, {"game", "source", "runtime", "m68k", "ppc", "android"}, "game.toml")
     g = raw.get("game", {})
     _check_keys(g, {"name", "exe", "data_dir", "default_save", "cpu"}, "[game]")
     if "name" not in g:
@@ -224,9 +247,11 @@ def load(path):
     _check_keys(p, {"patch"}, "[ppc]")
     ppc = PpcConfig(_patches(p.get("patch", []), "[[ppc.patch]]"))
 
+    android = _android(raw.get("android", {}), slug)
+
     return Game(dir=game_dir, name=name, exe=g.get("exe", slug), data_dir=g.get("data_dir", name.replace(" ", "") + "Data"),
                 default_save=g.get("default_save", name.replace(" ", "") + ".save"), cpu=cpu,
                 scale=int(r.get("scale", 2)), controls=controls, backend=backend,
                 enhancements_menu=bool(r.get("enhancements_menu", False)), screen_depth=screen_depth,
                 null_event_ms=null_event_ms,
-                screen=screen, hooks=list(r.get("hooks", [])), init=r.get("init"), source=source, m68k=m68k, ppc=ppc)
+                screen=screen, hooks=list(r.get("hooks", [])), init=r.get("init"), source=source, m68k=m68k, ppc=ppc, android=android)

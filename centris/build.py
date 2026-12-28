@@ -3,6 +3,7 @@
     python -m centris build path/to/game
 """
 import concurrent.futures
+import dataclasses
 import os
 import re
 import shutil
@@ -26,6 +27,17 @@ LIBS = ["-lgdi32", "-lcomdlg32", "-lwinmm", "-luser32", "-Wl,--stack,67108864"]
 
 class BuildError(Exception):
     pass
+
+
+@dataclasses.dataclass(frozen=True)
+class CrossTarget:
+    """A system other than this one: how to compile for it and what to link. The result is a shared library."""
+    name: str
+    compiler: list
+    cflags: list
+    sdl: dict
+    freetype: dict
+    link: list
 
 
 def find_gcc():
@@ -174,10 +186,10 @@ def _up_to_date(src, obj, deps):
     return os.path.getmtime(obj) >= _newest([src] + included + deps)
 
 
-def _compile(gcc, src, obj, flags, deps):
+def _compile(compiler, src, obj, flags, deps):
     """Compile one file unless it is up to date. The compiler records the headers it reads; `deps`
     names only what it cannot see, such as the binary files an assembler source embeds."""
-    cmd = [gcc] + COMMON + flags + ["-MMD", "-MF", obj[:-2] + ".d", "-c", src, "-o", obj]
+    cmd = compiler + COMMON + flags + ["-MMD", "-MF", obj[:-2] + ".d", "-c", src, "-o", obj]
     cmd_file = obj[:-2] + ".cmd"
     if _read_text(cmd_file) == "\n".join(cmd) and _up_to_date(src, obj, deps):
         return None
@@ -193,29 +205,33 @@ def _compile(gcc, src, obj, flags, deps):
     return None
 
 
-def build(game, clean=False, source=None, backend=None, exe=None, main_src=None, quiet=False):
+def build(game, clean=False, source=None, backend=None, exe=None, main_src=None, quiet=False, target=None):
     """Build the game's executable and return its path.
 
     main_src replaces the runtime's main.c (C unit tests link against the game this way) and
-    makes a console program instead of a windowed one."""
-    gcc = find_gcc()
+    makes a console program instead of a windowed one. target is a CrossTarget, or None for this system."""
+    windows = WINDOWS and not target
+    compiler = target.compiler if target else [find_gcc()]
     requested = backend or os.environ.get("CENTRIS_BACKEND") or game.backend
     if requested not in ("auto", "win32", "sdl2"):
         raise BuildError(f"unknown window backend: {requested!r}")
-    backend = resolve_backend(requested)
-    sdl = find_sdl2() if backend == "sdl2" else None
-    freetype = find_freetype() if not WINDOWS else None
+    backend = "sdl2" if target else resolve_backend(requested)
+    if target:
+        sdl, freetype = target.sdl, target.freetype
+    else:
+        sdl = find_sdl2() if backend == "sdl2" else None
+        freetype = find_freetype()
     gen_dir = os.path.join(game.build_dir, "gen")
-    obj_dir = os.path.join(game.build_dir, "obj")
+    obj_dir = os.path.join(game.build_dir, "obj", target.name) if target else os.path.join(game.build_dir, "obj")
     if clean:
         for sub in (gen_dir, obj_dir):
             shutil.rmtree(sub, ignore_errors=True)
     os.makedirs(obj_dir, exist_ok=True)
     cpu, result = generate(game, source, clean)
 
-    include = ["-I", RUNTIME, "-I", gen_dir, f"-DRT_CPU_PPC={1 if cpu == 'ppc' else 0}"]
+    include = (target.cflags if target else []) + ["-I", RUNTIME, "-I", gen_dir, f"-DRT_CPU_PPC={1 if cpu == 'ppc' else 0}"]
     rt_flags = RUNTIME_FLAGS + include
-    if not WINDOWS:
+    if not windows:
         rt_flags += ["-pthread"]
     if sdl:
         rt_flags += ["-I", sdl["include"]] + sdl.get("cflags", [])
@@ -228,7 +244,7 @@ def build(game, clean=False, source=None, backend=None, exe=None, main_src=None,
     for f in sorted(os.listdir(RUNTIME)):
         if not f.endswith(".c") or (main_src is not None and f == "main.c"):
             continue
-        if WINDOWS:
+        if windows:
             if f == ("plat_win32.c" if backend == "sdl2" else "plat_sdl.c"):
                 continue
         elif f == "plat_win32.c":
@@ -250,7 +266,7 @@ def build(game, clean=False, source=None, backend=None, exe=None, main_src=None,
 
     errors = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as ex:
-        for err in ex.map(lambda j: _compile(gcc, *j), jobs):
+        for err in ex.map(lambda j: _compile(compiler, *j), jobs):
             if err:
                 errors.append(err)
     if errors:
@@ -258,7 +274,9 @@ def build(game, clean=False, source=None, backend=None, exe=None, main_src=None,
 
     exe = exe or game.exe_path
     gui = []
-    if WINDOWS:
+    if target:
+        libs = ["-shared"] + sdl["libs"] + freetype["libs"] + target.link
+    elif windows:
         libs = (["-L", sdl["lib"], "-lmingw32", "-lSDL2main", "-lSDL2"] if sdl else []) + LIBS
         gui = ["-mwindows"] if main_src is None else []
     else:
@@ -269,15 +287,15 @@ def build(game, clean=False, source=None, backend=None, exe=None, main_src=None,
             libs += freetype.get("libs") or ["-lfreetype"]
         libs += ["-pthread", "-lm"]
     strip = [] if game.embed_original else ["-s"]
-    r = subprocess.run([gcc, "-o", exe] + [j[1] for j in jobs] + libs + gui + strip, capture_output=True, text=True)
+    r = subprocess.run(compiler + ["-o", exe] + [j[1] for j in jobs] + libs + gui + strip, capture_output=True, text=True)
     if r.returncode != 0:
         raise BuildError("link failed\n" + r.stdout + r.stderr)
-    if WINDOWS and sdl and os.path.exists(sdl.get("dll", "")):
+    if windows and sdl and os.path.exists(sdl.get("dll", "")):
         dest = os.path.join(os.path.dirname(os.path.abspath(exe)), "SDL2.dll")
         if os.path.abspath(sdl["dll"]) != os.path.abspath(dest):
             shutil.copyfile(sdl["dll"], dest)
-    if game.embed_original:
+    if game.embed_original and not target:
         extract.copy_data_files(game, os.path.join(os.path.dirname(os.path.abspath(exe)), game.data_dir))
     if not quiet:
-        print(f"built {exe} ({cpu}, {backend} backend)")
+        print(f"built {exe} ({cpu}, {target.name if target else backend + ' backend'})")
     return exe

@@ -16,12 +16,16 @@ SHA256 = "61a6b299606282f72f51c278801eac11d3dccfac83e2d68bccce33539912e0dd"
 WINDOWS = os.name == "nt"
 
 
-def cache_dir():
+def cache_root():
     if WINDOWS:
         root = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local")
-        return os.path.join(root, "Centris", "unar")
+        return os.path.join(root, "Centris")
     root = os.environ.get("XDG_CACHE_HOME", os.path.join(os.path.expanduser("~"), ".cache"))
-    return os.path.join(root, "centris", "unar")
+    return os.path.join(root, "centris")
+
+
+def cache_dir():
+    return os.path.join(cache_root(), "unar")
 
 
 DEST = cache_dir()

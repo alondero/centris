@@ -11,6 +11,7 @@ game.local.toml
 build/
 *.exe
 *.dll
+*.apk
 
 # Notes and settings that belong to one machine or one assistant session
 CLAUDE.local.md

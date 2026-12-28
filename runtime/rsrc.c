@@ -334,7 +334,6 @@ void rsrc_add_system(uint32_t type, int16_t id, const uint8_t *data, uint32_t le
 }
 
 static void app_load_changes(void);
-static void app_save_at_exit(void);
 
 void rsrc_init(void) {
     const uint8_t *f = rt_rsrc_fork;
@@ -367,7 +366,7 @@ void rsrc_init(void) {
         }
     }
     app_load_changes();
-    atexit(app_save_at_exit);
+    atexit(rsrc_keep_app_changes);
 }
 
 #define REMOVED_LIST FOURCC('R', 'm', 'v', 'd')
@@ -419,7 +418,7 @@ static int app_save_changes(void) {
     return ok;
 }
 
-static void app_save_at_exit(void) {
+void rsrc_keep_app_changes(void) {
     if (app_dirty) app_save_changes();
 }
 

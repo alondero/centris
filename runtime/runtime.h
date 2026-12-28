@@ -79,6 +79,8 @@ void rt_measure_input(void);
 void rt_measure_draw(void);
 int rt_measure_report(const char *path);
 void rt_fatal(const char *fmt, ...);
+extern int rt_exit_status;
+__attribute__((noreturn)) void rt_exit(int status);
 void rt_log(const char *fmt, ...);
 void rt_warn_once(const char *key, const char *fmt, ...);
 void rt_dump_cpu(void);
@@ -280,6 +282,7 @@ void rsrc_add_system(uint32_t type, int16_t id, const uint8_t *data, uint32_t le
  * Shared with the high-level File Manager calls (FSpOpenResFile / FSpCreateResFile). */
 int rsrc_open_path(const char *path);
 int rsrc_create_path(const char *path);
+void rsrc_keep_app_changes(void);
 void rsrc_forget_app_changes(void);
 #define FOURCC(a, b, c, d) (((uint32_t)(a) << 24) | ((uint32_t)(b) << 16) | ((uint32_t)(c) << 8) | (uint32_t)(d))
 
@@ -333,8 +336,10 @@ void plat_keymap(uint8_t out[16]);
 void plat_beep(void);
 const char *plat_data_dir(void);
 void plat_program_dir(char *out, size_t size);
+enum { EXIT_NO_ORIGINAL = 4 };
 int plat_run_importer(const char *path);
 void plat_startup_error(const char *title, const char *text);
+void plat_report_fatal(const char *reason);
 void rt_load_original(int argc, char **argv);
 typedef struct {
     int is_dir;
@@ -393,6 +398,8 @@ int plat_win_track_grow(int id, int *width, int *height);
 void plat_menu_changed(void);
 /* native popup menu at global top-left where; returns the item, 0 for none, -1 when headless */
 int plat_popup_menu(uint32_t menu, Rect control, int cur);
+void plat_use_touch_screen(int width, int height);
+void plat_text_field(uint32_t win, const Rect *global_field);
 
 void wm_host_moved(uint32_t w, int h, int v);
 void wm_host_activated(uint32_t w);

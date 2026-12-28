@@ -49,7 +49,7 @@ def check():
 
         errors = []
         with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as ex:
-            for err in ex.map(lambda j: _compile(gcc, j[0], j[1], j[2], []), jobs):
+            for err in ex.map(lambda j: _compile([gcc], j[0], j[1], j[2], []), jobs):
                 if err:
                     errors.append(err)
         if errors:

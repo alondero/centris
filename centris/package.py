@@ -5,6 +5,7 @@ the importer that reads those from the player's copy. Before packing, the result
 of the original, then completed and run like a player would, and compared with the ordinary build.
 """
 import dataclasses
+import itertools
 import os
 import re
 import shutil
@@ -49,11 +50,17 @@ class PackageError(Exception):
     pass
 
 
+def counts_evenly(block):
+    """Whether block is a table of 16-bit numbers with a constant step, which unrelated programs share."""
+    numbers = [int.from_bytes(block[i:i + 2], "big") for i in range(0, len(block), 2)]
+    return len({(b - a) & 0xFFFF for a, b in itertools.pairwise(numbers)}) == 1
+
+
 def telling_blocks(data):
     """Blocks of data varied enough that finding one elsewhere means it was copied."""
     for i in range(0, len(data) - LEAK_BLOCK + 1, LEAK_BLOCK):
         block = data[i:i + LEAK_BLOCK]
-        if len(set(block)) >= LEAK_MIN_DISTINCT:
+        if len(set(block)) >= LEAK_MIN_DISTINCT and not counts_evenly(block):
             yield block
 
 

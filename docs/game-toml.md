@@ -46,6 +46,20 @@ to = "maps"           # folder inside the data folder
 | `hooks` | `[]` | C files compiled into the game, relative to the game folder |
 | `init` | none | Function in the hooks, called once after the runtime registered its traps |
 
+## `[android]`
+
+Read by `centris android` only.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `package` | `org.centris.` + `exe` default | The app's identity on the device. Changing it makes a separate app with its own saves |
+| `version_name` | `"1.0"` | Version shown to the user |
+| `version_code` | `1` | Whole number; Android refuses to install a lower one over a higher one |
+| `icon` | Android's default | A PNG in the project folder. The original's own icon is not used, because the app does not include the original |
+
+Without other settings the app is signed with Android's debug key (`~/.android/debug.keystore`). To use your own, set
+`CENTRIS_KEYSTORE`, `CENTRIS_KEYSTORE_PASSWORD` and, if it holds several keys, `CENTRIS_KEY_ALIAS`.
+
 ## `[m68k]`
 
 | Key | Meaning |

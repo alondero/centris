@@ -1,7 +1,6 @@
 #include "runtime.h"
 
 #define ORIGINAL_FILE "original.dat"
-#define EXIT_NO_ORIGINAL 4
 #ifdef _WIN32
 #define IMPORTER "import-original.exe"
 #else
@@ -45,5 +44,5 @@ void rt_load_original(int argc, char **argv) {
     plat_attach_console();
     fprintf(stderr, "%s\n", text);
     if (!headless) plat_startup_error(rt_game.name, text);
-    exit(EXIT_NO_ORIGINAL);
+    rt_exit(EXIT_NO_ORIGINAL);
 }

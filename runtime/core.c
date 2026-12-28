@@ -140,6 +140,13 @@ int rt_measure_report(const char *path) {
     return 1;
 }
 
+int rt_exit_status;
+
+void rt_exit(int status) {
+    rt_exit_status = status;
+    exit(status);
+}
+
 void rt_fatal(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
@@ -148,9 +155,14 @@ void rt_fatal(const char *fmt, ...) {
     fputc('\n', stderr);
     rt_dump_cpu();
     fflush(stderr);
+    char reason[512];
+    va_start(ap, fmt);
+    vsnprintf(reason, sizeof reason, fmt, ap);
+    va_end(ap);
+    plat_report_fatal(reason);
     rsrc_forget_app_changes();
     plat_shutdown();
-    exit(3);
+    rt_exit(3);
 }
 
 void rt_fatal_at(uint32_t pc, const char *msg) { rt_fatal("%s at guest pc %06X", msg, pc); }
@@ -281,7 +293,7 @@ void rt_init(bool headless, int scale, const char *script) {
     mem = (uint8_t *)calloc((size_t)ADDR_MASK_32 + 1 + 64, 1);
     if (!mem) {
         fprintf(stderr, "out of memory\n");
-        exit(1);
+        rt_exit(1);
     }
     for (int i = 0; i < rt_blob_count; i++)
         memcpy(mem + rt_blobs[i].base, rt_blobs[i].data, rt_blobs[i].size);
@@ -336,6 +348,14 @@ int rt_main(int argc, char **argv) {
                 return 2;
             }
             screen_fixed = true;
+        }
+        else if (!strcmp(argv[i], "--touch") && i + 1 < argc) {
+            int w = 0, h = 0;
+            if (sscanf(argv[++i], "%dx%d", &w, &h) != 2 || w < 320 || h < 320) {
+                fprintf(stderr, "--touch needs the size of the touch screen, at least 320x320\n");
+                return 2;
+            }
+            plat_use_touch_screen(w, h);
         }
         else if (!strcmp(argv[i], "--list-traps")) {
             list_traps();

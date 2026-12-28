@@ -57,6 +57,16 @@ def incbin(symbol, path):
 """
 
 
+READ_ONLY_SECTION = """#ifdef _WIN32
+.section .rdata,"dr"
+#else
+.section .rodata
+#endif"""
+NO_EXECUTABLE_STACK = """#ifndef _WIN32
+.section .note.GNU-stack,"",@progbits
+#endif"""
+
+
 def original_image(parts):
     """The original's bytes as one block, laid out as `reserve` lays out the memory they are read into."""
     out = bytearray()
@@ -83,7 +93,6 @@ def write_common(w, game, layout, blobs, rsrc_path, tables=()):
     w.write("layout.h", layout.c_header())
     w.write("trapnames.c", traps.c_table())
 
-    section = '.section .rdata,"dr"' if os.name == "nt" else ".section .rodata"
     fork_end = [".global rt_rsrc_fork_end", "rt_rsrc_fork_end:"]
     fork = b""
     if os.path.exists(rsrc_path):
@@ -92,7 +101,7 @@ def write_common(w, game, layout, blobs, rsrc_path, tables=()):
     parts = [("rt_rsrc_fork", fork)] + [(BLOB + name, data) for name, _, data in blobs] + list(tables)
     original = b""
     if game.embed_original:
-        asm = [section, incbin("rt_rsrc_fork", rsrc_path), *fork_end]
+        asm = [READ_ONLY_SECTION, incbin("rt_rsrc_fork", rsrc_path), *fork_end]
         for symbol, data in parts[1:]:
             w.write_bytes(f"{symbol.removeprefix(BLOB)}.bin", data)
             asm.append(incbin(symbol, os.path.join(w.out_dir, f"{symbol.removeprefix(BLOB)}.bin")))
@@ -109,8 +118,7 @@ def write_common(w, game, layout, blobs, rsrc_path, tables=()):
         img.append(f"    {{ 0x{base:08X}u, {len(data)}u, rt_blob_{name} }},")
     img.append("};")
     img.append(f"const int rt_blob_count = {len(blobs)};")
-    if os.name != "nt":
-        asm.append('.section .note.GNU-stack,"",@progbits')
+    asm.append(NO_EXECUTABLE_STACK)
     w.write("images.S", "\n".join(asm) + "\n")
     w.write("blobs.c", "\n".join(img) + "\n")
 
