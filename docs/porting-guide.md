@@ -69,6 +69,7 @@ Recompiler errors at this stage are about code it could not follow:
 | `call to unknown code address` at run time | A function reached only through a pointer. Add its address to `[m68k] extra_entries` |
 | `call to unknown code address …, offset … of a …-byte memory block` | Code the program loaded or unpacked into the heap itself, such as a sound driver. The run saved the block; keep that file in the project and name it, with the offset as an entry, in a `[[m68k.module]]` (or name the resource type if the code is a plain resource) |
 | Animation, messages or a demo race in a window but not in scripts | The program counts passes of its event loop. Set `[runtime] null_event_ms` |
+| Pictures appear at the top left of the screen and the window stays blank | The program writes to the screen itself and expects a compact Mac's. Set `[runtime] screen = "512x342"` |
 | 68k: the code after a `switch` runs wild | A compiler `switch` helper followed by an inline table. Add it to `[m68k.switch_helpers]` |
 | PowerPC: `cannot resolve switch at …` | A jump-table shape the analysis does not know yet; extend `_analyse_switches` in `centris/ppc/analyze.py` |
 | `unimplemented toolbox trap A9xx (Name)` / `unimplemented import Name` | Implement it (step 6) |
