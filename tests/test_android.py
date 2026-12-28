@@ -1,13 +1,10 @@
 """The parts of `centris android` that need no Android SDK."""
 import io
 import os
-import struct
 import sys
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
-import zipfile
-import zlib
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -15,7 +12,6 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 from centris import android, build, config
-from centris.icon import IconImage
 
 NAMESPACE = "{http://schemas.android.com/apk/res/android}"
 
@@ -56,44 +52,18 @@ class ManifestTest(TemporaryFolderTest):
         return ET.fromstring(android.manifest(project(self.tmp, f"[game]\nname = '{name}'\n"), **kw))
 
     def test_names_are_escaped(self):
-        app = self.manifest('@Cats & "Dogs"', has_icon=False, debug=False).find("application")
+        app = self.manifest('@Cats & "Dogs"', debug=False).find("application")
         self.assertEqual(app.get(NAMESPACE + "label"), '\\@Cats & "Dogs"')
         self.assertIsNone(app.get(NAMESPACE + "icon"))
 
     def test_only_a_debug_build_is_debuggable(self):
         for debug in (False, True):
-            app = self.manifest("G", has_icon=True, debug=debug).find("application")
+            app = self.manifest("G", debug=debug).find("application")
             self.assertEqual(app.get(NAMESPACE + "debuggable"), str(debug).lower())
 
     def test_the_activity_is_the_one_in_the_java_source(self):
-        activity = self.manifest("G", has_icon=True, debug=False).find("application/activity").get(NAMESPACE + "name")
+        activity = self.manifest("G", debug=False).find("application/activity").get(NAMESPACE + "name")
         self.assertTrue(os.path.exists(os.path.join(android.APP, "java", *activity.split(".")) + ".java"))
-
-
-class DataArchiveTest(TemporaryFolderTest):
-    def test_sidecars_are_kept(self):
-        game = project(self.tmp)
-        folder = os.path.join(game.build_dir, "files", "Levels")
-        os.makedirs(folder)
-        for name in ("One", ".One.rsrc"):
-            with open(os.path.join(folder, name), "w") as f:
-                f.write(name)
-        path = os.path.join(self.tmp, "data.zip")
-        android.write_data_archive(game, path)
-        with zipfile.ZipFile(path) as z:
-            self.assertEqual(sorted(z.namelist()), ["SomeGameData/Levels/.One.rsrc", "SomeGameData/Levels/One"])
-
-
-class LauncherIconTest(unittest.TestCase):
-    def test_the_largest_icon_is_enlarged_and_centred(self):
-        red, blue = b"\xff\0\0\xff", b"\0\0\xff\xff"
-        png = android.launcher_icon([IconImage(16, 16, blue * 256), IconImage(128, 128, red * 128 * 128)])
-        self.assertEqual(struct.unpack(">II", png[16:24]), (192, 192))
-        size = struct.unpack(">I", png[33:37])[0]
-        rows = zlib.decompress(png[41:41 + size])
-        stride = 1 + 192 * 4
-        self.assertEqual(rows[96 * stride + 1 + 31 * 4:][:8], b"\0" * 4 + red)
-        self.assertEqual(rows[96 * stride + 1 + 159 * 4:][:8], red + b"\0" * 4)
 
 
 class ToolkitTest(TemporaryFolderTest):

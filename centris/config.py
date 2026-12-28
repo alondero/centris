@@ -54,6 +54,7 @@ class AndroidConfig:
     package: str
     version_name: str = "1.0"
     version_code: int = 1
+    icon: str | None = None
 
 
 @dataclass
@@ -137,14 +138,14 @@ def _modules(items, game_dir):
 
 
 def _android(table, slug):
-    _check_keys(table, {"package", "version_name", "version_code"}, "[android]")
+    _check_keys(table, {"package", "version_name", "version_code", "icon"}, "[android]")
     package = table.get("package", f"org.centris.{slug if slug[0].isalpha() else 'app' + slug}")
     if not isinstance(package, str) or not re.fullmatch(r"[A-Za-z]\w*(\.[A-Za-z]\w*)+", package, re.ASCII):
         raise ConfigError('[android] package must be a name such as "org.example.game"')
     version_code = table.get("version_code", 1)
     if type(version_code) is not int or not 1 <= version_code <= 2100000000:
         raise ConfigError("[android] version_code must be a whole number from 1 to 2100000000")
-    return AndroidConfig(package, str(table.get("version_name", "1.0")), version_code)
+    return AndroidConfig(package, str(table.get("version_name", "1.0")), version_code, table.get("icon"))
 
 
 def _check_keys(table, allowed, where):

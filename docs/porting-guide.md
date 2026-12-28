@@ -274,7 +274,11 @@ importer. The player puts their copy, named as `[source] archive` says, beside t
 command checks that no block of the original is in the executable and that the completed package draws what the ordinary build
 draws. The executable does contain the translated code, so consider whether you may publish it.
 
-`centris android` has no such mode: an `.apk` always holds the original.
+`centris android` always leaves the original out: the app asks for the player's copy on its first start and unpacks it itself. It
+reads zip, StuffIt and StuffIt 5 (stored, or with compression methods 13 and 15), HFS disk images, plain, in Disk Copy files or
+partitioned, and MacBinary. The build runs the app's importer on your copy and stops if it cannot read it. A `[[m68k.module]]` whose
+code is in a project `file`, or is stored `packing`-compressed in the original, cannot be found in the player's copy as it is; the
+build says so, and the app then holds that code.
 
 ### Try it with touch
 

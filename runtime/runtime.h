@@ -334,6 +334,7 @@ void plat_keymap(uint8_t out[16]);
 void plat_beep(void);
 const char *plat_data_dir(void);
 void plat_program_dir(char *out, size_t size);
+enum { EXIT_NO_ORIGINAL = 4 };
 int plat_run_importer(const char *path);
 void plat_startup_error(const char *title, const char *text);
 void plat_report_fatal(const char *reason);

@@ -1,7 +1,6 @@
 #include "runtime.h"
 
 #define ORIGINAL_FILE "original.dat"
-#define EXIT_NO_ORIGINAL 4
 #ifdef _WIN32
 #define IMPORTER "import-original.exe"
 #else

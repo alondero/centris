@@ -16,6 +16,7 @@ Pick the checks that could fail if the change were wrong. Replace `.venv/bin/pyt
 | Windows, menus, input or scaling on the Linux host | the windowed run below: headless pictures do not show host windows |
 | Touch display (`plat_stage.inc`, `plat_touch.inc`) | `tests.test_runtime_sdl_touch`, and the windowed run below with `--touch 1600x900` |
 | Android build or `plat_android.inc` | `centris android` on a sample and a start on a device or emulator; CI only builds it. Say so if you had no SDK |
+| What an Android app imports (`android_import.py`, `OriginalImporter.java`, `MacContainers.java`) | `tests.test_android_import` (needs a JDK), and a first start on a device or emulator that chooses the file |
 | Win32 host | only CI's Windows job; say that you could not run it |
 
 Everything, one process per test module (about two minutes on four cores):

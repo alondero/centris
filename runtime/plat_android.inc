@@ -65,7 +65,17 @@ void plat_program_dir(char *out, size_t size) {
 
 int plat_run_importer(const char *path) {
     (void)path;
-    return 0;
+    JNIEnv *env;
+    jobject activity;
+    jmethodID import;
+    if (!activity_method(&env, &activity, &import, "importOriginal", "(Ljava/lang/String;Ljava/lang/String;)Z")) return 0;
+    jstring name = (*env)->NewStringUTF(env, rt_game.name), original = (*env)->NewStringUTF(env, rt_game.original_name);
+    int imported = (*env)->CallBooleanMethod(env, activity, import, name, original);
+    (*env)->DeleteLocalRef(env, name);
+    (*env)->DeleteLocalRef(env, original);
+    (*env)->DeleteLocalRef(env, activity);
+    if (!imported) exit(EXIT_NO_ORIGINAL);
+    return 1;
 }
 
 void plat_startup_error(const char *title, const char *text) {

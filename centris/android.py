@@ -3,26 +3,28 @@
     python -m centris android path/to/game
 
 It needs a JDK and the Android SDK and NDK, but no Gradle. SDL2 and FreeType are downloaded once, checked
-against a SHA-256 and compiled into a cache. The app holds the original's resources and data, like every
-ordinary build: keep it to yourself.
+against a SHA-256 and compiled into a cache. The app holds nothing of the original: it asks for the player's
+copy at its first start.
 """
 import concurrent.futures
+import dataclasses
 import hashlib
 import os
 import re
 import shutil
-import struct
 import subprocess
 import sys
 import tarfile
+import tempfile
 import urllib.request
 import zipfile
 import zlib
 from dataclasses import dataclass
 from xml.sax.saxutils import quoteattr
 
-from . import build, icon
+from . import android_import, build, extract
 from .fetch_unar import cache_root
+from .package import assert_without_original, original_files
 
 WINDOWS = os.name == "nt"
 MIN_API = 21
@@ -31,7 +33,9 @@ PAGE_SIZE = 16384
 ABIS = {"arm64-v8a": "aarch64-linux-android", "x86_64": "x86_64-linux-android"}
 APP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "android_app")
 ACTIVITY = "org.centris.CentrisActivity"
-LAUNCHER_ICON_SIZE = 192
+RECIPE = "original.recipe"
+IMPORTER = "org.centris.OriginalImporter"
+IMPORT_HEAP = "-Xmx256m"
 DEBUG_KEY = {"alias": "androiddebugkey", "password": "android"}
 CROSS_CFLAGS = ["-fPIC", "-fsigned-char", "-ffp-contract=off"]
 
@@ -113,6 +117,7 @@ class Toolkit:
     platform_jar: str
     build_tools: str
     ndk: str
+    java: str
     javac: str
     keytool: str
 
@@ -171,7 +176,7 @@ def find_toolkit():
                             newest(os.path.join(sdk, "ndk"))) if p and os.path.isdir(p)), None)
     if not ndk:
         raise AndroidError(f"the SDK has no NDK; {advice}")
-    return Toolkit(os.path.join(platform, "android.jar"), tools, ndk, jdk_program("javac"), jdk_program("keytool"))
+    return Toolkit(os.path.join(platform, "android.jar"), tools, ndk, jdk_program("java"), jdk_program("javac"), jdk_program("keytool"))
 
 
 def fetch(download, folder):
@@ -251,52 +256,18 @@ def cross_target(kit, abi, sources, cache):
         link=["-Wl,-soname,libmain.so", "-Wl,--no-undefined", f"-Wl,-z,max-page-size={PAGE_SIZE}", "-llog", "-landroid", "-lm"])
 
 
-def png_rgba(width, height, rgba):
-    def chunk(kind, data):
-        body = kind + data
-        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
-    stride = width * 4
-    rows = b"".join(b"\0" + rgba[y * stride:(y + 1) * stride] for y in range(height))
-    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0))
-            + chunk(b"IDAT", zlib.compress(rows, 9)) + chunk(b"IEND", b""))
-
-
-def launcher_icon(images):
-    """The program's largest icon enlarged by a whole number, centred on a transparent square, as a PNG."""
-    image = max(images, key=lambda i: i.width)
-    size, factor = LAUNCHER_ICON_SIZE, max(1, LAUNCHER_ICON_SIZE // image.width)
-    margin = (size - image.width * factor) // 2
-    out = bytearray(size * size * 4)
-    for y in range(image.height * factor):
-        source = y // factor * image.width * 4
-        row = b"".join(image.rgba[source + x * 4:source + x * 4 + 4] * factor for x in range(image.width))
-        at = ((y + margin) * size + margin) * 4
-        out[at:at + len(row)] = row
-    return png_rgba(size, size, bytes(out))
-
-
 def resource_text(text):
     """Text as an Android resource file writes it: a leading @ or ? would name a resource."""
     escaped = text.replace("\\", "\\\\")
     return "\\" + escaped if escaped[:1] in ("@", "?") else escaped
 
 
-def manifest(game, has_icon, debug):
+def manifest(game, debug):
     return MANIFEST.format(package=quoteattr(game.android.package), version_code=game.android.version_code,
                            version_name=quoteattr(game.android.version_name), min_api=MIN_API, target_api=TARGET_API,
                            label=quoteattr(resource_text(game.name)),
-                           icon=' android:icon="@mipmap/icon"' if has_icon else "", debuggable="true" if debug else "false",
+                           icon=' android:icon="@mipmap/icon"' if game.android.icon else "", debuggable="true" if debug else "false",
                            activity=ACTIVITY)
-
-
-def write_data_archive(game, path):
-    """The program's documents in one file: the Android asset packer would drop those whose name starts with a dot."""
-    files = os.path.join(game.build_dir, "files")
-    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
-        for folder, _, names in os.walk(files):
-            for name in sorted(names):
-                full = os.path.join(folder, name)
-                z.write(full, f"{game.data_dir}/{os.path.relpath(full, files).replace(os.sep, '/')}")
 
 
 def java_files(folder):
@@ -304,7 +275,7 @@ def java_files(folder):
 
 
 def compile_java(kit, sdl_source, work):
-    """classes.dex with SDL's own Java half and the activity that extends it."""
+    """The class folder and classes.dex with SDL's own Java half and the activity that extends it."""
     classes, jar, dex = (os.path.join(work, n) for n in ("classes", "classes.jar", "dex"))
     for folder in (classes, dex):
         shutil.rmtree(folder, ignore_errors=True)
@@ -320,7 +291,7 @@ def compile_java(kit, sdl_source, work):
                 full = os.path.join(base, name)
                 z.write(full, os.path.relpath(full, classes).replace(os.sep, "/"))
     run([kit.tool("d8", ".bat"), "--release", "--min-api", str(MIN_API), "--lib", kit.platform_jar, "--output", dex, jar])
-    return os.path.join(dex, "classes.dex")
+    return classes, os.path.join(dex, "classes.dex")
 
 
 def signing_options(kit):
@@ -342,23 +313,44 @@ def signing_options(kit):
     return ["--ks", store, "--ks-pass", f"pass:{password}", "--ks-key-alias", alias, "--key-pass", f"pass:{password}"]
 
 
-def assemble(kit, game, libraries, dex, work, debug, apk):
-    """Pack the native libraries {abi: [files]}, the Java code, the documents and the icon, then align and sign."""
-    assets, bare, aligned = (os.path.join(work, n) for n in ("assets", "bare.apk", "aligned.apk"))
-    shutil.rmtree(assets, ignore_errors=True)
-    os.makedirs(assets)
-    write_data_archive(game, os.path.join(assets, "data.zip"))
-    with open(os.path.join(game.build_dir, "app.rsrc"), "rb") as f:
-        images = icon.application_icon(f.read())
+def write_recipe(game, source, path):
+    """Write the recipe that makes the game's files from the player's copy."""
+    recipe = android_import.make_recipe(game, source)
+    with open(path, "wb") as f:
+        f.write(recipe)
+    assert_without_original(path, android_import.program_forks(game) + original_files(game)[1:])
+    with open(path, "wb") as f:
+        f.write(zlib.compress(recipe, 9))
+    for module in game.m68k.modules:
+        if module.file or module.packing:
+            name = os.path.basename(module.file or module.resource)
+            print(f"note: the app holds the code of the module {name}, which the player's copy has only packed")
+
+
+def assert_imports(kit, game, source, classes, recipe):
+    """Run the app's own importer on this copy: it must make exactly the files of an ordinary build."""
+    with tempfile.TemporaryDirectory(prefix="centris-android-") as folder:
+        r = subprocess.run([kit.java, IMPORT_HEAP, "-cp", classes, IMPORTER, source, recipe, folder], capture_output=True, text=True,
+                           errors="replace")
+        if r.returncode:
+            raise AndroidError(f"the app cannot import {source}: {r.stderr.strip()}")
+        for name, content in android_import.imported_files(game).items():
+            if android_import.read(os.path.join(folder, *name.split("/"))) != content:
+                raise AndroidError(f"the app imports {name} incorrectly from {source}")
+
+
+def assemble(kit, game, libraries, dex, recipe, work, debug, apk):
+    """Pack the native libraries {abi: [files]}, the Java code, the recipe and the icon, then align and sign."""
+    bare, aligned = (os.path.join(work, n) for n in ("bare.apk", "aligned.apk"))
     manifest_path = os.path.join(work, "AndroidManifest.xml")
     with open(manifest_path, "w", encoding="utf-8") as f:
-        f.write(manifest(game, bool(images), debug))
-    link = [kit.tool("aapt2"), "link", "-o", bare, "-I", kit.platform_jar, "--manifest", manifest_path, "-A", assets, "-0", "zip"]
-    if images:
+        f.write(manifest(game, debug))
+    link = [kit.tool("aapt2"), "link", "-o", bare, "-I", kit.platform_jar, "--manifest", manifest_path,
+            "-A", os.path.dirname(recipe), "-0", "recipe"]
+    if game.android.icon:
         png = os.path.join(work, "res", "mipmap-xxxhdpi", "icon.png")
         os.makedirs(os.path.dirname(png), exist_ok=True)
-        with open(png, "wb") as f:
-            f.write(launcher_icon(images))
+        shutil.copyfile(game.path(game.android.icon), png)
         run([kit.tool("aapt2"), "compile", png, "-o", work])
         link.append(os.path.join(work, "mipmap-xxxhdpi_icon.png.flat"))
     run(link)
@@ -375,20 +367,27 @@ def assemble(kit, game, libraries, dex, work, debug, apk):
 def build_app(game, source=None, clean=False, abis=None, debug=False):
     """Build <exe>.apk in the project folder and return its path."""
     abis = abis or ["arm64-v8a"]
+    source = extract.resolve_source(game, source)
     kit = find_toolkit()
     cache = os.path.join(cache_root(), "android")
     sources = {download: fetch(download, cache) for download in (SDL2, FREETYPE)}
     work = os.path.join(game.build_dir, "android")
     if clean:
         shutil.rmtree(work, ignore_errors=True)
+    bare = dataclasses.replace(game, embed_original=False, work_dir=os.path.join(work, "game"))
     libraries = {}
     for abi in abis:
         target = cross_target(kit, abi, sources, cache)
         folder = os.path.join(work, abi)
         os.makedirs(folder, exist_ok=True)
-        main = build.build(game, source=source, clean=clean and not libraries, exe=os.path.join(folder, "libmain.so"),
-                           target=target, quiet=True)
+        main = build.build(bare, source=source, exe=os.path.join(folder, "libmain.so"), target=target, quiet=True)
+        assert_without_original(main, original_files(bare))
         libraries[abi] = [main, target.sdl["library"]]
         print(f"compiled {game.name} for {abi}", file=sys.stderr)
-    dex = compile_java(kit, sources[SDL2], work)
-    return assemble(kit, game, libraries, dex, work, debug, os.path.join(game.dir, game.exe + ".apk"))
+    classes, dex = compile_java(kit, sources[SDL2], work)
+    recipe = os.path.join(work, "assets", RECIPE)
+    shutil.rmtree(os.path.dirname(recipe), ignore_errors=True)
+    os.makedirs(os.path.dirname(recipe))
+    write_recipe(bare, source, recipe)
+    assert_imports(kit, bare, source, classes, recipe)
+    return assemble(kit, game, libraries, dex, recipe, work, debug, os.path.join(game.dir, game.exe + ".apk"))

@@ -3,7 +3,7 @@ import argparse
 import sys
 import time
 
-from . import android, config, extract, import_original, package, runtime_check
+from . import android, android_import, config, extract, import_original, package, runtime_check
 from . import build as build_mod
 from . import render as render_mod
 from .formats import archive
@@ -107,7 +107,7 @@ def main(argv=None):
     p.add_argument("--source", help="your copy of the original game")
     p.set_defaults(fn=cmd_package)
 
-    d = sub.add_parser("android", help="build an Android app; it holds the original, so keep it to yourself")
+    d = sub.add_parser("android", help="build an Android app, which asks for the player's copy of the original")
     d.add_argument("game", help="folder containing game.toml")
     d.add_argument("--clean", action="store_true", help="re-extract and rebuild everything")
     d.add_argument("--source", help="your copy of the original game (overrides [source] archive)")
@@ -156,6 +156,7 @@ def main(argv=None):
     try:
         return a.fn(a)
     except (config.ConfigError, extract.SourceError, build_mod.BuildError, package.PackageError, android.AndroidError,
+            android_import.RecipeError,
             render_mod.RenderError, LookupError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1

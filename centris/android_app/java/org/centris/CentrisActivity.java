@@ -1,9 +1,10 @@
 package org.centris;
 
 import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
+import android.content.Intent;
 import android.content.pm.ApplicationInfo;
-import android.content.pm.PackageManager;
-import android.os.Bundle;
+import android.net.Uri;
 import android.os.Process;
 import android.text.InputType;
 import android.util.Log;
@@ -13,7 +14,6 @@ import android.widget.FrameLayout;
 import org.libsdl.app.SDLActivity;
 
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -21,15 +21,14 @@ import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
-import java.util.Scanner;
 import java.util.concurrent.CountDownLatch;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipInputStream;
 
 public class CentrisActivity extends SDLActivity {
     private static final String TAG = "centris";
-    private static final String DATA_ARCHIVE = "data.zip";
-    private static final String UNPACKED_MARK = ".unpacked";
+    private static final String KEPT_COPY = "original.copy";
+    private static final String RECIPE = "original.recipe";
+    private static final String NOTHING_PICKED = "nothing:";
+    private static final int PICK_ORIGINAL = 0x4F52;
     private static final String ARGUMENTS_EXTRA = "args";
     private static final String PARENT_FOLDER = "..";
     private static final int FIELD_MARGIN_DP = 20;
@@ -55,16 +54,6 @@ public class CentrisActivity extends SDLActivity {
     }
 
     @Override
-    protected void onCreate(Bundle state) {
-        try {
-            unpackDocuments();
-        } catch (IOException e) {
-            Log.e(TAG, "cannot unpack the program's documents", e);
-        }
-        super.onCreate(state);
-    }
-
-    @Override
     protected void onDestroy() {
         Process.killProcess(Process.myPid());
         super.onDestroy();
@@ -82,41 +71,83 @@ public class CentrisActivity extends SDLActivity {
         return arguments == null || arguments.trim().isEmpty() ? new String[0] : arguments.trim().split("\\s+");
     }
 
-    private String installedVersion() {
-        try {
-            return Long.toString(getPackageManager().getPackageInfo(getPackageName(), 0).lastUpdateTime);
-        } catch (PackageManager.NameNotFoundException e) {
-            return "";
-        }
-    }
+    private volatile Choice picking;
 
-    private static String readText(File file) {
-        try (Scanner scanner = new Scanner(new FileInputStream(file), "UTF-8")) {
-            return scanner.hasNextLine() ? scanner.nextLine() : "";
-        } catch (IOException e) {
-            return "";
-        }
-    }
-
-    private void unpackDocuments() throws IOException {
-        File root = getFilesDir(), mark = new File(root, UNPACKED_MARK);
-        String version = installedVersion();
-        if (!version.isEmpty() && version.equals(readText(mark))) return;
-        String inside = root.getCanonicalPath() + File.separator;
-        try (ZipInputStream zip = new ZipInputStream(getAssets().open(DATA_ARCHIVE))) {
-            for (ZipEntry entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
-                File file = new File(root, entry.getName());
-                if (!file.getCanonicalPath().startsWith(inside)) throw new IOException("bad name " + entry.getName());
-                if (entry.isDirectory() || file.exists()) continue;
-                File folder = file.getParentFile(), partial = new File(folder, file.getName() + ".partial");
-                if (!folder.isDirectory() && !folder.mkdirs()) throw new IOException("cannot create " + folder);
-                copy(zip, partial);
-                if (!partial.renameTo(file)) throw new IOException("cannot create " + file);
+    public boolean importOriginal(final String name, final String original) {
+        String problem = null;
+        File kept = new File(getFilesDir(), KEPT_COPY);
+        if (kept.exists() && readCopy(kept) == null) return true;
+        while (true) {
+            final Choice choice = new Choice();
+            final String said = problem;
+            picking = choice;
+            runOnUiThread(() -> askForOriginal(choice, name, original, said));
+            String picked = choice.await();
+            if (picked == null) return false;
+            if (picked.equals(NOTHING_PICKED)) {
+                problem = null;
+                continue;
             }
+            final AlertDialog[] busy = new AlertDialog[1];
+            runOnUiThread(() -> busy[0] = new AlertDialog.Builder(this).setTitle(name).setMessage("Reading your copy\u2026")
+                    .setCancelable(false).show());
+            problem = importFrom(Uri.parse(picked));
+            runOnUiThread(() -> busy[0].dismiss());
+            if (problem == null) return true;
         }
-        try (OutputStream out = new FileOutputStream(mark)) {
-            out.write(version.getBytes("UTF-8"));
+    }
+
+    private void askForOriginal(Choice choice, String name, String original, String problem) {
+        String text = name + " needs your own copy of the original, which is not included. Choose " + original
+                + ", still packed. This is needed only once.";
+        if (problem != null) text = "That file cannot be used: " + problem + ".\n\n" + text;
+        AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle(name).setMessage(text).setCancelable(false);
+        dialog.setPositiveButton("Choose file", (d, which) -> {
+            Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+            try {
+                startActivityForResult(pick, PICK_ORIGINAL);
+            } catch (ActivityNotFoundException e) {
+                askForOriginal(choice, name, original, "this device has no file chooser");
+            }
+        });
+        dialog.setNegativeButton("Quit", (d, which) -> choice.make(null));
+        dialog.show();
+    }
+
+    @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != PICK_ORIGINAL || picking == null) return;
+        boolean chosen = result == RESULT_OK && data != null && data.getData() != null;
+        picking.make(chosen ? data.getData().toString() : NOTHING_PICKED);
+    }
+
+    private String importFrom(Uri picked) {
+        File copy = new File(getCacheDir(), KEPT_COPY);
+        try (InputStream in = getContentResolver().openInputStream(picked)) {
+            if (in == null) return "it cannot be opened";
+            copy(in, copy);
+        } catch (IOException | RuntimeException e) {
+            return explain(e);
         }
+        String problem = readCopy(copy);
+        boolean moved = problem == null ? copy.renameTo(new File(getFilesDir(), KEPT_COPY)) : copy.delete();
+        if (!moved) Log.w(TAG, "cannot move or delete " + copy);
+        return problem;
+    }
+
+    private String readCopy(File copy) {
+        try (InputStream recipe = getAssets().open(RECIPE)) {
+            OriginalImporter.importOriginal(copy, recipe, getFilesDir());
+            return null;
+        } catch (IOException | RuntimeException | OutOfMemoryError e) {
+            return explain(e);
+        }
+    }
+
+    private static String explain(Throwable e) {
+        Log.e(TAG, "cannot import the original", e);
+        return e instanceof IOException && e.getMessage() != null ? e.getMessage() : "it cannot be read";
     }
 
     private static void copy(InputStream in, File to) throws IOException {

@@ -70,7 +70,7 @@ python -m venv .venv
 # Pack a build without the original's data, for people who have their own copy
 .venv\Scripts\python -m centris package ..\somegame v1.0.0
 
-# Build an Android app; it holds the original, so keep it to yourself
+# Build an Android app, which asks for the player's copy of the original
 .venv\Scripts\python -m centris android ..\somegame
 
 # Run the project's golden-screenshot regression scenes (visual check after runtime changes)
@@ -104,8 +104,11 @@ adb install -r ../somegame/somegame.apk
 ```
 
 The first build downloads SDL2 and FreeType, checks them against a SHA-256 and compiles them into a cache. `--abi x86_64` builds
-for an emulator or a Chromebook, and `--debug` lets `adb` inspect the app. The app holds the original's resources and data, so
-keep it to yourself.
+for an emulator or a Chromebook, and `--debug` lets `adb` inspect the app.
+
+The app does not include the original. On its first start it asks for your copy: choose the same StuffIt archive, zip or disk image
+the project was built from, still packed (a differently packed copy of the same release works too). The app unpacks it on the device
+and does not ask again. An update keeps the saves.
 
 The app shows the whole Mac screen, with its windows and menu bar, and keys beside it:
 
