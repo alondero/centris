@@ -95,6 +95,9 @@ A script is a text file, one command per line. Times are in ticks (1/60 s) of th
 | `pace MICROSECONDS` | virtual time one Toolbox call takes in a headless run (default 1000); lower it, to 20 for example, when a program makes thousands of calls a frame and lags behind its events |
 | `watchpixel X Y`, `watchpixel off` | log every system call that changes this screen pixel, and whether it drew it or only changed its colour table entry |
 | `trace N` | switch the trap trace on (1) or off (0) from here |
+| `tap X Y` | a finger taps at Mac screen coordinates (this and the next two need `--touch` or Android) |
+| `finger down ID X Y`, `finger move ID X Y`, `finger up ID X Y` | one finger of a gesture |
+| `padkey NAME`, `padkeydown NAME`, `padkeyup NAME` | an on-screen key: `keyboard`, `pointer`, `more`, `command`, `option`, `shift`, `escape`, `tab`, `return`, `space`, `up`, `down`, `left`, `right` |
 | `quit` | end the run |
 
 In `--headless` mode time is virtual and fully deterministic, so the same script always produces
@@ -269,6 +272,19 @@ This writes `dist/crystalquest-v1.0.0-windows-x64.zip` (`.tar.gz` on Linux) with
 importer. The player puts their copy, named as `[source] archive` says, beside the executable; the first start reads it. The
 command checks that no block of the original is in the executable and that the completed package draws what the ordinary build
 draws. The executable does contain the translated code, so consider whether you may publish it.
+
+`centris android` has no such mode: an `.apk` always holds the original.
+
+### Try it with touch
+
+Run `somegame --touch 1600x900` on Linux before building the app: it shows the same display. Check that each window fits the
+640x480 screen (or set `[runtime] screen`), that what the program expects from the keyboard is among the on-screen keys, and that
+tapping its text fields raises the keyboard. A program that draws its own text fields, without TextEdit or a dialog, needs the
+Keyboard key. On a device, `adb logcat -s centris` shows the log, and a `--debug` build takes options:
+
+```sh
+adb shell am start -n org.centris.somegame/org.centris.CentrisActivity --es args "--trace-traps"
+```
 
 ## 10. Keep it green
 

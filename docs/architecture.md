@@ -29,6 +29,7 @@ your copy of the game (.sit, disk image, ...)
 | `icon.py` | extracts the application's Finder icon (the `BNDL` → `FREF` icon family, or an `icns` resource) from the resource fork |
 | `gen.py` | files common to both CPUs: embedded images, the application icon, trap names, the `rt_game` settings |
 | `build.py` | drives extract → generate → compile → link |
+| `android.py`, `android_app/` | `centris android`: builds SDL2, FreeType and the game for Android and packs them with a small Java activity |
 | `runtime_check.py` | compiles the runtime without a game, for both CPU modes |
 | `survey.py` | which Toolbox calls a game uses, and which the runtime lacks |
 | `scaffold.py` | `centris new` |
@@ -47,8 +48,9 @@ your copy of the game (.sit, disk image, ...)
 | `display.c`, `palette.c`, `pixels.c` | display modes and pages, page flips, Palette Manager, pixel buffer arena |
 | `wm.c`, `menu.c`, `dialog.c`, `control.c`, `te.c`, `list.c`, `event.c`, `tasks.c` | windows, menus, dialogs, controls, text editing, lists, events, deferred timer and retrace callbacks |
 | `sound.c`, `sane.c`, `misc.c`, `extras.c` | Sound Manager, numerics, the long tail of small traps |
+| `plat_stage.inc`, `plat_touch.inc` | the one-window display of touch screens: composing the Mac screen, window frames, on-screen keys, gestures |
 | `ppc_imports.inc`, `ppc_custom.c` | PowerPC: the system library functions by name |
-| `plat_host_win32.inc`, `plat_win32.c`, `plat_host_posix.inc`, `plat_sdl.c`, `os_compat.h` | the host: native windows/menus or SDL2 windows, input, sound output, file dialogs, the script driver, small OS differences |
+| `plat_host_win32.inc`, `plat_win32.c`, `plat_host_posix.inc`, `plat_desktop.inc`, `plat_android.inc`, `plat_sdl.c`, `os_compat.h` | the host: native windows/menus or SDL2 windows, input, sound output, file dialogs, the script driver, small OS differences |
 
 The runtime is compiled per game rather than shipped as a prebuilt library, because two things
 are fixed at compile time: the CPU (`-DRT_CPU_PPC=0/1`) and the game's memory layout (`layout.h`).
@@ -163,8 +165,14 @@ scripted runs). Both File Manager backends mirror Mac names case-insensitively o
 host primitives: data forks are host files, resource forks live in hidden `.<name>.rsrc` sidecars,
 and Finder info, dates and lock bits live in `.<name>.macfinder` sidecars. Volumes and working
 directories map onto host directories so headless tests can exercise a deterministic directory
-tree. A port to another host, or a
-different presenter (filtering, GPU upscaling), replaces only this layer. See `docs/prior-art.md`
+tree.
+
+Android gives a program one surface, so there `plat_stage.inc` composes the whole Mac screen in one SDL window: the desktop, each
+Mac window with a frame drawn for it, the menu bar and the on-screen keys. `plat_touch.inc` turns fingers into the mouse and key
+events that the rest of the SDL host already understands. `--touch` selects the same display on Linux, where the tests run it.
+What differs between the two systems (dialogs, alerts, folders, the log) is in `plat_desktop.inc` and `plat_android.inc`.
+
+A port to another host, or a different presenter (filtering, GPU upscaling), replaces only this layer. See `docs/prior-art.md`
 for why the renderer is not a separate library.
 
 ## Where game-specific behaviour goes

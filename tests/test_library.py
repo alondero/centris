@@ -2991,7 +2991,7 @@ class CompileCommandTest(unittest.TestCase):
             gcc = build.find_gcc()
             with mock.patch.object(build.subprocess, "run", wraps=subprocess.run) as run:
                 for name, compiles in (("one", 1), ("one", 1), ("two", 2), ("two", 2), ("one", 3)):
-                    self.assertIsNone(build._compile(gcc, src, obj, flags[name], []))
+                    self.assertIsNone(build._compile([gcc], src, obj, flags[name], []))
                     self.assertEqual(run.call_count, compiles, name)
 
 

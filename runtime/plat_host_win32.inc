@@ -1204,6 +1204,12 @@ static void host_mac_to_screen(const HostWin *hw, int h, int v, int *x, int *y) 
     *y = p.y;
 }
 
+void plat_use_touch_screen(int width, int height) { rt_warn_once("touch", "--touch %dx%d needs the SDL host on Linux or Android", width, height); }
+void plat_text_field(uint32_t win, const Rect *global_field) {
+    (void)win;
+    (void)global_field;
+}
+
 int plat_popup_menu(uint32_t m, Rect control, int cur) {
     if (plat_headless) return -1;
     HMENU pm = CreatePopupMenu();
@@ -1617,6 +1623,8 @@ void plat_pump(int wait_ms) {
 void plat_beep(void) {
     if (!plat_headless) MessageBeep(MB_OK);
 }
+
+void plat_report_fatal(const char *reason) { (void)reason; }
 
 int plat_alert(int type, const char *title, const char *text,
                const char *const *buttons, int nbuttons, int default_button) {

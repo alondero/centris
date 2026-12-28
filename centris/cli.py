@@ -3,8 +3,8 @@ import argparse
 import sys
 import time
 
+from . import android, config, extract, import_original, package, runtime_check
 from . import build as build_mod
-from . import config, extract, import_original, package, runtime_check
 from . import render as render_mod
 from .formats import archive
 
@@ -17,6 +17,12 @@ def cmd_build(a):
 
 def cmd_package(a):
     print(package.package(config.load(a.game), a.version, a.source))
+    return 0
+
+
+def cmd_android(a):
+    apk = android.build_app(config.load(a.game), a.source, a.clean, a.abi, a.debug)
+    print(f"built {apk}\nnext: adb install -r {apk}")
     return 0
 
 
@@ -101,6 +107,15 @@ def main(argv=None):
     p.add_argument("--source", help="your copy of the original game")
     p.set_defaults(fn=cmd_package)
 
+    d = sub.add_parser("android", help="build an Android app; it holds the original, so keep it to yourself")
+    d.add_argument("game", help="folder containing game.toml")
+    d.add_argument("--clean", action="store_true", help="re-extract and rebuild everything")
+    d.add_argument("--source", help="your copy of the original game (overrides [source] archive)")
+    d.add_argument("--abi", action="append", choices=sorted(android.ABIS),
+                   help="processor to build for (repeatable; default arm64-v8a, use x86_64 for emulators)")
+    d.add_argument("--debug", action="store_true", help="let adb inspect the app and start it with runtime options")
+    d.set_defaults(fn=cmd_android)
+
     o = sub.add_parser("import-original", help="complete an unpacked package with your copy of the original game")
     o.add_argument("folder", help="the unpacked package")
     o.add_argument("source", nargs="?", help="your copy of the original game")
@@ -140,7 +155,7 @@ def main(argv=None):
     a = ap.parse_args(argv)
     try:
         return a.fn(a)
-    except (config.ConfigError, extract.SourceError, build_mod.BuildError, package.PackageError,
+    except (config.ConfigError, extract.SourceError, build_mod.BuildError, package.PackageError, android.AndroidError,
             render_mod.RenderError, LookupError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1

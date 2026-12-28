@@ -5,6 +5,11 @@
 
 int rt_main(int argc, char **argv);
 
+#ifdef __ANDROID__
+#define main SDL_main
+void plat_start_app(void);
+#endif
+
 #ifndef _WIN32
 typedef struct {
     int argc;
@@ -20,6 +25,9 @@ static void *main_thread(void *arg) {
 #endif
 
 int main(int argc, char **argv) {
+#ifdef __ANDROID__
+    plat_start_app();
+#endif
     rt_load_original(argc, argv);
 #ifndef _WIN32
     MainCall call = {argc, argv, 0};
@@ -31,6 +39,9 @@ int main(int argc, char **argv) {
         pthread_attr_destroy(&attr);
         if (ok) {
             pthread_join(thread, NULL);
+#ifdef __ANDROID__
+            exit(call.status);
+#endif
             return call.status;
         }
     }

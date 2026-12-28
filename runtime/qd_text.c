@@ -5,6 +5,7 @@
 #include <unistd.h>
 #include <ft2build.h>
 #include FT_FREETYPE_H
+#include FT_SYNTHESIS_H
 #endif
 #include "qd.h"
 
@@ -186,6 +187,32 @@ static int ft_style_slot(int family, int face) {
     return cls * 4 + style;
 }
 
+#ifdef __ANDROID__
+static int ft_locate_font(int slot) {
+    static const char *const files[4][4] = {
+        {"Roboto-Regular", "Roboto-Bold", "Roboto-Italic", "Roboto-BoldItalic"},
+        {"NotoSerif-Regular", "NotoSerif-Bold", "NotoSerif-Italic", "NotoSerif-BoldItalic"},
+        {"DroidSansMono", "DroidSansMono", "DroidSansMono", "DroidSansMono"},
+        {"Roboto-Regular", "Roboto-Bold", "Roboto-Italic", "Roboto-BoldItalic"},
+    };
+    const char *const choices[] = {files[slot / 4][slot % 4], files[slot / 4][0], files[0][0], "DroidSans"};
+    for (int i = 0; i < 4; i++) {
+        snprintf(ft_font_file[slot], sizeof ft_font_file[slot], "/system/fonts/%s.ttf", choices[i]);
+        if (access(ft_font_file[slot], R_OK) == 0) return 1;
+    }
+    return 0;
+}
+
+static void ft_apply_style(FT_Face ft, int face) {
+    if ((face & 1) && !(ft->style_flags & FT_STYLE_FLAG_BOLD)) FT_GlyphSlot_Embolden(ft->glyph);
+    if ((face & 2) && !(ft->style_flags & FT_STYLE_FLAG_ITALIC)) FT_GlyphSlot_Oblique(ft->glyph);
+}
+#else
+static void ft_apply_style(FT_Face ft, int face) {
+    (void)ft;
+    (void)face;
+}
+
 static int ft_locate_font(int slot) {
     static const char *const generic[4] = {"sans-serif", "Times New Roman,serif", "Courier New,monospace",
                                           "Arial,sans-serif"};
@@ -226,6 +253,7 @@ static int ft_locate_font(int slot) {
         }
     return 0;
 }
+#endif
 
 static Strike *strike_empty(int size) {
     Strike *s = (Strike *)calloc(1, sizeof *s);
@@ -272,6 +300,7 @@ static Strike *strike_from_system(int family, int size, int face) {
             continue;
         }
         if (FT_Load_Glyph(ft, gi, FT_LOAD_DEFAULT | FT_LOAD_TARGET_MONO) != 0) continue;
+        ft_apply_style(ft, face);
         int adv = (int)((ft->glyph->metrics.horiAdvance + 32) >> 6);
         if (adv < 0) adv = 0;
         s->width[c] = (int16_t)adv;

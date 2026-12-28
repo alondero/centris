@@ -41,3 +41,5 @@ it to this table. When a decision is reversed, rewrite the point in the same cha
 | [0031](0031-diagnostics-that-tell-drawing-from-recolouring.md) | Diagnostics that tell drawing from recolouring |
 | [0032](0032-check-recompiled-code-against-an-emulator.md) | Check recompiled code against an emulator |
 | [0033](0033-package-programs-without-the-original.md) | Package programs without the original |
+| [0034](0034-compose-the-mac-screen-in-one-window-for-touch.md) | Compose the Mac screen in one window for touch |
+| [0035](0035-build-android-apps-without-gradle.md) | Build Android apps without Gradle |

@@ -262,9 +262,26 @@ void te_set_selection(uint32_t h, int start, int end) {
 
 void te_selection(uint32_t h, int *start, int *end) { sel_bounds(h, start, end); }
 
+static uint32_t clicked_te;
+
+static void show_text_field(uint32_t h) {
+    uint32_t port = RD32(tp(h) + TE_INPORT);
+    Point o = port_origin(port);
+    Rect field = rect_offset(rect_sect(rd_rect(tp(h) + TE_VIEW), rd_rect(port + PORT_RECT)), -o.h, -o.v);
+    clicked_te = h;
+    plat_text_field(port, &field);
+}
+
+static void hide_text_field(uint32_t h) {
+    if (h != clicked_te) return;
+    clicked_te = 0;
+    plat_text_field(0, NULL);
+}
+
 void t_TEDispose(uint32_t op) {
     (void)op;
     uint32_t h = pop_l();
+    hide_text_field(h);
     mm_dispose_handle(RD32(tp(h) + TE_HTEXT));
     mm_dispose_handle(h);
 }
@@ -384,6 +401,7 @@ void t_TEDeactivate(uint32_t op) {
     (void)op;
     uint32_t h = pop_l();
     int was = g16(h, TE_ACTIVE);
+    hide_text_field(h);
     s16(h, TE_ACTIVE, 0);
     if (was && g16(h, TE_SELSTART) != g16(h, TE_SELEND)) te_redraw_all(h, NULL);
 }
@@ -409,6 +427,7 @@ void t_TEClick(uint32_t op) {
         wm_track_pump();
         cur = pos_from_point(h, wm_to_local(port, plat_mouse()));
     }
+    show_text_field(h);
 }
 
 void t_TESetText(uint32_t op) {

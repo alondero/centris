@@ -47,3 +47,7 @@ jobs:
           python -m tests.sample_programs samples
           python -m centris new samples/game --name Sample --source samples/sample68k.dsk
           python -m centris package samples/game v0.0.1
+
+      - name: Build an Android app of a sample program
+        if: runner.os == 'Linux'
+        run: python -m centris android samples/game --abi arm64-v8a --abi x86_64

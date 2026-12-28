@@ -24,6 +24,7 @@ packages = ["centris", "centris.formats", "centris.m68k", "centris.ppc", "centri
 "centris.runtime" = "runtime"
 
 [tool.setuptools.package-data]
+"centris" = ["android_app/java/org/centris/*.java"]
 "centris.runtime" = ["*.c", "*.h", "*.inc"]
 
 [tool.ruff]

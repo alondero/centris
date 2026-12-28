@@ -1,7 +1,7 @@
 # Centris
 
 A static recompiler and runtime library: it turns a classic Macintosh program into a native
-Windows or Linux program, without an emulator.
+Windows, Linux or Android program, without an emulator.
 
 A static recompiler translates a program's machine code, once, into C source code that is then
 compiled into an ordinary native executable. Nothing runs the original code through an emulator
@@ -13,7 +13,7 @@ at play time.
 - The **runtime** (C, `runtime/`) reimplements the parts of the Macintosh "Toolbox", the system
   library that programs call for graphics (QuickDraw), windows, menus, dialogs, resources, files
   and sound. The translated code calls into it, and it draws through native windows and menus:
-  Win32 on Windows, SDL2 on Linux.
+  Win32 on Windows, SDL2 on Linux and Android.
 
 Centris contains no programs and no game files. Each program you port is a **project** of its
 own, a folder with a `game.toml` configuration file, optional C hooks and its own tests. The
@@ -27,7 +27,8 @@ The runtime implements over 400 Toolbox calls and over 250 PowerPC library funct
 exercised through real programs, which live in their own repositories.
 
 Supported hosts: Windows (Win32, with an optional SDL2 presentation backend) and Linux
-(SDL2 + FreeType, including x86_64 Steam Deck / SteamOS). 68k floating-point instructions are
+(SDL2 + FreeType, including x86_64 Steam Deck / SteamOS). Either can build apps for Android 5.0 and later.
+68k floating-point instructions are
 recompiled and executed with host floating-point arithmetic; rounding precision control is
 honoured, but arithmetic in non-default rounding modes, exception state and busy FPU state
 frames are approximations rather than cycle-accurate MC68881 behavior. See
@@ -69,6 +70,9 @@ python -m venv .venv
 # Pack a build without the original's data, for people who have their own copy
 .venv\Scripts\python -m centris package ..\somegame v1.0.0
 
+# Build an Android app; it holds the original, so keep it to yourself
+.venv\Scripts\python -m centris android ..\somegame
+
 # Run the project's golden-screenshot regression scenes (visual check after runtime changes)
 .venv\Scripts\python -m centris render ..\somegame
 ```
@@ -88,6 +92,33 @@ the executable's directory and the `--data-dir` option, and saves use a hidden
 filesystem read-only, build in a container (for example Distrobox) or on another Linux machine
 and copy the executable and its data folder, or use Desktop Mode's developer tooling.
 
+### Android
+
+`centris android` builds an `.apk` for a phone or tablet. It needs a JDK (17 or later) and the Android SDK with a platform,
+build-tools and an NDK; Gradle is not used. Point `ANDROID_HOME` at the SDK:
+
+```sh
+sdkmanager "platforms;android-34" "build-tools;34.0.0" "ndk;27.2.12479018"
+.venv/bin/python -m centris android ../somegame      # writes ../somegame/somegame.apk
+adb install -r ../somegame/somegame.apk
+```
+
+The first build downloads SDL2 and FreeType, checks them against a SHA-256 and compiles them into a cache. `--abi x86_64` builds
+for an emulator or a Chromebook, and `--debug` lets `adb` inspect the app. The app holds the original's resources and data, so
+keep it to yourself.
+
+The app shows the whole Mac screen, with its windows and menu bar, and keys beside it:
+
+| To | Do |
+| --- | --- |
+| Click, drag, use a menu | Tap, or put a finger down and move it |
+| Point precisely | Tap **Pointer**. The screen is then a trackpad: move the pointer from anywhere, tap to click, and tap then slide to drag |
+| Zoom and pan | Pinch and move with two fingers |
+| Type | Tap a text field of a dialog or document, or tap **Keyboard** at any time |
+| Press Command, Option, Shift, Esc, Tab, Return, Space or an arrow | Tap **Keys** to show them; Command, Option and Shift stay down until tapped again |
+
+A real mouse and keyboard work too, and Back is Escape. `--touch` gives any Linux build the same display.
+
 Every built program accepts these options:
 
 | Option | Effect |
@@ -95,6 +126,7 @@ Every built program accepts these options:
 | `--scale N` | Screen pixels per Mac pixel |
 | `--data-dir DIR` | Where saves and preferences are kept |
 | `--screen WxH` | Size of the simulated screen |
+| `--touch WxH` | Show the touch display of the Android app in one window of this size (SDL2 on Linux) |
 | `--headless --script FILE` | Run without a window, driven by a text script, with screenshots; `-` reads the script from standard input as the program runs |
 | `--trace-traps` | Log every Toolbox call the program makes (the main debugging tool) |
 | `--list-traps` | List the Toolbox calls the runtime implements |

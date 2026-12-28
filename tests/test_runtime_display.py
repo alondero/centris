@@ -64,7 +64,7 @@ def build_test(cpu, tmp, test_src=TEST_SRC, backend="win32", extra_flags=()):
         jobs.append((src, obj, list(base_flags), []))
     errors = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as ex:
-        for err in ex.map(lambda j: _compile(gcc, *j), jobs):
+        for err in ex.map(lambda j: _compile([gcc], *j), jobs):
             if err:
                 errors.append(err)
     if errors:

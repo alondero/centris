@@ -20,7 +20,7 @@ STRING = r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\''
 C_TOKEN = re.compile(STRING + r"|(?P<comment>/\*.*?(?:\*/|\Z)|//(?:\\\n|[^\n])*)", re.S)
 TOML_TOKEN = re.compile(r'""".*?"""|\'\'\'.*?\'\'\'|"(?:\\.|[^"\\\n])*"|\'[^\'\n]*\'|(?P<comment>#[^\n]*)', re.S)
 YAML_TOKEN = re.compile(r'(?<!\w)(?:"(?:\\.|[^"\\])*"|\'[^\']*\')|(?:(?<=\s)|\A)(?P<comment>#[^\n]*)')
-PATTERNS = {".c": C_TOKEN, ".h": C_TOKEN, ".inc": C_TOKEN, ".toml": TOML_TOKEN, ".yml": YAML_TOKEN, ".yaml": YAML_TOKEN}
+PATTERNS = {".c": C_TOKEN, ".h": C_TOKEN, ".inc": C_TOKEN, ".java": C_TOKEN, ".toml": TOML_TOKEN, ".yml": YAML_TOKEN, ".yaml": YAML_TOKEN}
 SUFFIXES = {".py", *PATTERNS}
 
 
