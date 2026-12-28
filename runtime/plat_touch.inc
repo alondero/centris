@@ -463,12 +463,17 @@ static int touch_consumes(SDL_Event *ev) {
     }
 }
 
+static void type_unanswered_chord(Uint32 now);
+
 static int host_poll_event(SDL_Event *ev) {
     if (!stage.window) return SDL_PollEvent(ev);
     for (;;) {
         touch_timers(SDL_GetTicks());
         if (!take_made_event(ev)) {
-            if (!SDL_PollEvent(ev)) return 0;
+            if (!SDL_PollEvent(ev)) {
+                type_unanswered_chord(SDL_GetTicks());
+                return 0;
+            }
             if (touch_consumes(ev)) continue;
         }
         if (ev->type == SDL_MOUSEBUTTONDOWN && ev->button.button == SDL_BUTTON_LEFT) pointer_held = 1;

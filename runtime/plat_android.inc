@@ -5,11 +5,21 @@
 enum { LOG_DRAIN_MS = 50 };
 
 static void *log_reader(void *arg) {
-    FILE *from = fdopen((int)(intptr_t)arg, "r");
-    char line[1024];
-    while (from && fgets(line, sizeof line, from)) {
-        line[strcspn(line, "\r\n")] = 0;
-        __android_log_write(ANDROID_LOG_INFO, "centris", line);
+    int from = (int)(intptr_t)arg;
+    char text[1024];
+    size_t used = 0;
+    for (ssize_t got; (got = read(from, text + used, sizeof text - 1 - used)) > 0;) {
+        used += (size_t)got;
+        char *line = text, *end;
+        while ((end = memchr(line, '\n', used)) != NULL || used == sizeof text - 1) {
+            size_t length = end ? (size_t)(end - line) : used;
+            line[length] = 0;
+            __android_log_write(ANDROID_LOG_INFO, "centris", line);
+            length += end != NULL;
+            line += length;
+            used -= length;
+        }
+        memmove(text, line, used);
     }
     return NULL;
 }
@@ -49,7 +59,7 @@ static void close_app(void) {
     }
     fflush(NULL);
     SDL_Delay(LOG_DRAIN_MS);
-    _exit(0);
+    _exit(rt_exit_status);
 }
 
 void plat_start_app(void) {
@@ -74,7 +84,7 @@ int plat_run_importer(const char *path) {
     (*env)->DeleteLocalRef(env, name);
     (*env)->DeleteLocalRef(env, original);
     (*env)->DeleteLocalRef(env, activity);
-    if (!imported) exit(EXIT_NO_ORIGINAL);
+    if (!imported) rt_exit(EXIT_NO_ORIGINAL);
     return 1;
 }
 

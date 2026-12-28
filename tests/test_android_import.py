@@ -92,12 +92,24 @@ def archive(text):
     return zlib.decompress(base64.b85decode(text))
 
 
-def zipped(content):
+def zipped(*contents):
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("Read me", b"nothing")
-        z.writestr("Folder/The disk", content)
+        for n, content in enumerate(contents):
+            z.writestr(f"Folder/The disk {n}", content)
     return out.getvalue()
+
+
+class Unseekable(io.RawIOBase):
+    def __init__(self, out):
+        self.out = out
+
+    def writable(self):
+        return True
+
+    def write(self, data):
+        return self.out.write(data)
 
 
 def partitioned(volume):
@@ -243,7 +255,7 @@ class ImporterTest(unittest.TestCase):
         for signature in (b"\x21\xcf", b"\x41\xa7"):
             headers = [(signature + struct.pack(">H", n + 1) + b"\5Setup").ljust(100, b"\0") for n in range(3)]
             segments = [headers[n] + whole[cuts[n]:cuts[n + 1]] for n in range(3)]
-            for order, complete in (((2, 0, 1), True), ((2, 0), False)):
+            for order, complete in (((2, 0, 1), True), ((2, 0), False), ((1, 2), False), ((0, 1), False)):
                 with self.subTest(signature=signature, order=order):
                     disks = io.BytesIO()
                     with zipfile.ZipFile(disks, "w") as z:
@@ -256,8 +268,36 @@ class ImporterTest(unittest.TestCase):
                     if complete:
                         self.assert_finds(disks.getvalue(), STUFFIT_FORKS)
                     else:
-                        r = self.import_copy(disks.getvalue(), recipe_of([TEXT], {"all": (TEXT, True)}))
+                        forks = [*STUFFIT_FORKS, b"on the missing disk"]
+                        r = self.import_copy(disks.getvalue(), recipe_of(forks, {"all": (TEXT, True)}))
                         self.assertEqual(r.returncode, 1)
+                        self.assertIn("a disk of the installer is missing", r.stderr)
+
+    def test_an_installer_larger_than_any_original_is_refused(self):
+        half = bytes(70 << 20)
+        disks = zipped(*[(b"\x21\xcf" + struct.pack(">H", n) + b"\5Setup").ljust(100, b"\0") + half for n in (1, 2)])
+        r = self.import_copy(disks, recipe_of([TEXT], {"all": (TEXT, True)}))
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("the installer is too large", r.stderr)
+
+    def test_a_zip_written_as_a_stream(self):
+        fork = random.Random(7).randbytes(5000)
+        out = io.BytesIO()
+        with zipfile.ZipFile(Unseekable(out), "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("fork", fork)
+        size_in_front_of_the_file = out.getvalue()[22:26]
+        self.assertEqual(size_in_front_of_the_file, bytes(4))
+        self.assert_finds(out.getvalue(), [fork])
+
+    def test_a_zip_with_a_file_too_large_to_read_says_so(self):
+        copy = bytearray(zipped(b"x" * 5000))
+        entry = copy.rindex(b"PK\1\2")
+        for size in (1 << 28, 0xFFFFFFFF):
+            with self.subTest(size=size):
+                copy[entry + 24:entry + 28] = struct.pack("<I", size)
+                r = self.import_copy(bytes(copy), recipe_of([TEXT], {"all": (TEXT, True)}))
+                self.assertEqual(r.returncode, 1)
+                self.assertIn("too large", r.stderr)
 
     def test_mac_binary(self):
         forks = [random.Random(4).randbytes(500), random.Random(5).randbytes(900)]

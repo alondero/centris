@@ -145,7 +145,10 @@ def _android(table, slug):
     version_code = table.get("version_code", 1)
     if type(version_code) is not int or not 1 <= version_code <= 2100000000:
         raise ConfigError("[android] version_code must be a whole number from 1 to 2100000000")
-    return AndroidConfig(package, str(table.get("version_name", "1.0")), version_code, table.get("icon"))
+    icon = table.get("icon")
+    if icon is not None and (not isinstance(icon, str) or not icon):
+        raise ConfigError("[android] icon must be the name of a PNG file")
+    return AndroidConfig(package, str(table.get("version_name", "1.0")), version_code, icon)
 
 
 def _check_keys(table, allowed, where):

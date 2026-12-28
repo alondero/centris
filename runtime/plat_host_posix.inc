@@ -352,9 +352,9 @@ static int mac_key_for_char(int ch) {
     return 0;
 }
 
-static int mac_key_types(int key) {
+static int mac_key_char(int key) {
     for (size_t i = 0; i < sizeof char_keys / sizeof char_keys[0]; i++)
-        if (char_keys[i].key == key) return 1;
+        if (char_keys[i].key == key) return char_keys[i].ch;
     return 0;
 }
 
@@ -1569,15 +1569,50 @@ static int pending_key_code = -1;
 static int text_expected;
 static int text_repeat;
 
+enum { CHORD_KEYS = modCmdKey | modOptionKey, CHORD_TEXT_MS = 60 };
+static struct {
+    int ch;
+    uint16_t mods;
+    Uint32 pressed_ms, text_ms;
+} chord;
+
+static void type_brief_key(int ch, uint16_t mods) {
+    int key = mac_key_for_char(ch);
+    uint32_t msg = (uint32_t)key << 8 | (uint32_t)ch;
+    set_brief_key(key, 1);
+    post_key(0, msg, mods);
+    set_brief_key(key, 0);
+    post_key_up(msg, mods);
+}
+
 static void post_soft_text(const char *utf8) {
     while (*utf8) {
-        int ch = mac_roman_from_unicode(utf8_next(&utf8)) & 0xFF, key = mac_key_for_char(ch);
-        uint32_t msg = (uint32_t)key << 8 | (uint32_t)ch;
-        set_brief_key(key, 1);
-        post_key(0, msg, plat_modifiers());
-        set_brief_key(key, 0);
-        post_key_up(msg, plat_modifiers());
+        uint32_t code = utf8_next(&utf8);
+        if (!code) continue;
+        chord.ch = 0;
+        chord.text_ms = SDL_GetTicks();
+        type_brief_key(mac_roman_from_unicode(code) & 0xFF, plat_modifiers());
     }
+}
+
+static void type_chord(void) {
+    int ch = chord.ch;
+    chord.ch = 0;
+    if (ch) type_brief_key(ch, chord.mods);
+}
+
+static void type_unanswered_chord(Uint32 now) {
+    if (now - chord.pressed_ms >= CHORD_TEXT_MS) type_chord();
+}
+
+static void press_chord(int ch) {
+    Uint32 now = SDL_GetTicks();
+    uint16_t mods = plat_modifiers();
+    type_chord();
+    if (!(mods & CHORD_KEYS) || (chord.text_ms && now - chord.text_ms < CHORD_TEXT_MS)) return;
+    chord.ch = ch;
+    chord.mods = mods;
+    chord.pressed_ms = now;
 }
 
 static int soft_keyboard_handles(const SDL_Event *ev) {
@@ -1590,8 +1625,11 @@ static int soft_keyboard_handles(const SDL_Event *ev) {
     }
     if (ev->type != SDL_KEYDOWN && ev->type != SDL_KEYUP) return 0;
     SDL_Scancode sc = ev->key.keysym.scancode;
-    int types_text = special_char_sc(sc) < 0 && control_char_sc(sc) < 0 && mac_key_types(mac_keycode_sc(sc));
-    if (keyboard_raised() && types_text) return 1;
+    int typed = special_char_sc(sc) < 0 && control_char_sc(sc) < 0 ? mac_key_char(mac_keycode_sc(sc)) : 0;
+    if (keyboard_raised() && typed) {
+        if (ev->type == SDL_KEYDOWN) press_chord(typed);
+        return 1;
+    }
     set_brief_key(mac_keycode_sc(sc), ev->type == SDL_KEYDOWN);
     return 0;
 }

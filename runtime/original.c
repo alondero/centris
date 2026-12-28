@@ -44,5 +44,5 @@ void rt_load_original(int argc, char **argv) {
     plat_attach_console();
     fprintf(stderr, "%s\n", text);
     if (!headless) plat_startup_error(rt_game.name, text);
-    exit(EXIT_NO_ORIGINAL);
+    rt_exit(EXIT_NO_ORIGINAL);
 }

@@ -258,6 +258,61 @@ static void test_text_field_raises_the_keyboard(uint32_t window) {
     CHECK(state_is("keyboard=0"));
 }
 
+static void push_key(SDL_Scancode key) {
+    SDL_Event ev = {0};
+    ev.key.keysym.scancode = key;
+    ev.type = SDL_KEYDOWN;
+    SDL_PushEvent(&ev);
+    ev.type = SDL_KEYUP;
+    SDL_PushEvent(&ev);
+}
+
+static void push_text(const char *text) {
+    SDL_Event ev = {0};
+    ev.type = SDL_TEXTINPUT;
+    snprintf(ev.text.text, sizeof ev.text.text, "%s", text);
+    SDL_PushEvent(&ev);
+}
+
+static void check_one_chord(int ch, int modifier) {
+    play("wait 1\n");
+    CHECK_EQ(count(evKeyDown), 1);
+    const Seen *key = nth(evKeyDown, 0);
+    if (!key) return;
+    CHECK_EQ(key->message & 0xFF, ch);
+    CHECK(key->modifiers & modifier);
+}
+
+static void test_chords_arrive_once_while_the_keyboard_is_up(void) {
+    static const struct { const char *toggle; int modifier; } chords[] = {
+        {"padkey command\n", modCmdKey}, {"padkey option\n", modOptionKey},
+    };
+    play("padkey keyboard\nwait 2\npadkey more\n");
+    for (size_t i = 0; i < sizeof chords / sizeof chords[0]; i++) {
+        play(chords[i].toggle);
+        push_key(SDL_SCANCODE_A);
+        check_one_chord('a', chords[i].modifier);
+        push_key(SDL_SCANCODE_MINUS);
+        check_one_chord('-', chords[i].modifier);
+        push_key(SDL_SCANCODE_EQUALS);
+        push_text("+");
+        check_one_chord('+', chords[i].modifier);
+        push_text("@");
+        push_key(SDL_SCANCODE_2);
+        check_one_chord('@', chords[i].modifier);
+        push_text("\xC0\x80");
+        push_key(SDL_SCANCODE_A);
+        check_one_chord('a', chords[i].modifier);
+        play(chords[i].toggle);
+    }
+    push_key(SDL_SCANCODE_A);
+    push_text("a");
+    play("wait 1\n");
+    CHECK_EQ(count(evKeyDown), 1);
+    play("padkey more\nwait 2\npadkey keyboard\n");
+    CHECK(state_is("keyboard=0"));
+}
+
 static void test_title_bar_moves_the_window(uint32_t window) {
     int from = wm_content_global(window).left;
     play("finger down 1 250 91\nwait 1\nfinger move 1 270 101\nwait 1\nfinger move 1 290 111\nwait 2\nfinger up 1 290 111\n");
@@ -290,6 +345,7 @@ int main(int argc, char **argv) {
     test_pointer_mode_moves_the_pointer_then_taps();
     test_pad_keys_type_with_a_modifier();
     test_text_field_raises_the_keyboard(front);
+    test_chords_arrive_once_while_the_keyboard_is_up();
     test_title_bar_moves_the_window(front);
 
     plat_shutdown();

@@ -42,9 +42,18 @@ class ConfigTest(TemporaryFolderTest):
 
     def test_bad_settings_are_rejected(self):
         for setting in ('package = "nodots"', 'package = "a.1b"', 'package = "a.b;c"', "version_code = 0", "version_code = true",
-                        'name = "x"'):
+                        'name = "x"', "icon = 5", 'icon = ""'):
             with self.subTest(setting), self.assertRaises(config.ConfigError):
                 project(self.tmp, f'[game]\nname = "G"\n[android]\n{setting}\n')
+
+
+class IconTest(TemporaryFolderTest):
+    def test_an_icon_that_is_no_file_stops_the_build_at_once(self):
+        os.makedirs(os.path.join(self.tmp, "folder"))
+        for icon in ("missing.png", "folder"):
+            game = project(self.tmp, f'[game]\nname = "G"\n[android]\nicon = "{icon}"\n')
+            with self.subTest(icon), self.assertRaisesRegex(android.AndroidError, icon):
+                android.build_app(game)
 
 
 class ManifestTest(TemporaryFolderTest):
@@ -111,7 +120,8 @@ class CrossBuildTest(TemporaryFolderTest):
         commands = [c.args[0] for c in run.call_args_list]
         self.assertTrue(all(c[:2] == target.compiler for c in commands))
         self.assertIn("-shared", commands[-1])
-        self.assertLess(commands[-1].index("-llog"), commands[-1].index("libSDL2.so"))
+        self.assertLess(commands[-1].index("libSDL2.so"), commands[-1].index("libfreetype.a"))
+        self.assertLess(commands[-1].index("libfreetype.a"), commands[-1].index("-llog"))
         for command in commands[:-1]:
             self.assertIn("-fsigned-char", command)
             self.assertNotIn("plat_win32.c", command[command.index("-c") + 1])

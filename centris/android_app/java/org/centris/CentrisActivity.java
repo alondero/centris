@@ -6,6 +6,7 @@ import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.net.Uri;
 import android.os.Process;
+import android.os.SystemClock;
 import android.text.InputType;
 import android.util.Log;
 import android.widget.EditText;
@@ -31,7 +32,7 @@ public class CentrisActivity extends SDLActivity {
     private static final int PICK_ORIGINAL = 0x4F52;
     private static final String ARGUMENTS_EXTRA = "args";
     private static final String PARENT_FOLDER = "..";
-    private static final int FIELD_MARGIN_DP = 20;
+    private static final int FIELD_MARGIN_DP = 20, EXIT_GRACE_MS = 1000;
 
     private static final class Choice {
         final CountDownLatch made = new CountDownLatch(1);
@@ -53,8 +54,11 @@ public class CentrisActivity extends SDLActivity {
         }
     }
 
+    private volatile boolean closing;
+
     @Override
     protected void onDestroy() {
+        if (closing) SystemClock.sleep(EXIT_GRACE_MS);
         Process.killProcess(Process.myPid());
         super.onDestroy();
     }
@@ -158,6 +162,7 @@ public class CentrisActivity extends SDLActivity {
     }
 
     public void closeApp() {
+        closing = true;
         final CountDownLatch closed = new CountDownLatch(1);
         runOnUiThread(() -> {
             finishAndRemoveTask();
@@ -199,7 +204,7 @@ public class CentrisActivity extends SDLActivity {
         dialog.setPositiveButton(android.R.string.ok, (d, which) -> {
             String typed = field.getText().toString().trim().replace('/', '-');
             File file = new File(folder, typed);
-            if (typed.isEmpty() || typed.startsWith(".")) askForName(choice, title, folder, name);
+            if (typed.isEmpty() || typed.startsWith(".") || file.isDirectory()) askForName(choice, title, folder, name);
             else if (file.exists()) askToReplace(choice, title, file);
             else choice.make(file.getPath());
         });

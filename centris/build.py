@@ -275,7 +275,7 @@ def build(game, clean=False, source=None, backend=None, exe=None, main_src=None,
     exe = exe or game.exe_path
     gui = []
     if target:
-        libs = ["-shared"] + target.link + sdl["libs"] + freetype["libs"]
+        libs = ["-shared"] + sdl["libs"] + freetype["libs"] + target.link
     elif windows:
         libs = (["-L", sdl["lib"], "-lmingw32", "-lSDL2main", "-lSDL2"] if sdl else []) + LIBS
         gui = ["-mwindows"] if main_src is None else []

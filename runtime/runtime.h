@@ -79,6 +79,8 @@ void rt_measure_input(void);
 void rt_measure_draw(void);
 int rt_measure_report(const char *path);
 void rt_fatal(const char *fmt, ...);
+extern int rt_exit_status;
+__attribute__((noreturn)) void rt_exit(int status);
 void rt_log(const char *fmt, ...);
 void rt_warn_once(const char *key, const char *fmt, ...);
 void rt_dump_cpu(void);

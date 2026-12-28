@@ -32,10 +32,12 @@ final class MacContainers {
     private static final int STORED = 0, LZ_HUFFMAN = 13, ARSENIC = 15;
     private static final String STUFFIT5_NAME = "StuffIt (c)1997-";
     private static final int INSTALLER_SEGMENT = 0x21CF, NEWER_INSTALLER_SEGMENT = 0x41A7, SEGMENT_HEADER = 100;
+    private static final String MISSING_DISK = "a disk of the installer is missing";
     private static final int CATALOG_FILE = 4, FILE_RECORD = 2, EXTENTS_PER_RECORD = 3, RESOURCE_FORK = 0xFF;
 
     private final Finder finder;
     private final Map<String, TreeMap<Integer, byte[]>> segmentedArchives = new TreeMap<>();
+    private long segmentBytes;
     private String problem;
 
     private MacContainers(Finder finder) {
@@ -70,7 +72,11 @@ final class MacContainers {
         for (Enumeration<? extends ZipEntry> all = zip.entries(); all.hasMoreElements() && !finder.finished();) {
             ZipEntry entry = all.nextElement();
             long size = entry.getSize();
-            if (entry.isDirectory() || size <= 0 || size > MAX_FORK) continue;
+            if (entry.isDirectory() || size == 0) continue;
+            if (size < 0 || size > MAX_FORK) {
+                report("a file in the zip file is too large");
+                continue;
+            }
             try (InputStream in = zip.getInputStream(entry)) {
                 byte[] head = readFully(in, (int) Math.min(size, HEAD));
                 if (!finder.wants(size) && !isContainer(ByteBuffer.wrap(head), size)) continue;
@@ -93,7 +99,10 @@ final class MacContainers {
 
     private void offer(byte[] fork, int nesting) {
         if (finder.wants(fork.length)) finder.found(fork);
-        if (isSegment(ByteBuffer.wrap(fork))) keepSegment(fork);
+        if (isSegment(ByteBuffer.wrap(fork))) {
+            if (segmentBytes + fork.length <= MAX_FORK) keepSegment(fork);
+            else report("the installer is too large");
+        }
         if (!finder.finished() && nesting < MAX_NESTING) visit(ByteBuffer.wrap(fork), nesting);
     }
 
@@ -106,8 +115,12 @@ final class MacContainers {
             else if (isPartitioned(data)) readPartitions(data, nesting);
             else if (isMacBinary(data, data.limit())) readMacBinary(data, nesting);
         } catch (IOException | RuntimeException e) {
-            if (problem == null) problem = e instanceof IOException ? e.getMessage() : "the file is damaged";
+            report(e instanceof IOException ? e.getMessage() : "the file is damaged");
         }
+    }
+
+    private void report(String found) {
+        if (problem == null) problem = found;
     }
 
     private static boolean isSegment(ByteBuffer data) {
@@ -122,20 +135,29 @@ final class MacContainers {
         String archive = u16(header, 0) + new String(segment, 5, titleEnd - 5, StandardCharsets.ISO_8859_1);
         TreeMap<Integer, byte[]> segments = segmentedArchives.get(archive);
         if (segments == null) segmentedArchives.put(archive, segments = new TreeMap<>());
-        segments.put(u16(header, 2), segment);
+        byte[] replaced = segments.put(u16(header, 2), segment);
+        segmentBytes += segment.length - (replaced == null ? 0 : replaced.length);
     }
 
     private void readSegmentedArchives() {
         for (TreeMap<Integer, byte[]> segments : new ArrayList<>(segmentedArchives.values())) {
             if (finder.finished()) return;
             if (segments.firstKey() != 1 || segments.lastKey() != segments.size()) {
-                if (problem == null) problem = "a disk of the installer is missing";
+                report(MISSING_DISK);
                 continue;
             }
             ByteArrayOutputStream whole = new ByteArrayOutputStream();
             for (byte[] segment : segments.values()) whole.write(segment, SEGMENT_HEADER, segment.length - SEGMENT_HEADER);
-            visit(ByteBuffer.wrap(whole.toByteArray()), 1);
+            ByteBuffer archive = ByteBuffer.wrap(whole.toByteArray());
+            if (statedLength(archive) > archive.limit()) report(MISSING_DISK);
+            visit(archive, 1);
         }
+    }
+
+    private static long statedLength(ByteBuffer archive) {
+        if (isStuffIt(archive)) return archive.getInt(6) & 0xFFFFFFFFL;
+        if (isStuffIt5(archive)) return archive.getInt(84) & 0xFFFFFFFFL;
+        return 0;
     }
 
     private static boolean isContainer(ByteBuffer head, long size) {

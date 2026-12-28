@@ -367,6 +367,8 @@ def assemble(kit, game, libraries, dex, recipe, work, debug, apk):
 def build_app(game, source=None, clean=False, abis=None, debug=False):
     """Build <exe>.apk in the project folder and return its path."""
     abis = abis or ["arm64-v8a"]
+    if game.android.icon and not os.path.isfile(game.path(game.android.icon)):
+        raise AndroidError(f"[android] icon: {game.path(game.android.icon)} is not a file")
     source = extract.resolve_source(game, source)
     kit = find_toolkit()
     cache = os.path.join(cache_root(), "android")

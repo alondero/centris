@@ -40,7 +40,7 @@ int main(int argc, char **argv) {
         if (ok) {
             pthread_join(thread, NULL);
 #ifdef __ANDROID__
-            exit(call.status);
+            rt_exit(call.status);
 #endif
             return call.status;
         }

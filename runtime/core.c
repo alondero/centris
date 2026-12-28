@@ -140,6 +140,13 @@ int rt_measure_report(const char *path) {
     return 1;
 }
 
+int rt_exit_status;
+
+void rt_exit(int status) {
+    rt_exit_status = status;
+    exit(status);
+}
+
 void rt_fatal(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
@@ -155,7 +162,7 @@ void rt_fatal(const char *fmt, ...) {
     plat_report_fatal(reason);
     rsrc_forget_app_changes();
     plat_shutdown();
-    exit(3);
+    rt_exit(3);
 }
 
 void rt_fatal_at(uint32_t pc, const char *msg) { rt_fatal("%s at guest pc %06X", msg, pc); }
@@ -286,7 +293,7 @@ void rt_init(bool headless, int scale, const char *script) {
     mem = (uint8_t *)calloc((size_t)ADDR_MASK_32 + 1 + 64, 1);
     if (!mem) {
         fprintf(stderr, "out of memory\n");
-        exit(1);
+        rt_exit(1);
     }
     for (int i = 0; i < rt_blob_count; i++)
         memcpy(mem + rt_blobs[i].base, rt_blobs[i].data, rt_blobs[i].size);
