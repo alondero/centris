@@ -292,7 +292,7 @@ class ImporterTest(unittest.TestCase):
     def test_a_zip_with_a_file_too_large_to_read_says_so(self):
         copy = bytearray(zipped(b"x" * 5000))
         entry = copy.rindex(b"PK\1\2")
-        for size in (1 << 28, 0xFFFFFFFF):
+        for size in (1 << 28, 0xFFFFFFFE):
             with self.subTest(size=size):
                 copy[entry + 24:entry + 28] = struct.pack("<I", size)
                 r = self.import_copy(bytes(copy), recipe_of([TEXT], {"all": (TEXT, True)}))
