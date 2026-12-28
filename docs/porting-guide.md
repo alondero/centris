@@ -280,6 +280,9 @@ partitioned, MacBinary, and installer archives split over several floppies. The 
 code is in a project `file`, or is stored `packing`-compressed in the original, cannot be found in the player's copy as it is; the
 build says so, and the app then holds that code.
 
+The app has Android's default icon unless `[android] icon` in `game.toml` names a square PNG file. `icon = "original"` uses the
+original's Finder icon. That is the original's artwork and every copy of the app then holds it, so consider whether you may publish it.
+
 ### Try it with touch
 
 Run `somegame --touch 1600x900` on Linux before building the app: it shows the same display. Check that each window fits the

@@ -19,7 +19,8 @@ time, and the device only finds files, checks them and copies pieces of them.
 - `readSegmentedArchives` (`MacContainers.java`): Installers on several floppies split one archive into numbered files. The segments are joined after everything else was searched, because they can be on different disk images. Their headers do not say how many there are, so a missing last disk is noticed from the length that the joined archive states.
 - `writeFiles` (`OriginalImporter.java`): `original.dat` comes last and every file is renamed into place, so an interrupted import is asked for again. `replaceWith` deletes the old file only where a rename cannot replace one, which is Windows, where the build runs the importer; `java.nio.file.Files` needs Android 8. A document that exists is kept, because it may be a save.
 - `importOriginal` (`CentrisActivity.java`): It blocks the program's thread, which has not opened a display yet. The system's file chooser grants access to the one file, so the app needs no storage permission. The chosen file is kept in the app's private folder, and tried first when an update needs a different `original.dat`.
-- `AndroidConfig.icon` (`centris/config.py`): The Finder icon is the original's artwork, so the app has Android's default icon unless the project supplies one.
+- `AndroidConfig.icon` (`centris/config.py`): The Finder icon is the original's artwork, and Android fixes an app's icon when the app is built, so it cannot come from the player's copy. The app has Android's default icon unless the project supplies one, or sets `"original"` and so decides to publish that one picture.
+- `write_resources` (`centris/android_icon.py`): Android 8 cuts icons to a circle or another shape. The Mac icon is enlarged by a whole number and stays inside the circle, on a plain background.
 
 ## Consequences
 
