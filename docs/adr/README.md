@@ -44,3 +44,4 @@ it to this table. When a decision is reversed, rewrite the point in the same cha
 | [0034](0034-compose-the-mac-screen-in-one-window-for-touch.md) | Compose the Mac screen in one window for touch |
 | [0035](0035-build-android-apps-without-gradle.md) | Build Android apps without Gradle |
 | [0036](0036-import-the-original-on-the-android-device.md) | Import the original on the Android device |
+| [0037](0037-update-programs-to-tested-versions-of-centris.md) | Update programs to tested versions of centris |

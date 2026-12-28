@@ -1,0 +1,233 @@
+name: Update a program to the newest centris
+
+on:
+  workflow_call:
+    inputs:
+      systems:
+        description: "Runners the program is built and tested on, as a JSON list"
+        type: string
+        default: '["windows-latest", "ubuntu-22.04"]'
+      originals:
+        description: "The private repository that holds the original, as owner/name"
+        type: string
+        required: true
+    secrets:
+      ORIGINALS_PAT:
+        description: "A token that can read that repository"
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  LIBRARY: alondero/centris
+
+jobs:
+  find:
+    runs-on: ubuntu-latest
+    outputs:
+      pinned: ${{ steps.compare.outputs.pinned }}
+      newest: ${{ steps.compare.outputs.newest }}
+      update: ${{ steps.compare.outputs.update }}
+    steps:
+      - name: Compare the pinned centris with the newest one that passed its checks
+        id: compare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          pinned=$(gh api "repos/$GITHUB_REPOSITORY/contents/centris?ref=$GITHUB_SHA" --jq .sha)
+          newest=$(gh api "repos/$LIBRARY/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=1" --jq '.workflow_runs[0].head_sha // empty')
+          if [ -z "$newest" ]; then
+            echo "::error::No commit on the main branch of $LIBRARY has passed its checks"
+            exit 1
+          fi
+          relation=$(gh api "repos/$LIBRARY/compare/$pinned...$newest" --jq .status)
+          echo "pinned $pinned, newest $newest: $relation"
+          echo "pinned=$pinned" >> "$GITHUB_OUTPUT"
+          echo "newest=$newest" >> "$GITHUB_OUTPUT"
+          case "$relation" in
+            ahead) echo "update=true" >> "$GITHUB_OUTPUT" ;;
+            identical|behind) echo "update=false" >> "$GITHUB_OUTPUT" ;;
+            *)
+              echo "::error::The pinned centris $pinned is not on the main branch of $LIBRARY, so it is left alone"
+              exit 1 ;;
+          esac
+
+  test:
+    needs: find
+    if: needs.find.outputs.update == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.systems) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Take the newest centris
+        shell: bash
+        env:
+          NEWEST: ${{ needs.find.outputs.newest }}
+        run: |
+          git -C centris fetch origin "$NEWEST"
+          git -C centris checkout --detach "$NEWEST"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libsdl2-dev libfreetype-dev fontconfig fonts-liberation unar xvfb
+
+      - name: Install Windows build dependencies
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          C:/msys64/usr/bin/pacman.exe -S --needed --noconfirm mingw-w64-x86_64-gcc mingw-w64-x86_64-SDL2
+          echo "C:/msys64/mingw64/bin" >> "$GITHUB_PATH"
+          echo "SDL2_DIR=C:/msys64/mingw64" >> "$GITHUB_ENV"
+
+      - name: Install Python dependencies
+        run: python -m pip install -e ./centris -r requirements.txt "pyinstaller>=6"
+
+      - name: Fetch the original
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.originals }}
+          token: ${{ secrets.ORIGINALS_PAT }}
+          path: build/originals
+          persist-credentials: false
+
+      - name: Find the original
+        shell: bash
+        run: |
+          original=$(python -c "import tomllib; print(tomllib.load(open('game.toml', 'rb'))['source']['archive'])" | tr -d '\r')
+          mv "build/originals/$original" .
+          rm -rf build/originals
+
+      - name: Build
+        run: python -m centris build .
+
+      - name: Test
+        shell: bash
+        run: |
+          display=()
+          if [ "$RUNNER_OS" = "Linux" ]; then display=(xvfb-run -a -s "-screen 0 1920x1200x24"); fi
+          "${display[@]}" python -m unittest discover -s tests -v
+
+      - name: Package without the original
+        run: python -m centris package . v0.0.0
+
+  android:
+    needs: find
+    if: needs.find.outputs.update == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Take the newest centris
+        shell: bash
+        env:
+          NEWEST: ${{ needs.find.outputs.newest }}
+        run: |
+          git -C centris fetch origin "$NEWEST"
+          git -C centris checkout --detach "$NEWEST"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends unar
+          python -m pip install -e ./centris -r requirements.txt
+
+      - name: Fetch the original
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.originals }}
+          token: ${{ secrets.ORIGINALS_PAT }}
+          path: build/originals
+          persist-credentials: false
+
+      - name: Find the original
+        shell: bash
+        run: |
+          original=$(python -c "import tomllib; print(tomllib.load(open('game.toml', 'rb'))['source']['archive'])" | tr -d '\r')
+          mv "build/originals/$original" .
+          rm -rf build/originals
+
+      - name: Build an Android app without the original
+        run: python -m centris android .
+
+  update:
+    needs: [find, test, android]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+
+      - name: Record the newest centris
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PINNED: ${{ needs.find.outputs.pinned }}
+          NEWEST: ${{ needs.find.outputs.newest }}
+        run: |
+          set -euo pipefail
+          if [ "$(git rev-parse HEAD:centris)" != "$PINNED" ]; then
+            echo "::notice::centris was changed while the tests ran, so this update is dropped"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git update-index --cacheinfo "160000,$NEWEST,centris"
+          git commit -m "Update centris to ${NEWEST:0:7}" -m "https://github.com/$LIBRARY/compare/$PINNED...$NEWEST"
+          git push origin "HEAD:$GITHUB_REF_NAME"
+
+  report:
+    needs: [find, test, android, update]
+    if: always() && !cancelled()
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Keep one issue open while the newest centris does not work here
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FAILED: ${{ contains(needs.*.result, 'failure') }}
+          NEWEST: ${{ needs.find.outputs.newest }}
+          TITLE: "The newest centris does not work here"
+        run: |
+          set -euo pipefail
+          open=$(gh api "repos/$GITHUB_REPOSITORY/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100" \
+            --jq 'map(select(.title == env.TITLE))[0].number // empty')
+          run="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          if [ "$FAILED" = "true" ]; then
+            body="The update to centris ${NEWEST:-(unknown)} failed, so this repository keeps the version it has: $run
+
+          It is tried again on the next run, and this issue closes when an update succeeds."
+            if [ -n "$open" ]; then
+              gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/$open" -f body="$body" >/dev/null
+            else
+              gh api "repos/$GITHUB_REPOSITORY/issues" -f title="$TITLE" -f body="$body" >/dev/null
+            fi
+          elif [ -n "$open" ]; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/$open" -f state=closed >/dev/null
+          fi
