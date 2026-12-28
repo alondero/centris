@@ -69,10 +69,12 @@ class Game:
     source: Source
     m68k: M68kConfig
     ppc: PpcConfig
+    embed_original: bool = True
+    work_dir: str | None = None
 
     @property
     def build_dir(self):
-        return os.path.join(self.dir, "build")
+        return self.work_dir or os.path.join(self.dir, "build")
 
     @property
     def exe_path(self):

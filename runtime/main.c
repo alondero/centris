@@ -20,6 +20,7 @@ static void *main_thread(void *arg) {
 #endif
 
 int main(int argc, char **argv) {
+    rt_load_original(argc, argv);
 #ifndef _WIN32
     MainCall call = {argc, argv, 0};
     pthread_attr_t attr;

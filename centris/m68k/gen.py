@@ -32,28 +32,27 @@ def code_ranges(functions):
 
 
 def _module_tables(prog, funcs):
-    """C tables that let the runtime recognise a loaded module by its instructions."""
-    img, rows = [], []
+    """C tables that let the runtime recognise a loaded module by its instructions, and those instructions."""
+    img, rows, tables = [], [], []
     for m in prog.modules:
         own = sorted(a for a in funcs if m.base <= a < m.end)
         img.append(f"static const FuncEntry module{m.index}_functions[] = {{")
         img += [f"    {{ 0x{a - m.base:X}u, {fname(a)} }}," for a in own]
         img.append("};")
-        img.append(f"static const uint8_t module{m.index}_code[] = {{")
         ranges = code_ranges(funcs[a] for a in own)
         code = b"".join(bytes(m.data[a - m.base:end - m.base]) for a, end in ranges)
-        img += ["    " + ", ".join(str(b) for b in code[i:i + 24]) + "," for i in range(0, len(code), 24)]
-        img.append("};")
+        tables.append((f"rt_module{m.index}_code", code))
+        img.append(f"extern const uint8_t rt_module{m.index}_code[];")
         img.append(f"static const CodeRange module{m.index}_ranges[] = {{")
         img += [f"    {{ 0x{a - m.base:X}u, {end - a}u }}," for a, end in ranges]
         img.append("};")
         rows.append(f"    {{ {c_string(m.name)}, {len(m.data)}u, module{m.index}_functions, {len(own)}, "
-                    f"module{m.index}_ranges, {len(ranges)}, module{m.index}_code }},")
+                    f"module{m.index}_ranges, {len(ranges)}, rt_module{m.index}_code }},")
     img.append("const CodeModule rt_modules[] = {")
     img += rows or ["    { NULL, 0, NULL, 0, NULL, 0, NULL },"]
     img.append("};")
     img.append(f"const int rt_module_count = {len(prog.modules)};")
-    return img
+    return img, tables
 
 
 def generate(game, fork, rsrc_path, out_dir, layout):
@@ -96,7 +95,8 @@ def generate(game, fork, rsrc_path, out_dir, layout):
     img.append(f"const uint32_t rt_below_a5 = 0x{prog.below_a5:X}u;")
     img.append(f"const uint32_t rt_above_a5 = 0x{prog.above_a5:X}u;")
     img.append(f"const uint32_t rt_entry_point = 0x{prog.entry_point:X}u;")
-    img += _module_tables(prog, funcs)
+    module_tables, module_code = _module_tables(prog, funcs)
+    img += module_tables
     linked = [a for a in sorted(funcs) if not prog.segment_at(a).module]
     img.append("const FuncEntry rt_functions[] = {")
     for a in linked:
@@ -119,6 +119,6 @@ def generate(game, fork, rsrc_path, out_dir, layout):
     img.append(f"const int rt_def_count = {len(prog.defs)};")
     w.write("image.c", "\n".join(img) + "\n")
 
-    write_common(w, game, layout, blobs, rsrc_path)
+    write_common(w, game, layout, blobs, rsrc_path, module_code)
     w.finish()
     return prog, an, funcs

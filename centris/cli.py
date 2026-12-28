@@ -4,7 +4,7 @@ import sys
 import time
 
 from . import build as build_mod
-from . import config, extract, runtime_check
+from . import config, extract, import_original, package, runtime_check
 from . import render as render_mod
 from .formats import archive
 
@@ -12,6 +12,16 @@ from .formats import archive
 def cmd_build(a):
     game = config.load(a.game)
     build_mod.build(game, clean=a.clean, source=a.source, backend=a.backend)
+    return 0
+
+
+def cmd_package(a):
+    print(package.package(config.load(a.game), a.version, a.source))
+    return 0
+
+
+def cmd_import_original(a):
+    import_original.import_original(a.folder, a.source)
     return 0
 
 
@@ -85,6 +95,17 @@ def main(argv=None):
     b.add_argument("--backend", choices=("auto", "win32", "sdl2"), help="window backend (overrides [runtime] backend)")
     b.set_defaults(fn=cmd_build)
 
+    p = sub.add_parser("package", help="pack a build that leaves the original game out, for others to complete with their copy")
+    p.add_argument("game", help="folder containing game.toml")
+    p.add_argument("version", help="version for the archive's name, such as v1.0.0")
+    p.add_argument("--source", help="your copy of the original game")
+    p.set_defaults(fn=cmd_package)
+
+    o = sub.add_parser("import-original", help="complete an unpacked package with your copy of the original game")
+    o.add_argument("folder", help="the unpacked package")
+    o.add_argument("source", nargs="?", help="your copy of the original game")
+    o.set_defaults(fn=cmd_import_original)
+
     c = sub.add_parser("check-runtime", help="compile the runtime without a game")
     c.set_defaults(fn=cmd_check_runtime)
 
@@ -119,7 +140,8 @@ def main(argv=None):
     a = ap.parse_args(argv)
     try:
         return a.fn(a)
-    except (config.ConfigError, extract.SourceError, build_mod.BuildError, render_mod.RenderError, LookupError) as e:
+    except (config.ConfigError, extract.SourceError, build_mod.BuildError, package.PackageError,
+            render_mod.RenderError, LookupError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
 

@@ -40,3 +40,4 @@ it to this table. When a decision is reversed, rewrite the point in the same cha
 | [0030](0030-fit-mac-windows-into-the-native-desktop.md) | Fit Mac windows into the native desktop |
 | [0031](0031-diagnostics-that-tell-drawing-from-recolouring.md) | Diagnostics that tell drawing from recolouring |
 | [0032](0032-check-recompiled-code-against-an-emulator.md) | Check recompiled code against an emulator |
+| [0033](0033-package-programs-without-the-original.md) | Package programs without the original |
