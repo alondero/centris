@@ -14,6 +14,7 @@ The records are real and shared rather than private copies.
 - `hiddenBeyond` (`runtime/dialog.c`): A hidden item keeps its place in the list with a rectangle far off to the right.
 - `draw_item` (`runtime/dialog.c`): Static text uses the font, size, style and mode of the dialog's port, which the program may have changed.
 - `new_dialog` (`runtime/dialog.c`): NewDialog and GetNewDialog make a basic port, and only NewCDialog or a `dctb` resource makes a colour port. Programs write the pattern fields of a basic port directly, and at those offsets a colour port keeps other fields.
+- `dispose_dialog` (`runtime/dialog.c`): CloseDialog leaves the item list to the program, which may open another dialog with the same handle. Only DisposeDialog frees it.
 - `item_extent` (`runtime/dialog.c`): What an item covers: the frame around editable text lies outside its rectangle.
 - `alert_common` (`runtime/dialog.c`): An unset or zeroed alert stage shows the default alert.
 - `l_dodraw` (`runtime/list.c`): A list made with drawing off has a hidden scroll bar until drawing is turned on.

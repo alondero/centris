@@ -338,7 +338,7 @@ static void dispose_dialog(uint32_t d, int free_storage) {
         if ((type == statText || type == editText) && h) mm_dispose_handle(h);
     }
     if (RD32(d + D_TEXTH)) mm_dispose_handle(RD32(d + D_TEXTH));
-    mm_dispose_handle(RD32(d + D_ITEMS));
+    if (free_storage) mm_dispose_handle(RD32(d + D_ITEMS));
     int owns = di->owns_storage;
     *di = dlgs[--ndlgs];
     if (modal_now == d) modal_now = 0;
