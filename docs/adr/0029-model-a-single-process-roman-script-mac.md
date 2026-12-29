@@ -22,6 +22,7 @@ The runtime reports one process and one script, and keeps the parts of each reco
 - `t_FP68K` (`runtime/sane.c`): SANE is computed on host 80-bit long doubles.
 - `new_elements` (`tests/runtime_utils_test.c`): Elements start with a stale link, as in a block that has been used before.
 - `DBL_QUEUE_MS` (`runtime/sound.c`): How much double-buffered sound to keep queued on the host. The program refills its buffers when the runtime polls, not at interrupt time, so this has to cover the longest gap between polls.
+- `acquire_wave_device` (`runtime/sound.c`): Double-buffered sound opens a host device in the program's own rate, channels and sample size, and the host mixes it with the others. The format is read once, when playing starts.
 - `start_buffer` (`runtime/sound.c`): Programs that keep samples in their own files build a sound header and queue it with `bufferCmd`. Its `samplePtr` says where the samples are, 0 meaning right behind the header; a command without a header is ignored. The sound plays once: `bufferCmd` ignores the loop points.
 - `COMMAND_QUEUE_LENGTH` (`runtime/sound.c`): A channel holds 128 commands, as the Sound Manager's `stdQLength`; a full queue answers `queueFull` or waits, as the caller asked.
 
