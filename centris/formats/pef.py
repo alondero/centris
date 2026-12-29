@@ -6,6 +6,7 @@ containing a code section, a pattern-compressed data section and a loader
 section importing InterfaceLib and MathLib symbols.
 """
 import struct
+from collections import namedtuple
 
 
 def expand_pidata(pi: bytes) -> bytes:
@@ -63,8 +64,15 @@ def expand_pidata(pi: bytes) -> bytes:
 
 DATA_SECTION = 1
 NO_SECTION = -1
+CODE_SECTION = 0
+ABSOLUTE_SECTION = -2
+REEXPORTED_IMPORT = -3
+VECTOR_SYMBOL = 2
+SYMBOL_CLASS_MASK = 0xF
 WEAK_LIBRARY = 0x40 << 24
 WEAK_SYMBOL = 0x80
+
+Export = namedtuple("Export", "name symbol_class section value")
 
 
 class PEF:
@@ -91,6 +99,7 @@ class PEF:
         self.loader_data = ls
         (self.main_section, self.main_offset, self.init_section, self.init_offset,
          self.term_section, self.term_offset) = struct.unpack(">iIiIiI", ls[:24])
+        self.main_vector = self._routine_vector("main", self.main_section, self.main_offset)
         self.init_vector = self._routine_vector("initialisation", self.init_section, self.init_offset)
         self.term_vector = self._routine_vector("termination", self.term_section, self.term_offset)
         (self.imported_library_count, self.imported_symbol_count, self.reloc_section_count,
@@ -127,6 +136,26 @@ class PEF:
         if section != DATA_SECTION:
             raise ValueError(f"the {role} routine's transition vector is in section {section}, not the data section")
         return offset
+
+    @property
+    def container(self) -> bytes:
+        """The container without anything that follows its last section."""
+        return self.data[:max(s["container_off"] + s["packed_size"] for s in self.sections)]
+
+    def exports(self):
+        """The symbols other fragments can look up by name."""
+        lengths_at = self.export_hash_offset + 4 * (1 << self.export_hash_power)
+        symbols_at = lengths_at + 4 * self.exported_symbol_count
+        out = []
+        for i in range(self.exported_symbol_count):
+            length, _ = struct.unpack_from(">HH", self.loader_data, lengths_at + 4 * i)
+            word, value, section = struct.unpack_from(">IIh", self.loader_data, symbols_at + 10 * i)
+            name_at = self.loader_strings_offset + (word & 0xFFFFFF)
+            name = self.loader_data[name_at:name_at + length].decode("latin-1")
+            if section not in (CODE_SECTION, DATA_SECTION, ABSOLUTE_SECTION, REEXPORTED_IMPORT):
+                raise ValueError(f"the exported symbol {name} is in section {section}, not the code or data section")
+            out.append(Export(name, word >> 24 & SYMBOL_CLASS_MASK, section, value))
+        return out
 
     def loader_bytes(self) -> bytes:
         s = self.loader_section

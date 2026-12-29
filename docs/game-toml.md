@@ -88,6 +88,20 @@ A program that unpacks its code in a way `packing` does not know leaves no resou
 to unknown code address`, saves the memory block in the data folder and prints the entry offset. Copy
 that file into the project. It is part of the original program, so do not publish it.
 
+## `[[ppc.fragment]]`
+
+Recompiles PowerPC code fragments (PEF containers) that the program keeps in its resources and loads with
+`GetMemFragment`: drawing routines, plug-ins. The runtime recognises a loaded container by its bytes, which
+must be the resource's own.
+
+```toml
+[[ppc.fragment]]
+resource = "PLUG"           # every resource of this type is a container
+ids = [1, 2]                # optional: only these, when others of the type are something else
+```
+
+Without a match `GetMemFragment` returns `cfragFragmentFormatErr` (-2806) and the log says so.
+
 ## `[[m68k.patch]]` and `[[ppc.patch]]`
 
 Replace bytes of the original code before it is recompiled.

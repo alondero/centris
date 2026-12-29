@@ -46,3 +46,4 @@ it to this table. When a decision is reversed, rewrite the point in the same cha
 | [0036](0036-import-the-original-on-the-android-device.md) | Import the original on the Android device |
 | [0037](0037-update-programs-to-tested-versions-of-centris.md) | Update programs to tested versions of centris |
 | [0038](0038-follow-the-fragment-rules-for-weak-imports-and-routines.md) | Follow the fragment rules for weak imports and initialisation |
+| [0039](0039-recompile-fragments-that-a-program-loads-from-memory.md) | Recompile fragments that a program loads from memory |

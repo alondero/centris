@@ -43,6 +43,7 @@ your copy of the game (.sit, disk image, ...)
 | Files | Job |
 | --- | --- |
 | `core.c` | start-up, command line, trap dispatch, logging |
+| `ppc_fragments.c` | code fragments that a PowerPC program loads from memory: `GetMemFragment`, `CloseConnection`, `FindSymbol` |
 | `core_m68k.c` / `core_ppc.c` | the CPU-specific part: register state, indirect calls, calls back into the game, PowerPC import binding |
 | `cpu.h`, `ppc.h` | what the generated C is written in: register macros, big-endian memory access, flag helpers |
 | `mm.c`, `rsrc.c`, `file.c`, `file_posix.inc`, `file_win32.inc` | Memory, Resource and File Managers (platform-neutral over `plat_fs_*` host primitives; resource forks in hidden sidecars) |
@@ -86,6 +87,10 @@ void f_0285A2(void) {              /* the function that was at address 0x285A2 *
   name, either to a native function that reads its arguments from registers `r3…`, or through a
   *bridge* to the same `t_Name` handler the 68k side uses: the bridge lays the register arguments
   out as a Pascal stack frame. That is why one Toolbox implementation serves both CPUs.
+- **PowerPC containers the program loads from its own resources** (`[[ppc.fragment]]`) are recompiled
+  with the program. Their code is placed after the program's data. `GetMemFragment` compares the bytes it
+  is given with each container; on a match it makes a new copy of the fragment's data in the heap and
+  relocates that. The code finds its data through `r2`, so several copies can exist.
 - **Calls back into the game** (a dialog's filter procedure, a control's action procedure, a
   sound completion routine) use `guest_call(proc, ret, "LW", a, b)`, which hides the difference
   between the 68k stack convention and PowerPC registers.
@@ -98,7 +103,7 @@ everything is. `centris/layout.py` is the single source; it writes `layout.h`.
 | Area | Default address | Contents |
 | --- | --- | --- |
 | low memory | `0x000000` | the Mac's system globals that games read directly |
-| code | `0x020000` | 68k `CODE` segments, or the PowerPC code then data sections |
+| code | `0x020000` | 68k `CODE` segments, or the PowerPC code then data sections, then the code of `[[ppc.fragment]]` containers |
 | SYS | `0x080000` | structures the runtime owns (fonts, the Window Manager port) |
 | screen | `0x100000` | the default 640×480 32-bit screen pixels |
 | heap | `0x240000` | the application heap (`NewHandle`, `NewPtr`) |

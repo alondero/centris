@@ -121,6 +121,15 @@ class ConfigTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             ciphered_lzss(packed[:-1])
 
+    def test_powerpc_fragments(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            g = config.load(game_dir(tmp, MINIMAL + '[[ppc.fragment]]\nresource = "PFRG"\nids = [5]\n'
+                                                    '[[ppc.fragment]]\nresource = "Plug"\n'))
+        self.assertEqual([(f.resource, f.ids) for f in g.ppc.fragments], [("PFRG", [5]), ("Plug", None)])
+        for bad in ('ids = [1]', 'resource = "LONGER"', 'file = "a"'):
+            with self.subTest(bad), tempfile.TemporaryDirectory() as tmp, self.assertRaises(config.ConfigError):
+                config.load(game_dir(tmp, MINIMAL + f"[[ppc.fragment]]\n{bad}\n"))
+
     def test_null_event_interval(self):
         for value in (0, 33, 1000):
             with self.subTest(value), tempfile.TemporaryDirectory() as tmp:
@@ -1214,10 +1223,10 @@ int main(void) {
 
         def run_analysis(words, layout):
             code = struct.pack(">%dI" % len(words), *words)
-            data = struct.pack(">II", layout.CODE_BASE, layout.DATA_BASE)
+            data = bytes(8)
 
             class PefStub:
-                main_offset = 0
+                main_vector = 0
                 init_vector = term_vector = None
                 symbols = ()
                 loader_data = b""
@@ -1230,7 +1239,7 @@ int main(void) {
 
                 @staticmethod
                 def decode_relocations(blob):
-                    return [], []
+                    return [(0, 0), (4, 1)], []
 
             return Analysis(PefStub(), layout)
 
@@ -1358,6 +1367,74 @@ int main(void) {
         struct.pack_into(">i", container, loader_at + 8, 0)
         with self.assertRaisesRegex(ValueError, "initialisation"):
             PEF(bytes(container))
+
+    @staticmethod
+    def load_fragments(resources, spec=None, layout=None):
+        from centris.ppc.gen import load_fragments
+        fragments = [spec or config.PpcFragment("PFRG")]
+        return load_fragments(resource_fork(resources), layout or Layout(), config.PpcConfig(fragments=fragments), 0x60010, 7)
+
+    def test_powerpc_fragments_get_their_own_code_addresses_and_import_numbers(self):
+        from tests.sample_programs import LOADABLE_LIBRARIES, loadable_fragment
+        container = loadable_fragment()
+        first, second = self.load_fragments([(b"PFRG", 128, container), (b"PFRG", 129, container), (b"OTHR", 1, b"else")])
+        self.assertEqual(first.analysis.layout.CODE_BASE, 0x60010)
+        self.assertGreaterEqual(second.analysis.layout.CODE_BASE, first.analysis.layout.CODE_BASE + len(first.analysis.code))
+        imports = len(LOADABLE_LIBRARIES[0].symbols)
+        self.assertEqual(sorted(first.analysis.import_slots.values()), list(range(7, 7 + imports)))
+        self.assertEqual(sorted(second.analysis.import_slots.values()), list(range(7 + imports, 7 + 2 * imports)))
+        self.assertEqual([(e.name, e.symbol_class) for e in first.exports], [("WeakAddress", 2), ("Counter", 1), ("Negate", 2)])
+
+    def test_powerpc_fragment_ids_select_resources(self):
+        from tests.sample_programs import loadable_fragment
+        resources = [(b"PFRG", 128, b"not a container"), (b"PFRG", 129, loadable_fragment())]
+        self.assertEqual([f.name for f in self.load_fragments(resources, config.PpcFragment("PFRG", [129]))], ["PFRG 129"])
+        with self.assertRaisesRegex(ValueError, "PFRG 128.*not a PowerPC PEF container"):
+            self.load_fragments(resources)
+        with self.assertRaisesRegex(ValueError, "no matching 'Plug' resource"):
+            self.load_fragments(resources, config.PpcFragment("Plug"))
+
+    def test_powerpc_fragment_that_only_exports_needs_no_main(self):
+        from tests.sample_programs import (
+            FUNCTION_SYMBOL,
+            RELOCATE_VECTORS,
+            ExportedSymbol,
+            pef,
+            relocate,
+        )
+        container = pef(struct.pack(">I", self.BLR), bytes(8), (), [relocate(RELOCATE_VECTORS)], main=None,
+                        exports=[ExportedSymbol("Draw", FUNCTION_SYMBOL, 0)])
+        fragment, = self.load_fragments([(b"PFRG", 1, container)])
+        self.assertIsNone(fragment.analysis.pef.main_vector)
+        self.assertEqual([f["entry"] for f in fragment.analysis.functions], [0])
+
+    def test_pef_container_ends_with_its_last_section(self):
+        from tests.sample_programs import loadable_fragment
+        container = loadable_fragment()
+        self.assertEqual(PEF(container + b"padding").container, PEF(container).container)
+        self.assertLessEqual(len(container) - len(PEF(container).container), 15)
+
+    def test_powerpc_exported_data_is_not_taken_for_a_transition_vector(self):
+        from tests.sample_programs import (
+            FUNCTION_SYMBOL,
+            LOADABLE_DATA_SYMBOL,
+            RELOCATE_VECTORS,
+            ExportedSymbol,
+            pef,
+            relocate,
+        )
+        callback_and_context, draw = struct.pack(">II", 0, 4), struct.pack(">II", 0, 0)
+        container = pef(struct.pack(">I", self.BLR), callback_and_context + draw, (), [relocate(RELOCATE_VECTORS, 2)], main=None,
+                        exports=[ExportedSymbol("Callback", LOADABLE_DATA_SYMBOL, 0), ExportedSymbol("Draw", FUNCTION_SYMBOL, 8)])
+        fragment, = self.load_fragments([(b"PFRG", 1, container)])
+        self.assertEqual(fragment.analysis.toc, 0)
+
+    def test_powerpc_fragment_code_moves_the_areas_after_it(self):
+        from tests.sample_programs import RELOCATE_VECTORS, pef, relocate
+        layout = Layout()
+        container = pef(struct.pack(">I", self.BLR) * 0x10000, bytes(8), (), [relocate(RELOCATE_VECTORS)])
+        fragment, = self.load_fragments([(b"PFRG", 1, container)], layout=layout)
+        self.assertGreaterEqual(layout.SYS_BASE, fragment.analysis.layout.CODE_BASE + 0x40000)
 
     def test_powerpc_float_emit_executes(self):
         A = self.A
