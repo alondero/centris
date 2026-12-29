@@ -210,6 +210,7 @@ int pstr_eq_ci(uint32_t p, const char *s);
 #define LM_DragHook 0x9F6
 #define LM_DeskPattern 0xA3C
 #define LM_TheMenu 0xA26
+#define LM_DragPattern 0xA34
 #define LM_MenuList 0xA1C
 #define LM_MBarHeight 0xBAA
 #define LM_TheGDevice 0xCC8
@@ -248,7 +249,7 @@ enum { noErr = 0, memFullErr = -108, nilHandleErr = -109, memWZErr = -111, resNo
        paramErr = -50, rfNumErr = -51, tmfoErr = -42, opWrErr = -49, permErr = -54, posErr = -40,
        nsvErr = -35, bdNamErr = -37, wPrErr = -44, fLckdErr = -45, vLckdErr = -46, fBsyErr = -47,
        fsRnErr = -59, wrPermErr = -61, tmwdoErr = -121, dirNFErr = -120, badMovErr = -122,
-       diffVolErr = -1303, userCanceledErr = -128,
+       diffVolErr = -1303, userCanceledErr = -128, afpDenyConflict = -5006,
        rgnTooBigError = -147, pixMapTooDeepErr = -148, cDepthErr = -157,
        rgnTooBigErr = -500, pictInfoVersionErr = -11000, pictInfoIDErr = -11001,
        pictInfoVerbErr = -11002, cantLoadPickMethodErr = -11003, colorsRequestedErr = -11004,
@@ -332,6 +333,7 @@ void plat_post_mouse_down(Point where, uint32_t win, int part, uint32_t result);
 void plat_flush_events(void);
 Point plat_mouse(void);
 uint32_t qd_cursor_handle(void);
+void qd_write_arrow_cursor(uint32_t cursor);
 uint32_t qd_cursor_alloc(void);
 uint32_t qd_cursor_current(void);
 void qd_cursor_set_ccursor(uint32_t h);
@@ -397,6 +399,7 @@ void plat_win_set_fullscreen(int id, int fullscreen);
 void plat_present_fullscreen(uint32_t pixels, int width, int height, int depth, uint32_t ctab);
 void plat_win_show(int id, int show, int activate);
 void plat_win_activate(int id);
+void plat_win_order(const int *front_to_back, int count, int host_raised_front);
 void plat_win_enable(int id, int enable);
 void plat_win_dirty(int id);
 int plat_win_read_pixel(int id, int x, int y, uint32_t *rgb);

@@ -453,7 +453,6 @@
 /* TEGetStyleScrapHandle */
 /* TENumStyles */
 /* TESetStyleHandle */
-/* TEStyleInsert */
 /* TempDisposeHandle(h, VAR result) */
 /* TempFreeMem */
 /* TempHLock, TempHUnlock(h, VAR result) */
