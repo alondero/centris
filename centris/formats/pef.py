@@ -161,6 +161,15 @@ class PEF:
         ptrs = []
         imports = []
         section_c, section_d, import_index, reloc_addr = 0, 1, 0, 0
+        repeats_left = {}
+
+        def repeat(following, block, times):
+            left = repeats_left.pop(following, times)
+            if left == 0:
+                return following
+            repeats_left[following] = left - 1
+            return block
+
         i = 0
         while i < len(ops):
             op = ops[i]
@@ -184,7 +193,7 @@ class PEF:
                 elif sub == 2:
                     for _ in range(run):
                         ptrs.append((reloc_addr, section_c)); reloc_addr += 4
-                        ptrs.append((reloc_addr + 4, section_d)); reloc_addr += 12
+                        ptrs.append((reloc_addr, section_d)); reloc_addr += 8
                 elif sub == 3:
                     for _ in range(run):
                         ptrs.append((reloc_addr, section_c)); reloc_addr += 4
@@ -213,28 +222,16 @@ class PEF:
             elif op >> 12 == 0b1000:
                 reloc_addr += (op & 0xFFF) + 1
             elif op >> 12 == 0b1001:
-                block_count = (op >> 8) & 0xF
-                repeat = op & 0xFF
-                if repeat == 0:
-                    ops[i - 1] = 0x50EE
-                else:
-                    ops[i - 1] -= 1
-                i -= block_count + 2
+                chunks, times = ((op >> 8) & 0xF) + 1, (op & 0xFF) + 1
+                i = repeat(i, i - 1 - chunks, times)
             elif op >> 10 == 0b101000:
                 reloc_addr = ((op & 0x3FF) << 16) + ops[i]; i += 1
             elif op >> 10 == 0b101001:
                 index = ((op & 0x3FF) << 16) + ops[i]; i += 1
                 imports.append((reloc_addr, index)); reloc_addr += 4; import_index = index + 1
             elif op >> 10 == 0b101100:
-                block_count = ((op >> 6) & 0xF) + 1
-                repeat = ((op & 0x3F) << 16) + ops[i]; i += 1
-                if repeat == 0:
-                    ops[i - 2] = 0x50EE
-                    ops[i - 1] = 0x50EE
-                else:
-                    ops[i - 2] = (ops[i - 2] & ~0x3F) | ((repeat - 1) >> 16)
-                    ops[i - 1] = (repeat - 1) & 0xFFFF
-                i -= block_count + 3
+                chunks, times = ((op >> 6) & 0xF) + 1, ((op & 0x3F) << 16) + ops[i]
+                i = repeat(i + 1, i - 1 - chunks, times)
             elif op >> 10 == 0b101101:
                 sub = (op >> 6) & 0xF
                 index = ((op & 0x3F) << 16) + ops[i]; i += 1

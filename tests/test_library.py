@@ -20,6 +20,7 @@ if ROOT not in sys.path:
 
 from centris import build, config, extract, gen, scaffold, survey, traps
 from centris.formats import archive, rsrc
+from centris.formats.pef import PEF
 from centris.layout import Layout
 from centris.m68k import decode as m68k
 from centris.m68k import gen as m68k_gen
@@ -521,6 +522,36 @@ class FormatTest(unittest.TestCase):
             self.assertEqual(os.path.getsize(os.path.join(files, "art")), 0)
             with open(os.path.join(files, ".art.rsrc"), "rb") as f:
                 self.assertEqual(f.read(), bytes(art.rsrc))
+
+
+class PefRelocationTest(unittest.TestCase):
+    CODE, DATA = 0, 1
+    ONE_CODE_WORD, ONE_DATA_WORD, SKIP_ONE_WORD = 0x4000, 0x4200, 0x8003
+
+    def pointers(self, *instructions):
+        pointers, _ = PEF.decode_relocations(None, struct.pack(f">{len(instructions)}H", *instructions))
+        return pointers
+
+    def test_routine_descriptors_with_a_spare_word(self):
+        self.assertEqual(self.pointers(0x4401, self.ONE_DATA_WORD),
+                         [(0, self.CODE), (4, self.DATA), (12, self.CODE), (16, self.DATA), (24, self.DATA)])
+
+    def test_small_repeat_runs_the_block_again(self):
+        repeat_two_chunks_three_times = 0x9000 | (2 - 1) << 8 | (3 - 1)
+        self.assertEqual(self.pointers(self.ONE_DATA_WORD, self.SKIP_ONE_WORD, repeat_two_chunks_three_times,
+                                       self.ONE_CODE_WORD),
+                         [(0, self.DATA), (8, self.DATA), (16, self.DATA), (24, self.DATA), (32, self.CODE)])
+
+    def test_large_repeat_runs_the_block_again(self):
+        repeat_two_chunks = 0xB000 | (2 - 1) << 6
+        self.assertEqual(self.pointers(self.ONE_CODE_WORD, self.ONE_DATA_WORD, self.SKIP_ONE_WORD, repeat_two_chunks, 2,
+                                       self.ONE_CODE_WORD),
+                         [(0, self.CODE), (4, self.DATA), (12, self.DATA), (20, self.DATA), (28, self.CODE)])
+
+    def test_repeats_nest(self):
+        repeat_one_chunk_once, repeat_two_chunks_once = 0x9000, 0x9100
+        self.assertEqual(self.pointers(self.ONE_DATA_WORD, repeat_one_chunk_once, repeat_two_chunks_once),
+                         [(at, self.DATA) for at in range(0, 16, 4)])
 
 
 class LayoutTest(unittest.TestCase):
