@@ -1190,6 +1190,72 @@ static void new_window_common(int color) {
 void t_NewWindow(uint32_t op) { (void)op; new_window_common(0); }
 void t_NewCWindow(uint32_t op) { (void)op; new_window_common(1); }
 
+enum {
+    centerMainScreen = 0x280A, alertPositionMainScreen = 0x300A, staggerMainScreen = 0x380A,
+    centerParentWindow = 0xA80A, alertPositionParentWindow = 0xB00A, staggerParentWindow = 0xB80A,
+    centerParentWindowScreen = 0x680A, alertPositionParentWindowScreen = 0x700A, staggerParentWindowScreen = 0x780A,
+};
+enum { CENTER_SHARE = 2, ALERT_SHARE = 5, STAGGER_STEP = 20 };
+
+static int positioning_word(const uint8_t *resource, uint32_t length, uint32_t title_offset) {
+    if (title_offset >= length) return 0;
+    uint32_t at = (title_offset + 1 + resource[title_offset] + 1) & ~1u;
+    return at + 2 <= length ? resource[at] << 8 | resource[at + 1] : 0;
+}
+
+static Rect screen_below_menu_bar(void) {
+    int height = (int16_t)RD16(LM_MBarHeight);
+    return mkrect(height > 0 ? height : 0, 0, SCREEN_H, SCREEN_W);
+}
+
+static int window_has_corner(int top, int left) {
+    for (uint32_t w = RD32(LM_WindowList); w; w = RD32(w + W_NEXT)) {
+        Rect r = rgn_bbox(RD32(w + W_STRUC));
+        if (RD8(w + W_VISIBLE) && r.top == top && r.left == left) return 1;
+    }
+    return 0;
+}
+
+static int kept_between(int at, int first, int last) { return at > last ? (last > first ? last : first) : at < first ? first : at; }
+
+Rect wm_position_from_resource(Rect content, int procID, const uint8_t *resource, uint32_t length, uint32_t title_offset) {
+    int position = positioning_word(resource, length, title_offset), share = 0;
+    Rect screen = screen_below_menu_bar(), area = screen, frame = struct_rect(procID, content);
+    uint32_t parent = wm_front();
+    switch (position) {
+    case centerParentWindow:
+        if (parent) area = wm_content_global(parent);
+        __attribute__((fallthrough));
+    case centerMainScreen:
+    case centerParentWindowScreen: share = CENTER_SHARE; break;
+    case alertPositionParentWindow:
+        if (parent) area = wm_content_global(parent);
+        __attribute__((fallthrough));
+    case alertPositionMainScreen:
+    case alertPositionParentWindowScreen: share = ALERT_SHARE; break;
+    case staggerParentWindow:
+        if (parent) area = rgn_bbox(RD32(parent + W_STRUC));
+        break;
+    case staggerMainScreen:
+    case staggerParentWindowScreen: break;
+    default: return content;
+    }
+    int width = frame.right - frame.left, height = frame.bottom - frame.top, top = area.top, left = area.left;
+    int last_top = screen.bottom - height, last_left = screen.right - width;
+    if (share) {
+        top += (area.bottom - area.top - height) / share;
+        left += (area.right - area.left - width) / CENTER_SHARE;
+    } else {
+        while (window_has_corner(top, left) && top < last_top && left < last_left) {
+            top += STAGGER_STEP;
+            left += STAGGER_STEP;
+        }
+    }
+    int down = kept_between(top, screen.top, last_top) - frame.top;
+    int right = kept_between(left, screen.left, last_left) - frame.left;
+    return mkrect(content.top + down, content.left + right, content.bottom + down, content.right + right);
+}
+
 static void get_new_window_common(int color) {
     uint32_t behind = pop_l(), storage = pop_l();
     int16_t id = pop_w();
@@ -1205,6 +1271,7 @@ static void get_new_window_common(int color) {
     int n = d[18];
     memcpy(t, d + 19, n);
     t[n] = 0;
+    b = wm_position_from_resource(b, proc, d, len, 18);
     uint32_t w = wm_new_window(storage, b, t, vis, proc, behind, goaway, refcon, color);
     if (color) {
         uint32_t pal = palette_get_new(id);

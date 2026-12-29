@@ -666,6 +666,7 @@ void t_GetNewDialog(uint32_t op) {
     char t[256];
     memcpy(t, dl + 21, dl[20]);
     t[dl[20]] = 0;
+    b = wm_position_from_resource(b, proc, dl, len, 20);
     uint32_t ilen;
     const uint8_t *di = rsrc_raw(FOURCC('D', 'I', 'T', 'L'), items_id, &ilen);
     if (!di) { ret_l(0); return; }

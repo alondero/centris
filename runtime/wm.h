@@ -44,6 +44,7 @@ int wm_find(Point pt, uint32_t *win);
 int wm_next_update(uint32_t *win);
 int wm_next_activate(uint32_t *win, int *activate);
 Rect wm_content_global(uint32_t w);
+Rect wm_position_from_resource(Rect content, int procID, const uint8_t *resource, uint32_t length, uint32_t title_offset);
 void wm_redraw_all(void);
 void wm_draw_menu_bar(void);
 int wm_proc_id(uint32_t w);

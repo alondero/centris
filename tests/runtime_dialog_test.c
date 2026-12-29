@@ -908,6 +908,111 @@ static void test_only_colour_dialogs_have_a_colour_port(void) {
     call_trap(0xA983, 'V', "L", d);
 }
 
+enum { noPosition = 0, centreMain = 0x280A, alertMain = 0x300A, staggerMain = 0x380A, centreParent = 0xA80A,
+       alertParent = 0xB00A, staggerParent = 0xB80A, centreParentScreen = 0x680A, alertParentScreen = 0x700A,
+       withoutWord = -1 };
+
+static uint32_t template_with_position(uint8_t *at, Rect r, int proc, const char *title, int items, int position) {
+    uint8_t *p = at;
+    int fields[] = {r.top, r.left, r.bottom, r.right, proc, 0, 0, 0, 0, items};
+    int count = items ? 10 : 9;
+    for (int i = 0; i < count; i++) {
+        *p++ = (uint8_t)(fields[i] >> 8);
+        *p++ = (uint8_t)fields[i];
+    }
+    *p++ = (uint8_t)strlen(title);
+    memcpy(p, title, strlen(title));
+    p += strlen(title);
+    if (position != withoutWord) {
+        if ((p - at) & 1) *p++ = 0;
+        *p++ = (uint8_t)(position >> 8);
+        *p++ = (uint8_t)position;
+    }
+    return (uint32_t)(p - at);
+}
+
+static void check_corner(uint32_t w, int top, int left) {
+    Rect r = wm_content_global(w);
+    CHECK_EQ(r.top, top);
+    CHECK_EQ(r.left, left);
+}
+
+static void check_dialog_corner(int position, const char *title, int top, int left) {
+    enum { itemsId = 702, plainDialog = 1 };
+    static int id = 720;
+    uint8_t template[64];
+    uint32_t len = template_with_position(template, mkrect(-50, -60, 50, 140), plainDialog, title, itemsId, position);
+    add_resource(FOURCC('D', 'L', 'O', 'G'), ++id, template, len);
+    uint32_t d = call_trap(0xA97C, 'L', "WLL", (uint32_t)id, 0, 0xFFFFFFFFu);
+    CHECK(d);
+    check_corner(d, top, left);
+    CHECK_EQ(wm_content_global(d).right - wm_content_global(d).left, 200);
+    call_trap(0xA983, 'V', "L", d);
+}
+
+static uint32_t window_from_resource(int position, const char *title) {
+    static int id = 760;
+    uint8_t template[64];
+    uint32_t len = template_with_position(template, mkrect(-50, -60, 150, 240), 0, title, 0, position);
+    add_resource(FOURCC('W', 'I', 'N', 'D'), ++id, template, len);
+    uint32_t w = call_trap(0xA9BD, 'L', "WLL", (uint32_t)id, 0, 0xFFFFFFFFu);
+    CHECK(w);
+    return w;
+}
+
+static void check_window_corner(int position, const char *title, int top, int left) {
+    uint32_t w = window_from_resource(position, title);
+    check_corner(w, top, left);
+    call_trap(0xA914, 'V', "L", w);
+}
+
+static void test_resources_say_where_a_window_opens(void) {
+    check_dialog_corner(withoutWord, "", -50, -60);
+    check_dialog_corner(withoutWord, "Even", -50, -60);
+    check_dialog_corner(noPosition, "", -50, -60);
+    check_dialog_corner(0x1234, "", -50, -60);
+    check_dialog_corner(centreMain, "", 260, 300);
+    check_dialog_corner(centreMain, "Odd", 260, 300);
+    check_dialog_corner(centreMain, "Even", 260, 300);
+    check_dialog_corner(alertMain, "", 120, 300);
+    check_window_corner(withoutWord, "Odd", -50, -60);
+    check_window_corner(centreMain, "Odd", 218, 249);
+    check_window_corner(centreMain, "Even", 218, 249);
+}
+
+static void test_centring_uses_the_room_of_a_hidden_menu_bar(void) {
+    int height = RD16(LM_MBarHeight);
+    WR16(LM_MBarHeight, 0);
+    check_dialog_corner(centreMain, "", 250, 300);
+    WR16(LM_MBarHeight, (uint16_t)height);
+}
+
+static void test_a_window_opens_relative_to_its_parent(void) {
+    uint32_t bounds = mm_new_ptr(8);
+    wr_rect(bounds, mkrect(100, 200, 400, 500));
+    uint32_t parent = call_trap(0xA913, 'L', "LLLBWLBL", 0, bounds, pstring(""), 1, 0, 0xFFFFFFFFu, 0, 0);
+    check_dialog_corner(centreParent, "", 200, 250);
+    check_dialog_corner(alertParent, "", 144, 250);
+    check_dialog_corner(centreParentScreen, "", 260, 300);
+    check_dialog_corner(alertParentScreen, "", 120, 300);
+    check_window_corner(staggerParent, "", 120, 220);
+    wr_rect(bounds, mkrect(560, 760, 590, 790));
+    uint32_t in_the_corner = call_trap(0xA913, 'L', "LLLBWLBL", 0, bounds, pstring(""), 1, 0, 0xFFFFFFFFu, 0, 0);
+    check_dialog_corner(centreParent, "", 492, 592);
+    call_trap(0xA914, 'V', "L", in_the_corner);
+    call_trap(0xA914, 'V', "L", parent);
+}
+
+static void test_staggered_windows_do_not_cover_each_other(void) {
+    uint32_t first = window_from_resource(staggerMain, ""), second;
+    check_corner(first, 39, 1);
+    call_trap(0xA915, 'V', "L", first);
+    second = window_from_resource(staggerMain, "");
+    check_corner(second, 59, 21);
+    call_trap(0xA914, 'V', "L", second);
+    call_trap(0xA914, 'V', "L", first);
+}
+
 int main(int argc, char **argv) {
     char menu_dump[1024];
     snprintf(menu_dump, sizeof menu_dump, "%s.menus", argc > 1 ? argv[1] : "dialog");
@@ -944,6 +1049,10 @@ int main(int argc, char **argv) {
     test_static_text_uses_the_font_of_the_dialog();
     test_only_colour_dialogs_have_a_colour_port();
     test_a_dialog_resource_has_a_colour_port_only_with_a_colour_table();
+    test_resources_say_where_a_window_opens();
+    test_centring_uses_the_room_of_a_hidden_menu_bar();
+    test_a_window_opens_relative_to_its_parent();
+    test_staggered_windows_do_not_cover_each_other();
     if (failures)
         fprintf(stderr, "dialog tests: %d failure(s)\n", failures);
     else
