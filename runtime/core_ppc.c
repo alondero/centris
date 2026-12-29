@@ -111,7 +111,6 @@ void guest_state_restore(GuestState *s) {
     s->used = 0;
 }
 
-typedef enum { SELECTOR_NONE, SELECTOR_WORD, SELECTOR_LONG, SELECTOR_D0 } SelectorPlace;
 #define ASYNC_TRAP_BIT 0x0400u
 
 typedef struct {
@@ -204,7 +203,7 @@ int ppc_import_is_bound(const char *name) { return find_import(name) != NULL; }
 
 uint32_t ppc_arg(int i) { return i < 8 ? ppc.r[3 + i] : RD32(ppc.r[1] + 24 + 4 * (uint32_t)i); }
 
-static void bridge(TrapFn fn, const char *sig, char ret, SelectorPlace place, uint32_t selector) {
+static void bridge(TrapFn fn, uint32_t op, const char *sig, char ret, SelectorPlace place, uint32_t selector) {
     int n = (int)strlen(sig);
     if (n > 16) rt_fatal("ppc_bridge: more than 16 arguments");
     uint32_t saved_a7 = cpu.a[7];
@@ -226,7 +225,7 @@ static void bridge(TrapFn fn, const char *sig, char ret, SelectorPlace place, ui
     else if (place == SELECTOR_LONG) WR32(base, selector);
     else if (place == SELECTOR_D0) cpu.d[0] = selector;
     cpu.a[7] = base;
-    fn(0);
+    fn(op);
     if (ret == 'L') ppc.r[3] = RD32(cpu.a[7]);
     else if (ret == 'W') ppc.r[3] = (uint32_t)(int32_t)(int16_t)RD16(cpu.a[7]);
     else if (ret == 'B') ppc.r[3] = (RD16(cpu.a[7]) >> 8) ? 1u : 0u;
@@ -234,7 +233,11 @@ static void bridge(TrapFn fn, const char *sig, char ret, SelectorPlace place, ui
     cpu.a[7] = saved_a7;
 }
 
-void ppc_bridge(void (*fn)(uint32_t), const char *sig, char ret) { bridge(fn, sig, ret, SELECTOR_NONE, 0); }
+void ppc_bridge(void (*fn)(uint32_t), const char *sig, char ret) { bridge(fn, 0, sig, ret, SELECTOR_NONE, 0); }
+
+void ppc_bridge_trap(uint32_t op, const char *args, char ret, SelectorPlace place, uint32_t selector) {
+    bridge(TRAP, op, args, ret, place, selector);
+}
 
 static void call_param_block_trap(const Import *im) {
     uint32_t pb = ppc.r[3];
@@ -256,7 +259,7 @@ void ppc_call_import(unsigned idx) {
     if (rt_watch_active) rt_watch_check(rt_import_names[idx], 0);
     if (im->native) im->native();
     else if (im->param_block_trap) call_param_block_trap(im);
-    else bridge(im->trap, im->args, im->ret, im->selector_place, im->selector);
+    else bridge(im->trap, 0, im->args, im->ret, im->selector_place, im->selector);
     if (rt_watch_active) rt_watch_check(rt_import_names[idx], 1);
 }
 

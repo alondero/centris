@@ -24,9 +24,13 @@ static void sum_of_two_words(void) {
     received_words[1] = (int16_t)ppc.r[4];
     ppc.r[3] = (uint32_t)(received_words[0] + received_words[1]);
 }
+static void ninth_parameter(void) { ppc.r[3] = ppc_arg(8); }
 #define SUM_CODE 0x00010010u
-const FuncEntry rt_functions[] = {{COMPLETION_CODE, io_completed}, {SUM_CODE, sum_of_two_words}};
-const int rt_function_count = 2;
+#define NINTH_CODE 0x00010020u
+const FuncEntry rt_functions[] = {
+    {COMPLETION_CODE, io_completed}, {SUM_CODE, sum_of_two_words}, {NINTH_CODE, ninth_parameter},
+};
+const int rt_function_count = 3;
 #else
 const FuncEntry rt_functions[] = {{0, NULL}};
 const int rt_function_count = 0;
@@ -733,6 +737,50 @@ static void test_param_block_imports(void) {
     CHECK_EQ(CALL("CallUniversalProc", routine_descriptor(SUM_CODE), TWO_WORDS_TO_LONG, 30u, 12u), 42);
     CHECK_EQ(received_words[0], 30);
     CHECK_EQ(received_words[1], 12);
+
+    enum { WORDS_IN_D0_AND_D1_TO_LONG = 0x00061032, NINE_LONGS_THINK_C = 0x00FFFFF5 };
+    CHECK_EQ(CALL("CallUniversalProc", routine_descriptor(SUM_CODE), WORDS_IN_D0_AND_D1_TO_LONG, 7u, 8u), 15);
+    CHECK_EQ(CALL("CallUniversalProc", routine_descriptor(NINTH_CODE), NINE_LONGS_THINK_C, 1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u), 9);
+}
+
+static void test_universal_calls_to_traps(void) {
+    enum {
+        BitAndTrap = 0xA858, BitShiftTrap = 0xA85C, EqualPtTrap = 0xA881, SetResLoadTrap = 0xA99B, Pack0Trap = 0xA9E7,
+        SoundDispatchTrap = 0xA800, GetHandleSizeTrap = 0xA025, RecoverHandleTrap = 0xA128,
+        PASCAL_LONG_LONG_TO_LONG = 0x3F0, PASCAL_LONG_WORD_TO_LONG = 0x2F0, PASCAL_LONG_LONG_TO_BYTE = 0x3D0, PASCAL_BYTE = 0x40,
+        STACK_WORD_SELECTOR_WORD_WORD_LONG_TO_WORD = 0x3AAE, D0_LONG_SELECTOR_TO_LONG = 0xF8,
+        REGISTER_A0_TO_D0 = 0x9832, REGISTER_A0_TO_A0 = 0x9932,
+        ADD_ROW = 8, SOUND_MANAGER_VERSION = 0x000C0008,
+    };
+    uint32_t saved_lr = ppc.lr = 0x1234u, saved_toc = ppc.r[2], saved_a7 = cpu.a[7];
+    CHECK_EQ(CALL("CallUniversalProc", CALL("GetToolboxTrapAddress", BitAndTrap), PASCAL_LONG_LONG_TO_LONG, 0xF0F0u, 0x0FF0u), 0x00F0);
+    uint32_t shift = CALL("NGetTrapAddress", BitShiftTrap, 1u);
+    CHECK_EQ(CALL("CallUniversalProc", shift, PASCAL_LONG_WORD_TO_LONG, 0x100u, (uint32_t)-4), 0x10);
+    uint32_t equal_points = CALL("GetToolTrapAddress", EqualPtTrap);
+    CHECK_EQ(CALL("CallUniversalProc", equal_points, PASCAL_LONG_LONG_TO_BYTE, 0x00030004u, 0x00030004u), 1);
+    CHECK_EQ(CALL("CallUniversalProc", equal_points, PASCAL_LONG_LONG_TO_BYTE, 0x00030004u, 0x00040003u), 0);
+    uint32_t set_res_load = CALL("GetToolboxTrapAddress", SetResLoadTrap);
+    CALL("CallUniversalProc", set_res_load, PASCAL_BYTE, 0u);
+    CHECK_EQ(RD8(LM_ResLoad), 0);
+    CALL("CallUniversalProc", set_res_load, PASCAL_BYTE, 1u);
+    CHECK_EQ(RD8(LM_ResLoad), 1);
+
+    uint32_t view = mm_new_ptr(8), data = mm_new_ptr(8);
+    wr_rect(view, mkrect(0, 0, 40, 100));
+    wr_rect(data, mkrect(0, 0, 0, 1));
+    uint32_t list = CALL("LNew", view, data, 0u, 0u, wm_front(), 0u, 0u, 0u, 1u), pack0 = CALL("GetToolboxTrapAddress", Pack0Trap);
+    CHECK_EQ(CALL("CallUniversalProc", pack0, STACK_WORD_SELECTOR_WORD_WORD_LONG_TO_WORD, ADD_ROW, 3u, 0u, list), 0);
+    CHECK_EQ(CALL("CallUniversalProc", pack0, STACK_WORD_SELECTOR_WORD_WORD_LONG_TO_WORD, ADD_ROW, 1u, 3u, list), 3);
+    CALL("LDispose", list);
+    uint32_t sound_dispatch = CALL("GetToolboxTrapAddress", SoundDispatchTrap);
+    CHECK_EQ(CALL("CallUniversalProc", sound_dispatch, D0_LONG_SELECTOR_TO_LONG, SOUND_MANAGER_VERSION), SOUND_VERSION);
+
+    uint32_t h = mm_new_handle(6);
+    CHECK_EQ(CALL("CallUniversalProc", CALL("GetOSTrapAddress", GetHandleSizeTrap), REGISTER_A0_TO_D0, h), 6);
+    CHECK_EQ(CALL("CallUniversalProc", CALL("GetOSTrapAddress", RecoverHandleTrap), REGISTER_A0_TO_A0, deref(h)), h);
+    CHECK_EQ(ppc.lr, saved_lr);
+    CHECK_EQ(ppc.r[2], saved_toc);
+    CHECK_EQ(cpu.a[7], saved_a7);
 }
 #endif
 
@@ -873,6 +921,7 @@ int main(void) {
     test_window_and_menu_imports();
     test_selector_imports();
     test_param_block_imports();
+    test_universal_calls_to_traps();
 #endif
     if (failures)
         fprintf(stderr, "utility tests: %d failure(s)\n", failures);

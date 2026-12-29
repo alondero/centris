@@ -39,6 +39,13 @@ void t_GetTrapAddress(uint32_t op) {
     D(0) = 0;
 }
 
+uint32_t trap_at_address(uint32_t address) {
+    if (address >= FAKE_TB_BASE && address < FAKE_TB_BASE + 2 * 0x400) return 0xA800 | (address - FAKE_TB_BASE) / 2;
+    if (address < FAKE_OS_BASE || address >= FAKE_OS_BASE + 2 * 0x100) return 0;
+    uint32_t op = 0xA000 | (address - FAKE_OS_BASE) / 2;
+    return trap_is_registered(op) ? op : op | HFS_TRAP_BIT;
+}
+
 void t_SetTrapAddress(uint32_t op) { (void)op; D(0) = 0; }
 void t_StripAddress(uint32_t op) { (void)op; D(0) &= RD8(LM_MMU32Bit) ? 0xFFFFFFFFu : ADDR_MASK_24; }
 void t_CacheFlush(uint32_t op) { (void)op; D(0) = 0; }

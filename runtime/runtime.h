@@ -107,6 +107,8 @@ uint32_t ppc_call_proc_args(uint32_t proc, uint32_t a0, uint32_t a1, uint32_t a2
 void ppc_import_register(const char *name, void (*fn)(void));
 void ppc_import_bridge(const char *name, void (*trap)(uint32_t), const char *args, char ret);
 int ppc_import_is_bound(const char *name);
+typedef enum { SELECTOR_NONE, SELECTOR_WORD, SELECTOR_LONG, SELECTOR_D0 } SelectorPlace;
+void ppc_bridge_trap(uint32_t op, const char *args, char ret, SelectorPlace place, uint32_t selector);
 #endif
 extern int rt_button_breaks_waits;
 #if RT_CPU_PPC
@@ -378,6 +380,7 @@ void plat_clipboard_set(const char *mac_text, int n);
 int plat_clipboard_get(char **mac_text);
 void plat_screenshot(const char *path);
 int trap_is_registered(uint32_t op);
+uint32_t trap_at_address(uint32_t address);
 extern bool plat_headless;
 
 int plat_win_create(uint32_t macw, int proc, int go_away, const char *title);

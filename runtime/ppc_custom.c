@@ -406,25 +406,127 @@ void ppc_custom_SetA5(void) {
 }
 
 void ppc_custom_DisposeRoutineDescriptor(void) {}
-enum { FIRST_REGISTER_CONVENTION = 2, RESULT_AND_CONVENTION_BITS = 6, PARAMETER_SIZE_BITS = 2, MAX_PARAMETERS = 13 };
-static int stack_routine_parameters(uint32_t proc_info) {
-    if ((proc_info & 0xF) >= FIRST_REGISTER_CONVENTION) return 8;
-    int count = 0;
-    for (uint32_t sizes = proc_info >> RESULT_AND_CONVENTION_BITS; sizes && count < MAX_PARAMETERS;
-         sizes >>= PARAMETER_SIZE_BITS)
-        count++;
-    return count;
+
+typedef enum {
+    PASCAL_STACK_BASED = 0,
+    C_STACK_BASED = 1,
+    REGISTER_BASED = 2,
+    THINK_C_STACK_BASED = 5,
+    D0_DISPATCHED_PASCAL = 8,
+    D0_DISPATCHED_C = 9,
+    D1_DISPATCHED_PASCAL = 12,
+    STACK_DISPATCHED_PASCAL = 14,
+    SPECIAL_CASE = 15,
+} CallingConvention;
+typedef enum { NO_BYTES, ONE_BYTE, TWO_BYTES, FOUR_BYTES } SizeCode;
+enum {
+    RESULT_SIZE_SHIFT = 4, STACK_PARAMETER_SHIFT = 6, STACK_PARAMETER_BITS = 2, MAX_STACK_PARAMETERS = 13,
+    RESULT_REGISTER_SHIFT = 6, REGISTER_PARAMETER_SHIFT = 11, REGISTER_PARAMETER_BITS = 5, MAX_REGISTER_PARAMETERS = 4,
+    SPECIAL_CASE_PARAMETERS = 8,
+};
+
+static CallingConvention convention_of(uint32_t proc_info) { return (CallingConvention)(proc_info & 0xF); }
+static SizeCode result_size(uint32_t proc_info) { return (SizeCode)(proc_info >> RESULT_SIZE_SHIFT & 3); }
+static SizeCode stack_parameter_size(uint32_t proc_info, int i) {
+    return i < MAX_STACK_PARAMETERS ? (SizeCode)(proc_info >> (STACK_PARAMETER_SHIFT + STACK_PARAMETER_BITS * i) & 3) : NO_BYTES;
 }
-void ppc_custom_CallUniversalProc(void) {
-    uint32_t proc = ppc.r[3], toc = ppc.r[2], lr = ppc.lr;
-    int count = stack_routine_parameters(ppc.r[4]);
-    for (int i = 0; i < count; i++) {
-        uint32_t v = ppc_arg(i + 2);
+static uint32_t register_parameter(uint32_t proc_info, int i) {
+    return i < MAX_REGISTER_PARAMETERS ? proc_info >> (REGISTER_PARAMETER_SHIFT + REGISTER_PARAMETER_BITS * i) & 0x1F : 0;
+}
+
+static int universal_parameter_count(uint32_t proc_info) {
+    int count = 0;
+    switch (convention_of(proc_info)) {
+    case PASCAL_STACK_BASED:
+    case C_STACK_BASED:
+    case THINK_C_STACK_BASED:
+    case D0_DISPATCHED_PASCAL:
+    case D0_DISPATCHED_C:
+    case D1_DISPATCHED_PASCAL:
+    case STACK_DISPATCHED_PASCAL:
+        while (stack_parameter_size(proc_info, count)) count++;
+        return count;
+    case REGISTER_BASED:
+        while (register_parameter(proc_info, count) & 3) count++;
+        return count;
+    case SPECIAL_CASE:
+        return SPECIAL_CASE_PARAMETERS;
+    }
+    rt_fatal("CallUniversalProc: unknown calling convention in %08X", proc_info);
+    return 0;
+}
+
+static void drop_first_arguments(int dropped, int kept) {
+    for (int i = 0; i < kept; i++) {
+        uint32_t v = ppc_arg(i + dropped);
         if (i < 8) ppc.r[3 + i] = v;
         else WR32(ppc.r[1] + 24 + 4 * (uint32_t)i, v);
     }
-    ppc.r[12] = proc;
-    ppc_call_tvector();
+}
+
+static uint32_t sized(uint32_t v, SizeCode size) {
+    return size == ONE_BYTE ? v & 0xFF : size == TWO_BYTES ? (uint32_t)(int32_t)(int16_t)v : v;
+}
+
+static uint32_t *register_68k(uint32_t number) {
+    if (number >= 8) rt_fatal("CallUniversalProc: trap register %u is not supported", number);
+    return number < 4 ? &cpu.d[number] : &cpu.a[number - 4];
+}
+
+static void call_register_based_trap(uint32_t op, uint32_t proc_info) {
+    int count = universal_parameter_count(proc_info);
+    for (int i = 0; i < count; i++) {
+        uint32_t parameter = register_parameter(proc_info, i);
+        *register_68k(parameter >> 2) = sized(ppc_arg(i), (SizeCode)(parameter & 3));
+    }
+    TRAP(op);
+    SizeCode size = result_size(proc_info);
+    if (size) ppc.r[3] = sized(*register_68k(proc_info >> RESULT_REGISTER_SHIFT & 0x1F), size);
+}
+
+static void call_pascal_trap(uint32_t op, uint32_t proc_info) {
+    static const char parameter_letters[] = {0, 'B', 'W', 'L'}, result_letters[] = {'V', 'C', 'W', 'L'};
+    CallingConvention convention = convention_of(proc_info);
+    int count = universal_parameter_count(proc_info), first = 0;
+    SelectorPlace place = SELECTOR_NONE;
+    uint32_t selector = ppc.r[3];
+    if (convention != PASCAL_STACK_BASED) {
+        if (convention == D0_DISPATCHED_PASCAL) place = SELECTOR_D0;
+        else if (convention == D1_DISPATCHED_PASCAL) cpu.d[1] = selector;
+        else place = stack_parameter_size(proc_info, 0) == FOUR_BYTES ? SELECTOR_LONG : SELECTOR_WORD;
+        first = 1;
+        drop_first_arguments(first, count - first);
+    }
+    char signature[MAX_STACK_PARAMETERS + 1] = "";
+    for (int i = first; i < count; i++) signature[i - first] = parameter_letters[stack_parameter_size(proc_info, i)];
+    ppc_bridge_trap(op, signature, result_letters[result_size(proc_info)], place, selector);
+}
+
+static void call_universal_trap(uint32_t op, uint32_t proc_info) {
+    switch (convention_of(proc_info)) {
+    case REGISTER_BASED:
+        call_register_based_trap(op, proc_info);
+        return;
+    case PASCAL_STACK_BASED:
+    case D0_DISPATCHED_PASCAL:
+    case D1_DISPATCHED_PASCAL:
+    case STACK_DISPATCHED_PASCAL:
+        call_pascal_trap(op, proc_info);
+        return;
+    default:
+        rt_fatal("CallUniversalProc: trap %04X cannot be called with the convention in %08X", op, proc_info);
+    }
+}
+
+void ppc_custom_CallUniversalProc(void) {
+    uint32_t proc = ppc.r[3], proc_info = ppc.r[4], toc = ppc.r[2], lr = ppc.lr, trap = trap_at_address(proc);
+    drop_first_arguments(2, universal_parameter_count(proc_info));
+    if (trap) {
+        call_universal_trap(trap, proc_info);
+    } else {
+        ppc.r[12] = proc;
+        ppc_call_tvector();
+    }
     ppc.r[2] = toc;
     ppc.lr = lr;
 }
