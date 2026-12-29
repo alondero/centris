@@ -338,7 +338,10 @@ void ppc_custom_NGetTrapAddress(void) {
     trap_address(TRAP_TABLE_NAMED | ((ppc.r[4] & 0xFF) ? TOOLBOX_TABLE : 0));
 }
 
-enum { PB_NAME = 18, PB_VREFNUM = 22, PB_REFNUM = 24, PB_REQCOUNT = 36, PB_ACTCOUNT = 40, PB_SIZE = 128 };
+enum {
+    PB_NAME = 18, PB_VREFNUM = 22, PB_REFNUM = 24, PB_CS_CODE = 26, PB_CS_PARAM = 28, PB_REQCOUNT = 36, PB_ACTCOUNT = 40,
+    PB_SIZE = 128, CS_PARAM_SIZE = 22,
+};
 static uint32_t cleared_param_block(void) {
     static uint32_t pb;
     if (!pb) pb = sys_alloc(PB_SIZE);
@@ -360,15 +363,21 @@ void ppc_custom_Eject(void) {
     call_register_trap(t_Eject, 0, pb, 0);
     ppc.r[3] = os_error_in_d0();
 }
-static void driver_call(void (*trap)(uint32_t)) {
+static void driver_call(void (*trap)(uint32_t), uint32_t cs_code, uint32_t cs_param) {
     uint32_t pb = cleared_param_block();
     WR16(pb + PB_REFNUM, (uint16_t)ppc.r[3]);
+    WR16(pb + PB_CS_CODE, (uint16_t)cs_code);
+    if (cs_param) memcpy(mem + pb + PB_CS_PARAM, mem + cs_param, CS_PARAM_SIZE);
     call_register_trap(trap, 0, pb, 0);
     ppc.r[3] = os_error_in_d0();
 }
-void ppc_custom_Control(void) { driver_call(t_Control); }
-void ppc_custom_Status(void) { driver_call(t_Status); }
-void ppc_custom_KillIO(void) { driver_call(t_KillIO); }
+void ppc_custom_Control(void) { driver_call(t_Control, ppc.r[4], ppc.r[5]); }
+void ppc_custom_Status(void) {
+    uint32_t cs_param = ppc.r[5];
+    driver_call(t_Status, ppc.r[4], cs_param);
+    if (cs_param) memcpy(mem + cs_param, mem + cpu.a[0] + PB_CS_PARAM, CS_PARAM_SIZE);
+}
+void ppc_custom_KillIO(void) { driver_call(t_KillIO, 0, 0); }
 
 static uint32_t pascal_to_c_string_in_place(uint32_t s) {
     uint32_t length = s ? RD8(s) : 0;

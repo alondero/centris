@@ -717,6 +717,18 @@ static void test_param_block_imports(void) {
     CHECK_EQ(completed_param_block, pb);
     CHECK_EQ((int32_t)CALL("Control", 5u, 1u, 0u), controlErr);
 
+    enum { statusErr = -18, ioRefNum = 24, csCode = 26, csParam = 28, CS_PARAM_BYTES = 22 };
+    uint32_t parameters = mm_new_ptr(CS_PARAM_BYTES);
+    for (uint32_t i = 0; i < CS_PARAM_BYTES; i++) WR8(parameters + i, 0x40 + i);
+    CHECK_EQ((int32_t)CALL("Control", (uint32_t)-6, 0x21u, parameters), controlErr);
+    CHECK_EQ((int16_t)RD16(cpu.a[0] + ioRefNum), -6);
+    CHECK_EQ(RD16(cpu.a[0] + csCode), 0x21);
+    CHECK(!memcmp(mem + cpu.a[0] + csParam, mem + parameters, CS_PARAM_BYTES));
+    CHECK_EQ((int32_t)CALL("Status", (uint32_t)-7, 0x22u, parameters), statusErr);
+    CHECK_EQ((int16_t)RD16(cpu.a[0] + ioRefNum), -7);
+    CHECK_EQ(RD16(cpu.a[0] + csCode), 0x22);
+    CHECK_EQ(RD8(parameters + CS_PARAM_BYTES - 1), 0x40 + CS_PARAM_BYTES - 1);
+
     enum { TWO_WORDS_TO_LONG = 3 << 4 | 2 << 6 | 2 << 8 };
     CHECK_EQ(CALL("CallUniversalProc", routine_descriptor(SUM_CODE), TWO_WORDS_TO_LONG, 30u, 12u), 42);
     CHECK_EQ(received_words[0], 30);
