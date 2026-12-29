@@ -457,6 +457,12 @@ static uint32_t spec_of(const char *name) {
     return spec;
 }
 
+static uint32_t alias_of_path(const char *path, uint32_t alias_out) {
+    D(0) = 9;
+    CHECK_EQ(call_trap(0xA823, 'W', "WLLLL", (uint32_t)strlen(path), pstring(path) + 1, 0, 0, alias_out), noErr);
+    return RD32(alias_out);
+}
+
 static void test_aliases(void) {
     uint32_t created = mm_new_ptr(4), out = mm_new_ptr(4), flag = mm_new_ptr(2), alias_out = mm_new_ptr(4);
     uint32_t folder = spec_of("saved"), found = mm_new_ptr(70), text = mm_new_ptr(256);
@@ -516,6 +522,29 @@ static void test_aliases(void) {
     CHECK_EQ(alias_call(7, "LWL", RD32(alias_out), (uint32_t)-1, text, 0), noErr);
     CHECK_TEXT(text, "Elsewhere");
     CHECK_EQ(alias_call(3, "LLLL", 0, RD32(alias_out), found, flag), (uint32_t)dirNFErr);
+
+    alias = alias_of_path("Elsewhere:outer:inner:", alias_out);
+    CHECK_EQ(alias_call(7, "LWL", alias, 0, text, 0), noErr);
+    CHECK_TEXT(text, "inner");
+    CHECK_EQ(alias_call(7, "LWL", alias, 1, text, 0), noErr);
+    CHECK_TEXT(text, "outer");
+    CHECK_EQ(alias_call(7, "LWL", alias, 2, text, 0), noErr);
+    CHECK_TEXT(text, "Elsewhere");
+    alias = alias_of_path("Elsewhere:", alias_out);
+    CHECK_EQ(alias_call(7, "LWL", alias, 0, text, 0), noErr);
+    CHECK_TEXT(text, "Elsewhere");
+    CHECK_EQ(alias_call(2, "LLL", 0, folder, alias_out, 0), noErr);
+    CHECK_EQ(alias_call(7, "LWL", RD32(alias_out), (uint32_t)-1, text, 0), noErr);
+    char volume[28], path[64];
+    pstr_to_c(text, volume, sizeof volume);
+    snprintf(path, sizeof path, "%s:saved:", volume);
+    alias = alias_of_path(path, alias_out);
+    memset(mem + found, 0, 70);
+    CHECK_EQ(alias_call(3, "LLLL", 0, alias, found, flag), noErr);
+    CHECK(text_is(found + 6, "\005saved"));
+    alias = alias_of_path("Elsewhere:saved:", alias_out);
+    CHECK_EQ(alias_call(3, "LLLL", spec_of("other"), alias, found, flag), noErr);
+    CHECK(text_is(found + 6, "\005saved"));
 }
 
 static int os_dispatch(int selector, const char *sig, uint32_t a, uint32_t b) {

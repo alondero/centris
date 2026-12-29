@@ -32,6 +32,7 @@ static uint32_t find_tag(uint32_t alias, int tag, int *length) {
 
 static void path_part(const char *path, int from_end, char *out, size_t size) {
     int end = (int)strlen(path), start;
+    if (end && path[end - 1] == ':') end--;
     for (;; from_end--) {
         for (start = end; start > 0 && path[start - 1] != ':'; start--) {}
         if (!from_end || !start) break;
