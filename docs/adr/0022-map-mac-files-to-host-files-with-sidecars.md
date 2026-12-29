@@ -19,6 +19,7 @@ The data fork is an ordinary host file. The resource fork and Finder data live i
 - `path_clean_copy` (`runtime/file.c`): Host paths arriving from native dialogs or game hooks may mix separators. Normalise the separators before comparing paths or using one as an ID-cache key.
 - `resolve_existing` (`runtime/file.c`): Resolve an existing host path component by component, matching case like HFS.
 - `open_fork` (`runtime/file.c`): Opening a second access path for exclusive write or an already-written fork fails with opWrErr, returning the existing reference as System 7 does.
+- `sharing_error` (`runtime/file.c`): The deny modes of PBHOpenDeny and PBHOpenRFDeny hold against every other access path to the same fork, and a conflict fails with afpDenyConflict. An ordinary open that a deny mode forbids fails with permErr. An ordinary open that can write, other than a shared one, counts as denying writes to a deny-mode open.
 - `open_fork` (`runtime/file.c`): A missing sidecar is a virtual empty resource fork; the first write creates it.
 - `stream_direction` (`runtime/file.c`): C update streams need a positioning operation when input changes to output, and a flush plus positioning when output changes to input. The Mac File Manager has no such rule, so keep the direction of the last operation and insert the required transition here.
 - `do_mount_volume` (`runtime/file.c`): Mounting an unknown volume name maps a host directory of that name under the data folder, when there is one.

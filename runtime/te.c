@@ -449,17 +449,30 @@ void t_TEGetText(uint32_t op) {
     ret_l(RD32(tp(h) + TE_HTEXT));
 }
 
-void t_TEInsert(uint32_t op) {
-    (void)op;
-    uint32_t h = pop_l();
-    int32_t len = (int32_t)pop_l();
-    uint32_t text = pop_l();
+static void insert_before_selection(uint32_t h, uint32_t text, int32_t len) {
     int a, b;
     sel_bounds(h, &a, &b);
     uint8_t *buf = (uint8_t *)malloc(len + 1);
     memcpy(buf, mem + text, len);
     replace_range(h, a, a, buf, len);
     free(buf);
+}
+
+void t_TEInsert(uint32_t op) {
+    (void)op;
+    uint32_t h = pop_l();
+    int32_t len = (int32_t)pop_l();
+    uint32_t text = pop_l();
+    insert_before_selection(h, text, len);
+}
+
+void t_TEStyleInsert(uint32_t op) {
+    (void)op;
+    uint32_t h = pop_l();
+    pop_l();
+    int32_t len = (int32_t)pop_l();
+    uint32_t text = pop_l();
+    if (len > 0 && text) insert_before_selection(h, text, len);
 }
 
 enum { doFont = 1, doFace = 2, doSize = 4 };
@@ -531,21 +544,7 @@ void t_TEDispatch(uint32_t op) {
         ret_l(scrap);
         break;
     }
-    case 7: { /* TEStyleInsert */
-        uint32_t h = pop_l();
-        pop_l();
-        int32_t len = (int32_t)pop_l();
-        uint32_t text = pop_l();
-        if (len > 0 && text) {
-            int a, b;
-            sel_bounds(h, &a, &b);
-            uint8_t *buf = (uint8_t *)malloc(len + 1);
-            memcpy(buf, mem + text, len);
-            replace_range(h, a, b, buf, len);
-            free(buf);
-        }
-        break;
-    }
+    case 7: t_TEStyleInsert(op); break;
     case 8: { /* TEGetPoint */
         uint32_t h = pop_l();
         int pos = (int16_t)pop_w();

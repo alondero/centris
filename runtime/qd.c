@@ -527,8 +527,12 @@ void ctx_put_bit(DrawCtx *c, int x, int y, int bit, int mode) {
     int dither = 0, hilite = 0;
     int m = decode_mode(mode, &dither, &hilite);
     (void)dither;
+    if (m == 49) {
+        if (!bit || ((x + y) & 1)) return;
+        m = 1;
+    }
     if (s->depth <= 1) {
-        if (hilite || m == 49) m = 2;
+        if (hilite) m = 2;
         else if (m >= 32 && m <= 39) m = arith_revert_1bit(m);
         if (m >= 8 && m <= 15) m -= 8;
         switch (m & 7) {
@@ -545,13 +549,6 @@ void ctx_put_bit(DrawCtx *c, int x, int y, int bit, int mode) {
     }
     if (hilite) {
         if (bit) swap_hilite(c, px, py);
-        return;
-    }
-    if (m == 49) {
-        if (bit && (((x + y) & 1) == 0)) {
-            uint32_t d = raw_to_rgb(s, surf_get_raw(s, px, py));
-            put_rgb_raw(c, px, py, source_mode_rgb(c, 1, c->fg, d));
-        }
         return;
     }
     if (m == 36) { if (bit && c->fg != c->bk) put_rgb_raw(c, px, py, c->fg); return; }
@@ -3337,6 +3334,8 @@ void qd_pict_text_word(int op, int value) { if (picrec_active) picrec_word(op, v
 void qd_pict_text_byte(int op, int value) { if (picrec_active) picrec_byte(op, value); }
 void qd_pict_text_long(int op, uint32_t value) { if (picrec_active) picrec_long(op, value); }
 
+#define ARROW_BELOW_THE_PORT 108u
+
 void t_InitGraf(uint32_t op) {
     (void)op;
     uint32_t g = pop_l();
@@ -3351,6 +3350,7 @@ void t_InitGraf(uint32_t op) {
         {0x77, 0xDD, 0x77, 0xDD, 0x77, 0xDD, 0x77, 0xDD}};
     for (int k = 0; k < 5; k++)
         for (int i = 0; i < 8; i++) WR8(g - 8 * (k + 1) + i, pats[k][i]);
+    qd_write_arrow_cursor(g - ARROW_BELOW_THE_PORT);
     qd_init_lowmem_colors();
     if (!(RD16(LM_HiliteRGB) | RD16(LM_HiliteRGB + 2) | RD16(LM_HiliteRGB + 4))) {
         WR16(LM_HiliteRGB, 0xFFFF);

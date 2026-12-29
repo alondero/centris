@@ -28,6 +28,11 @@ typedef struct WaveChunk {
 #endif
 
 typedef struct {
+    uint32_t rate;
+    int channels, bits;
+} WaveFormat;
+
+typedef struct {
     uint32_t chan;           /* SndChannel pointer in 68k memory */
     uint32_t user_routine;
     int dev;
@@ -43,7 +48,7 @@ typedef struct {
     int npending;
     uint32_t dbl;            /* SndDoubleBufferHeader being played, or 0 */
     int dbl_next;            /* which of its two buffers comes next */
-    uint32_t dbl_rate;
+    WaveFormat dbl_format;
     uint64_t dbl_due_us;     /* headless or no audio device: when the current buffer ends */
 } Chan;
 
@@ -56,7 +61,7 @@ typedef struct {
 #else
     SDL_AudioDeviceID dev;
 #endif
-    uint32_t rate;
+    WaveFormat format;
     int inuse;
 } WaveDevice;
 
@@ -71,11 +76,17 @@ static int wave_open(const WaveDevice *wd) {
 #endif
 }
 
-static int acquire_wave_device(uint32_t rate) {
+static uint32_t frame_bytes(WaveFormat f) { return (uint32_t)(f.channels * f.bits / 8); }
+
+static int same_format(WaveFormat a, WaveFormat b) {
+    return a.rate == b.rate && a.channels == b.channels && a.bits == b.bits;
+}
+
+static int acquire_wave_device(WaveFormat format) {
     int empty = -1, reusable = -1;
     for (int i = 0; i < MAXWAVEDEV; i++) {
         if (wave_devs[i].inuse) continue;
-        if (wave_open(&wave_devs[i]) && wave_devs[i].rate == rate) {
+        if (wave_open(&wave_devs[i]) && same_format(wave_devs[i].format, format)) {
             wave_devs[i].inuse = 1;
             return i;
         }
@@ -87,7 +98,8 @@ static int acquire_wave_device(uint32_t rate) {
 #ifdef _WIN32
     if (wave_devs[slot].wo) waveOutClose(wave_devs[slot].wo);
     wave_devs[slot].wo = NULL;
-    WAVEFORMATEX fmt = {WAVE_FORMAT_PCM, 1, rate, rate, 1, 8, 0};
+    WAVEFORMATEX fmt = {WAVE_FORMAT_PCM, (WORD)format.channels, format.rate, format.rate * frame_bytes(format),
+                        (WORD)frame_bytes(format), (WORD)format.bits, 0};
     if (waveOutOpen(&wave_devs[slot].wo, WAVE_MAPPER, &fmt, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR) return -1;
 #else
     if (wave_devs[slot].dev) SDL_CloseAudioDevice(wave_devs[slot].dev);
@@ -95,9 +107,9 @@ static int acquire_wave_device(uint32_t rate) {
     if (!SDL_WasInit(SDL_INIT_AUDIO) && SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) return -1;
     SDL_AudioSpec want, got;
     SDL_zero(want);
-    want.freq = (int)rate;
-    want.format = AUDIO_U8;
-    want.channels = 1;
+    want.freq = (int)format.rate;
+    want.format = format.bits == 16 ? AUDIO_S16SYS : AUDIO_U8;
+    want.channels = (Uint8)format.channels;
     want.samples = 512;
     want.callback = NULL;
     SDL_AudioDeviceID dev = SDL_OpenAudioDevice(NULL, 0, &want, &got, 0);
@@ -105,7 +117,7 @@ static int acquire_wave_device(uint32_t rate) {
     SDL_PauseAudioDevice(dev, 0);
     wave_devs[slot].dev = dev;
 #endif
-    wave_devs[slot].rate = rate;
+    wave_devs[slot].format = format;
     wave_devs[slot].inuse = 1;
     return slot;
 }
@@ -216,7 +228,7 @@ static void start(Chan *c, uint32_t header, uint32_t samples, uint32_t available
     if (rt_trace_traps) rt_log("sound start samples=%u rate=%u ticks=%u", n, rate, duration);
     if (plat_headless) return;
     rt_lag("snd acquire before");
-    c->dev = acquire_wave_device(rate);
+    c->dev = acquire_wave_device((WaveFormat){rate, 1, 8});
     rt_lag("snd acquire dev=%d", c->dev);
     if (c->dev < 0) return;
     c->pcm = (uint8_t *)malloc(n ? n : 1);
@@ -281,32 +293,37 @@ static void run_callback(Chan *c, const uint8_t cmd[8]) {
     guest_state_restore(saved);
 }
 
-static uint8_t dbl_sample(uint32_t frame, int channels, int bytes) {
-    int32_t sum = 0;
-    for (int i = 0; i < channels; i++)
-        sum += bytes == 2 ? ((int16_t)RD16(frame + 2 * i) >> 8) + 128 : (int32_t)RD8(frame + i);
-    return (uint8_t)(sum / channels);
+static void copy_samples_to_host(uint8_t *out, uint32_t samples, uint32_t bytes, int bits) {
+    if (bits == 8) {
+        memcpy(out, mem + samples, bytes);
+        return;
+    }
+    for (uint32_t i = 0; i + 1 < bytes; i += 2) {
+        uint16_t sample = (uint16_t)RD16(samples + i);
+        memcpy(out + i, &sample, sizeof sample);
+    }
 }
 
 static void dbl_play(Chan *c, uint32_t buf, uint32_t frames) {
-    c->dbl_due_us += (uint64_t)frames * 1000000 / c->dbl_rate;
-    c->done_tick = plat_ticks() + frames * 60 / c->dbl_rate + 1;
+    c->dbl_due_us += (uint64_t)frames * 1000000 / c->dbl_format.rate;
+    c->done_tick = plat_ticks() + frames * 60 / c->dbl_format.rate + 1;
     if (plat_headless || c->dev < 0 || !frames) return;
-    int channels = (int)RD16(c->dbl + DBH_CHANNELS), bytes = RD16(c->dbl + DBH_SAMPLE_SIZE) / 8;
+    uint32_t samples = (buf + DB_DATA) & ADDR_MASK, frame = frame_bytes(c->dbl_format);
+    uint32_t available = (ADDR_MASK + 1 - samples) / frame;
+    uint32_t bytes = (frames < available ? frames : available) * frame;
 #ifdef _WIN32
-    WaveChunk *k = (WaveChunk *)calloc(1, sizeof *k + frames);
+    WaveChunk *k = (WaveChunk *)calloc(1, sizeof *k + bytes);
     if (!k) return;
     uint8_t *out = k->data;
 #else
-    uint8_t *out = (uint8_t *)malloc(frames);
+    uint8_t *out = (uint8_t *)malloc(bytes);
     if (!out) return;
 #endif
-    for (uint32_t i = 0; i < frames; i++)
-        out[i] = dbl_sample(buf + DB_DATA + i * (uint32_t)(channels * bytes), channels, bytes);
+    copy_samples_to_host(out, samples, bytes, c->dbl_format.bits);
 #ifdef _WIN32
     HWAVEOUT wo = wave_devs[c->dev].wo;
     k->hdr.lpData = (LPSTR)k->data;
-    k->hdr.dwBufferLength = frames;
+    k->hdr.dwBufferLength = bytes;
     if (waveOutPrepareHeader(wo, &k->hdr, sizeof k->hdr) != MMSYSERR_NOERROR) {
         free(k);
         return;
@@ -320,7 +337,7 @@ static void dbl_play(Chan *c, uint32_t buf, uint32_t frames) {
     while (*tail) tail = &(*tail)->next;
     *tail = k;
 #else
-    SDL_QueueAudio(wave_devs[c->dev].dev, out, (Uint32)frames);
+    SDL_QueueAudio(wave_devs[c->dev].dev, out, bytes);
     free(out);
 #endif
 }
@@ -332,7 +349,7 @@ static int dbl_wants_more(Chan *c) {
 #else
     uint32_t queued = SDL_GetQueuedAudioSize(wave_devs[c->dev].dev);
 #endif
-    return queued < c->dbl_rate * DBL_QUEUE_MS / 1000;
+    return queued < c->dbl_format.rate * DBL_QUEUE_MS / 1000 * frame_bytes(c->dbl_format);
 }
 
 static void dbl_service(Chan *c) {
@@ -363,10 +380,10 @@ static int dbl_start(Chan *c, uint32_t header) {
     if (RD16(header + DBH_COMPRESSION) || channels < 1 || channels > 2 || (bits != 8 && bits != 16))
         return -206; /* badFormat */
     stop(c);
-    c->dbl_rate = RD16(header + DBH_RATE);
-    if (c->dbl_rate < 1000) c->dbl_rate = 22254;
-    if (rt_trace_traps) rt_log("sound double buffer channels=%d bits=%d rate=%u", channels, bits, c->dbl_rate);
-    if (!plat_headless) c->dev = acquire_wave_device(c->dbl_rate);
+    uint32_t rate = RD16(header + DBH_RATE);
+    c->dbl_format = (WaveFormat){rate < 1000 ? 22254 : rate, channels, bits};
+    if (rt_trace_traps) rt_log("sound double buffer channels=%d bits=%d rate=%u", channels, bits, c->dbl_format.rate);
+    if (!plat_headless) c->dev = acquire_wave_device(c->dbl_format);
     c->dbl = header;
     c->dbl_next = 0;
     c->dbl_due_us = plat_microseconds();
