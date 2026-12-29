@@ -2175,6 +2175,16 @@ static void check_std_cursor(uint32_t stdh, uint32_t curh, uint32_t arrow) {
     CHECK(shot.v >= 0 && shot.v < 16 && shot.h >= 0 && shot.h < 16);
 }
 
+static void check_program_arrow(void) {
+    uint32_t arrow = RD32(LAYOUT_A5) - 108;
+    CHECK_EQ(RD16(arrow), 0x0000);
+    CHECK_EQ(RD16(arrow + 2), 0x4000);
+    CHECK_EQ(RD16(arrow + 32), 0xC000);
+    CHECK_EQ(RD16(arrow + 34), 0xE000);
+    CHECK_EQ(RD32(arrow + 64), 0x00010001);
+    for (int i = 0; i < 8; i++) CHECK_EQ(RD8(arrow + 68 + i), i % 2 ? 0xDD : 0x77);
+}
+
 static void test_cursors(void) {
     Point m = plat_mouse();
     CHECK_EQ(m.v, 300);
@@ -2249,6 +2259,14 @@ static void test_cursors(void) {
     CHECK(hot.v == 3 && hot.h == 5);
     r = rd_rect(LM_CrsrRect);
     CHECK(r.top == 297 && r.left == 395 && r.bottom == 313 && r.right == 411);
+
+    uint32_t program_arrow = RD32(LAYOUT_A5) - 108;
+    check_program_arrow();
+    call_trap(0xA851, 'V', "L", program_arrow);
+    r = rd_rect(LM_CrsrRect);
+    CHECK(r.top == 299 && r.left == 399 && r.bottom == 315 && r.right == 415);
+    CHECK(memcmp(mem + deref(RD32(LM_TheCrsr)), mem + deref(arrow), 68) == 0);
+    call_trap(0xA851, 'V', "L", cdata);
 
     uint32_t cc_hot = mm_new_handle(88);
     memset(mem + deref(cc_hot), 0, 88);
@@ -3485,6 +3503,9 @@ static void ppc_test_cursors(void) {
     CHECK_EQ(RD16(cp + 34), 0xE000u);
     Point hot = rd_pt(cp + 64);
     CHECK(hot.v == 1 && hot.h == 1);
+    check_program_arrow();
+    import_call("SetCursor", 'V', "L", RD32(LAYOUT_A5) - 108);
+    CHECK_EQ(RD16(deref(RD32(LM_TheCrsr)) + 32), 0xC000u);
     uint32_t arrow = import_call("GetCursor", 'L', "W", 128);
     CHECK(arrow != 0 && arrow != curh);
     CHECK_EQ(RD16(deref(arrow)), 0x0000u);

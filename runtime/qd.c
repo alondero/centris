@@ -3338,6 +3338,8 @@ void qd_pict_text_word(int op, int value) { if (picrec_active) picrec_word(op, v
 void qd_pict_text_byte(int op, int value) { if (picrec_active) picrec_byte(op, value); }
 void qd_pict_text_long(int op, uint32_t value) { if (picrec_active) picrec_long(op, value); }
 
+#define ARROW_BELOW_THE_PORT 108u
+
 void t_InitGraf(uint32_t op) {
     (void)op;
     uint32_t g = pop_l();
@@ -3352,6 +3354,7 @@ void t_InitGraf(uint32_t op) {
         {0x77, 0xDD, 0x77, 0xDD, 0x77, 0xDD, 0x77, 0xDD}};
     for (int k = 0; k < 5; k++)
         for (int i = 0; i < 8; i++) WR8(g - 8 * (k + 1) + i, pats[k][i]);
+    qd_write_arrow_cursor(g - ARROW_BELOW_THE_PORT);
     qd_init_lowmem_colors();
     if (!(RD16(LM_HiliteRGB) | RD16(LM_HiliteRGB + 2) | RD16(LM_HiliteRGB + 4))) {
         WR16(LM_HiliteRGB, 0xFFFF);
