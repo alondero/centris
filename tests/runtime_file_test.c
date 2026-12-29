@@ -1942,6 +1942,21 @@ static void test_file_ids_run_out(const char *dir) {
     CHECK_EQ(RD32(pb + 54), 0u);
 }
 
+static void test_empty_ranges(void) {
+    uint32_t dir_id = make_folder(2, "EmptyRanges");
+    make_file(dir_id, "Shared", "0123456789");
+    int16_t mine = open_path(dir_id, "Shared", fsRdWrShPerm);
+    int16_t theirs = open_path(dir_id, "Shared", fsRdWrShPerm);
+    CHECK_EQ(range_call(selUnlockRange, mine, fromStart, 4, 0), afpRangeNotLocked);
+    CHECK_EQ(range_call(selLockRange, mine, fromStart, 4, 0), noErr);
+    CHECK_EQ(range_call(selLockRange, theirs, fromStart, 2, 4), noErr);
+    CHECK_EQ(range_call(selLockRange, mine, fromStart, 3, 0), noErr);
+    CHECK_EQ(range_call(selUnlockRange, mine, fromStart, 4, 0), noErr);
+    CHECK_EQ(range_call(selUnlockRange, mine, fromStart, 4, 0), afpRangeNotLocked);
+    close_path(mine);
+    close_path(theirs);
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
         fprintf(stderr, "file tests: need a temporary directory\n");
@@ -1968,6 +1983,7 @@ int main(int argc, char **argv) {
     test_large_folder_entries();
     test_file_ids_stay_unique(argv[1]);
     test_file_ids_run_out(argv[1]);
+    test_empty_ranges();
 #if RT_CPU_PPC
     test_ppc_imports(argv[1]);
 #endif

@@ -1028,9 +1028,10 @@ static int shares_fork(const HostFile *f, int16_t ref) {
 }
 
 static const RangeLock *overlapping_lock(const HostFile *f, int64_t start, int64_t end, int own) {
+    if (start == end) return NULL;
     for (int i = 0; i < MAX_RANGE_LOCKS; i++) {
         const RangeLock *l = &range_locks[i];
-        if (!l->used || start >= l->end || end <= l->start) continue;
+        if (!l->used || l->start == l->end || start >= l->end || end <= l->start) continue;
         if (own ? l->ref == f->ref : l->ref != f->ref && shares_fork(f, l->ref)) return l;
     }
     return NULL;
@@ -1207,7 +1208,7 @@ static int16_t do_get_fpos(HostFile *f, int32_t *posp) {
 
 static int16_t range_from_pb(HostFile *f, uint32_t pb, int64_t *start, int64_t *end) {
     int32_t offset = (int32_t)RD32(pb + IO_POSOFFSET), count = (int32_t)RD32(pb + IO_REQCOUNT), eof = 0;
-    if (count == 0 || count < -1) return paramErr;
+    if (count < -1) return paramErr;
     switch (RD16(pb + IO_POSMODE) & 3) {
     case 0: *start = do_tell(f); break;
     case 1: *start = offset; break;
