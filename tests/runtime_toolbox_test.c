@@ -310,7 +310,7 @@ static void test_strings(void) {
 enum { KCHR_BYTES = 260 + 2 * 128 + 2 + 4 + 2 * 2 + 2, SHIFT_MODIFIER = 2, KEY_A = 0, KEY_ACUTE = 7, KEY_X = 9 };
 
 static uint32_t make_kchr(void) {
-    static const uint8_t acute[] = { 0, 1, 0, KEY_ACUTE, 0, 2, 'a', 0x87, 'e', 0x8E, 0xAB, 0xAB };
+    static const uint8_t acute[] = { 0, 1, 0, KEY_ACUTE, 0, 2, 'a', 0x87, 'e', 0x8E, 0, 0xAB };
     uint32_t k = mm_new_ptr(KCHR_BYTES);
     memset(mem + k, 0, KCHR_BYTES);
     WR8(k + 2 + SHIFT_MODIFIER, 1);
@@ -569,6 +569,12 @@ static void test_drawing_helpers(void) {
     CHECK_EQ(call_trap(0xA8BC, 'L', "W", 45), (uint32_t)-65536);
     CHECK_EQ(call_trap(0xA8BC, 'L', "W", 135), 65536);
     CHECK_EQ(call_trap(0xA8BC, 'L', "W", 0), 0);
+    CHECK((int32_t)call_trap(0xA8BC, 'L', "W", 89) < -57 * 65536);
+    CHECK((int32_t)call_trap(0xA8BC, 'L', "W", 90) < (int32_t)call_trap(0xA8BC, 'L', "W", 89));
+    CHECK((int32_t)call_trap(0xA8BC, 'L', "W", 91) > 57 * 65536);
+    CHECK_EQ(call_trap(0xA8BC, 'L', "W", (uint32_t)-90), call_trap(0xA8BC, 'L', "W", 90));
+    for (uint32_t angle = 1; angle < 180; angle++)
+        CHECK_EQ(call_trap(0xA8C4, 'W', "L", call_trap(0xA8BC, 'L', "W", angle)), angle);
     call_trap(0xA814, 'V', "B", 1);
 }
 

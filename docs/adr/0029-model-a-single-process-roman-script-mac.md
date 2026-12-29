@@ -27,7 +27,8 @@ The runtime reports one process and one script, and keeps the parts of each reco
 - `rt_shut_down` (`runtime/misc.c`): Shutting down or restarting the Mac ends the program, after the shutdown procedures it installed. They run before the drivers close, before the volumes are unmounted and at the end, each only once and with the phase in D0. A procedure that names an earlier phase and also power-off or restart runs in the earlier phase, and only for that ending.
 - `t_Launch` (`runtime/misc.c`): No other program can be started. A program that wants to go on afterwards gets `fnfErr`; one that would have been replaced ends.
 - `t_SlotManager`, `adb_no_device` (`runtime/misc.c`): There are no slots and no ADB devices to find, and the calls say so.
-- `translate_key` (`runtime/misc.c`): The state that KeyTrans keeps between calls is the offset of the pending dead key in the `KCHR`. Programs only compare it with 0. A key-up leaves it alone.
+- `translate_key` (`runtime/misc.c`): The state that KeyTrans keeps between calls is the offset of the pending dead key in the `KCHR`. Programs only compare it with 0. A key-up leaves it alone. The no-match character is a word at the end of the record. The layouts in use hold 0 in its first byte, so the character is taken from the second.
+- `t_SlopeFromAngle` (`runtime/qd.c`): Slopes are horizontal over vertical change with v growing downwards, so they fall from 0 to -1 at 45 degrees and on towards minus infinity. 90 degrees answers the most negative number, as the end of that range.
 
 ## Consequences
 
