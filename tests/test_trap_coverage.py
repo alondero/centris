@@ -83,7 +83,7 @@ TRAPS_WITHOUT_A_HANDLER = {
     "still to be written": """
         AddComp AddReference ControlDispatch DTInstall DeferUserFn DelComp DelMCEntries DispMCInfo DragTheRgn
         GestaltValueDispatch GetAuxCtl GetMCEntry GetMCInfo IconDispatch MemoryDispatch MenuDispatch Pack10
-        Pack12 Pack14 ProtectEntry RestoreEntries RmveReference RsrcMapEntry SaveEntries SetClientID SetCtlColor
+        Pack14 RestoreEntries RmveReference RsrcMapEntry SaveEntries SetClientID SetCtlColor
         SetDeskCPat SetMCEntries SetMCInfo SetWinColor Translate24To32
     """,
 }

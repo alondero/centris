@@ -5861,6 +5861,7 @@ void t_Color2Index(uint32_t op) {
 void t_AddSearch(uint32_t op) { (void)op; pop_l(); }
 void t_DelSearch(uint32_t op) { (void)op; pop_l(); }
 void t_ReserveEntry(uint32_t op) { (void)op; pop_w(); pop_w(); }
+void t_ProtectEntry(uint32_t op) { (void)op; pop_w(); pop_w(); }
 void t_Index2Color(uint32_t op) {
     (void)op;
     uint32_t cp = pop_l();
@@ -7690,6 +7691,7 @@ void qd_register(void) {
     TB(0xAA38, t_UpdatePixMap);
     TB(0xAA3A, t_AddSearch);
     TB(0xAA4C, t_DelSearch);
+    TB(0xAA3D, t_ProtectEntry);
     TB(0xAA3E, t_ReserveEntry);
     TB(0xAA3F, t_SetEntries);
     TB(0xAA40, t_QDError);

@@ -32,6 +32,7 @@ extern void t_GetToolTrapAddress(uint32_t);
 extern void t_Delay(uint32_t);
 extern void t_FlushEvents(uint32_t);
 extern uint32_t fixmath_x2fix(long double x);
+extern uint16_t fix_to_small_fract(uint32_t fixed);
 extern uint32_t fixmath_x2frac(long double x);
 
 
@@ -335,6 +336,8 @@ void ppc_custom_StdFilterProc(void) {
 }
 void ppc_custom_ShutDwnPower(void) { rt_shut_down(0); }
 void ppc_custom_ShutDwnStart(void) { rt_shut_down(1); }
+void ppc_custom_Fix2SmallFract(void) { ppc.r[3] = fix_to_small_fract(ppc.r[3]); }
+void ppc_custom_SmallFract2Fix(void) { ppc.r[3] &= 0xFFFF; }
 void ppc_custom_UpperString(void) { rt_text_case(ppc_arg(0) + 1, RD8(ppc_arg(0)), 1, !(ppc_arg(1) & 0xFF)); }
 
 void ppc_custom_IUDatePString(void) {

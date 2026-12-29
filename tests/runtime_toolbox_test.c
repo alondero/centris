@@ -33,7 +33,8 @@ const uint8_t rt_rsrc_fork_end[] = {0};
 
 #if RT_CPU_PPC
 const uint32_t rt_toc_base = 0;
-const char *const rt_import_names[] = {"KeyTranslate", "Microseconds", "DateToSeconds", "UpperString", "ReadPartialResource"};
+const char *const rt_import_names[] = {"KeyTranslate", "Microseconds", "DateToSeconds", "UpperString", "ReadPartialResource",
+                                      "ProtectEntry", "RGB2HSL", "HSL2RGB", "Fix2SmallFract", "GetColor"};
 const int rt_import_count = (int)(sizeof rt_import_names / sizeof rt_import_names[0]);
 #else
 const CodeModule rt_modules[] = {{0}};
@@ -437,6 +438,65 @@ static uint32_t notification(uint32_t response) {
     return request;
 }
 
+enum { cmyToRgb = 3, rgbToCmy, hslToRgb, rgbToHsl, hsvToRgb, rgbToHsv, getColor };
+
+static uint32_t new_color(uint16_t a, uint16_t b, uint16_t c) {
+    uint32_t p = mm_new_ptr(6);
+    WR16(p, a);
+    WR16(p + 2, b);
+    WR16(p + 4, c);
+    return p;
+}
+
+static void check_color(int line, uint32_t p, int a, int b, int c) {
+    int expected[] = { a, b, c };
+    for (int i = 0; i < 3; i++) {
+        int off = abs((int)RD16(p + 2 * i) - expected[i]);
+        if (off <= 1) continue;
+        fprintf(stderr, "FAIL line %d: part %d is %04X, expected %04X\n", line, i, RD16(p + 2 * i), expected[i]);
+        failures++;
+    }
+}
+#define CHECK_COLOR(p, a, b, c) check_color(__LINE__, p, a, b, c)
+
+static void convert_color(int selector, uint32_t from, uint32_t to) { call_trap(0xA82E, 'V', "LLW", from, to, selector); }
+
+static void test_color_picker_package(void) {
+    uint32_t out = new_color(0, 0, 0), pure_blue = new_color(0, 0, 0xFFFF), grey = new_color(0x8000, 0x8000, 0x8000);
+    convert_color(rgbToHsl, pure_blue, out);
+    CHECK_COLOR(out, 0xAAAA, 0xFFFF, 0x7FFF);
+    convert_color(rgbToHsv, pure_blue, out);
+    CHECK_COLOR(out, 0xAAAA, 0xFFFF, 0xFFFF);
+    convert_color(rgbToHsl, grey, out);
+    CHECK_COLOR(out, 0, 0, 0x8000);
+    convert_color(rgbToCmy, new_color(0xFFFF, 0x1234, 0), out);
+    CHECK_COLOR(out, 0, 0xEDCB, 0xFFFF);
+    convert_color(cmyToRgb, out, out);
+    CHECK_COLOR(out, 0xFFFF, 0x1234, 0);
+    static const uint16_t samples[][3] = {
+        { 0xFFFF, 0, 0 }, { 0, 0xFFFF, 0 }, { 0xFFFF, 0x2000, 0x3000 }, { 0x1000, 0x9000, 0x4000 },
+        { 0x1234, 0x1234, 0x9999 }, { 0, 0, 0 }, { 0xFFFF, 0xFFFF, 0xFFFF },
+    };
+    for (unsigned i = 0; i < sizeof samples / sizeof samples[0]; i++) {
+        uint32_t rgb = new_color(samples[i][0], samples[i][1], samples[i][2]);
+        for (int to = rgbToHsl; to <= rgbToHsv; to += rgbToHsv - rgbToHsl) {
+            convert_color(to, rgb, out);
+            convert_color(to - 1, out, out);
+            for (int part = 0; part < 3; part++) CHECK(abs((int)RD16(out + 2 * part) - samples[i][part]) <= 8);
+        }
+    }
+    CHECK_EQ(call_trap(0xA82E, 'W', "LW", 0x8000, 1), 0x8000);
+    CHECK_EQ(call_trap(0xA82E, 'W', "LW", 0x10000, 1), 0xFFFF);
+    CHECK_EQ(call_trap(0xA82E, 'L', "WW", 0xC000, 2), 0xC000);
+    CHECK_EQ(call_trap(0xA82E, 'B', "LLLLW", 0, pstring("Pick"), grey, out, getColor), 0);
+    CHECK_COLOR(out, 0x8000, 0x8000, 0x8000);
+}
+
+static void test_protect_entry(void) {
+    call_trap(0xAA3D, 'V', "WB", 3, 1);
+    call_trap(0xAA3D, 'V', "WB", 3, 0);
+}
+
 static void test_notifications(void) {
     uint32_t brief = notification(0xFFFFFFFFu), kept = notification(0), ev = mm_new_ptr(16);
     CHECK_EQ((int16_t)os_trap(0xA05E, kept, 0), noErr);
@@ -501,6 +561,14 @@ static void test_imports(void) {
     CHECK_EQ(RD32(seconds), 0);
     import("UpperString", name, 1, 0, 0);
     CHECK(text_is(name, "\004CAF\x83"));
+    uint32_t red = new_color(0xFFFF, 0, 0);
+    import("RGB2HSL", red, out, 0, 0);
+    CHECK_COLOR(out, 0, 0xFFFF, 0x7FFF);
+    import("HSL2RGB", out, out, 0, 0);
+    CHECK_COLOR(out, 0xFFFF, 0, 0);
+    CHECK_EQ(import("Fix2SmallFract", 0x9000, 0, 0, 0), 0x9000);
+    CHECK_EQ(import("GetColor", 0, name, red, out), 0);
+    import("ProtectEntry", 3, 1, 0, 0);
     import("ReadPartialResource", 0, 0, out, 1);
     CHECK_EQ(res_error(), resNotFound);
 }
@@ -529,6 +597,8 @@ int main(int argc, char **argv) {
     test_dialogs();
     test_drawing_helpers();
     test_copy_palette();
+    test_color_picker_package();
+    test_protect_entry();
     test_notifications();
     test_system_calls();
 #if RT_CPU_PPC

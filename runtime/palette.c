@@ -1,3 +1,4 @@
+#include <math.h>
 #include "palette.h"
 #include "wm.h"
 
@@ -681,7 +682,116 @@ void t_PaletteDispatch(uint32_t op) {
         rt_fatal("unsupported PaletteDispatch selector %08X", sel);
 }
 
+enum { MAX_SMALL_FRACT = 0xFFFF, WHOLE_TURN = 0x10000 };
+typedef struct { double a, b, c; } ColorParts;
+
+static ColorParts read_color(uint32_t p) {
+    return (ColorParts){ RD16(p) / (double)MAX_SMALL_FRACT, RD16(p + 2) / (double)MAX_SMALL_FRACT,
+                         RD16(p + 4) / (double)MAX_SMALL_FRACT };
+}
+static void write_fract(uint32_t p, double v) { WR16(p, (uint16_t)(v * MAX_SMALL_FRACT + 0.5)); }
+static void write_color(uint32_t p, double a, double b, double c) {
+    write_fract(p, a);
+    write_fract(p + 2, b);
+    write_fract(p + 4, c);
+}
+static double read_hue(uint32_t p) { return RD16(p) / (double)WHOLE_TURN; }
+static void write_hue(uint32_t p, double turn) { WR16(p, (uint16_t)(uint32_t)(turn * WHOLE_TURN)); }
+
+static double hue_of(ColorParts rgb, double most, double spread) {
+    if (spread <= 0) return 0;
+    double sixths = most == rgb.a   ? (rgb.b - rgb.c) / spread
+                    : most == rgb.b ? 2 + (rgb.c - rgb.a) / spread
+                                    : 4 + (rgb.a - rgb.b) / spread;
+    return (sixths < 0 ? sixths + 6 : sixths) / 6;
+}
+
+static double part_at_hue(double turn, double least, double most) {
+    if (turn < 0) turn += 1;
+    if (turn >= 1) turn -= 1;
+    double sixths = turn * 6;
+    if (sixths < 1) return least + (most - least) * sixths;
+    if (sixths < 3) return most;
+    if (sixths < 4) return least + (most - least) * (4 - sixths);
+    return least;
+}
+static void write_rgb_at_hue(uint32_t p, double turn, double least, double most) {
+    write_color(p, part_at_hue(turn + 1.0 / 3, least, most), part_at_hue(turn, least, most),
+                part_at_hue(turn - 1.0 / 3, least, most));
+}
+
+static uint32_t complement_of_color(void) {
+    uint32_t to = pop_l(), from = pop_l();
+    for (uint32_t i = 0; i < 6; i += 2) WR16(to + i, (uint16_t)~RD16(from + i));
+    return to;
+}
+void t_CMY2RGB(uint32_t op) { (void)op; complement_of_color(); }
+void t_RGB2CMY(uint32_t op) { (void)op; complement_of_color(); }
+
+void t_HSL2RGB(uint32_t op) {
+    (void)op;
+    uint32_t to = pop_l(), from = pop_l();
+    ColorParts hsl = read_color(from);
+    double half = hsl.b * (hsl.c < 0.5 ? hsl.c : 1 - hsl.c);
+    write_rgb_at_hue(to, read_hue(from), hsl.c - half, hsl.c + half);
+}
+
+void t_RGB2HSL(uint32_t op) {
+    (void)op;
+    uint32_t to = pop_l();
+    ColorParts rgb = read_color(pop_l());
+    double most = fmax(rgb.a, fmax(rgb.b, rgb.c)), least = fmin(rgb.a, fmin(rgb.b, rgb.c)), sum = most + least;
+    double spread = most - least, room = sum < 1 ? sum : 2 - sum;
+    write_color(to, 0, spread > 0 ? spread / room : 0, sum / 2);
+    write_hue(to, hue_of(rgb, most, spread));
+}
+
+void t_HSV2RGB(uint32_t op) {
+    (void)op;
+    uint32_t to = pop_l(), from = pop_l();
+    ColorParts hsv = read_color(from);
+    write_rgb_at_hue(to, read_hue(from), hsv.c * (1 - hsv.b), hsv.c);
+}
+
+void t_RGB2HSV(uint32_t op) {
+    (void)op;
+    uint32_t to = pop_l();
+    ColorParts rgb = read_color(pop_l());
+    double most = fmax(rgb.a, fmax(rgb.b, rgb.c)), spread = most - fmin(rgb.a, fmin(rgb.b, rgb.c));
+    write_color(to, 0, most > 0 ? spread / most : 0, most);
+    write_hue(to, hue_of(rgb, most, spread));
+}
+
+uint16_t fix_to_small_fract(uint32_t fixed) { return fixed > MAX_SMALL_FRACT ? MAX_SMALL_FRACT : (uint16_t)fixed; }
+
+void t_GetColor(uint32_t op) {
+    (void)op;
+    uint32_t out = pop_l(), in = pop_l();
+    pop_l();
+    pop_l();
+    rt_warn_once("GetColor", "there is no colour picker; GetColor answers as if it had been cancelled");
+    memmove(mem + out, mem + in, 6);
+    ret_bool(0);
+}
+
+void t_Pack12(uint32_t op) {
+    int selector = pop_w();
+    switch (selector) {
+    case 1: ret_w(fix_to_small_fract(pop_l())); break;
+    case 2: ret_l(pop_uw()); break;
+    case 3: t_CMY2RGB(op); break;
+    case 4: t_RGB2CMY(op); break;
+    case 5: t_HSL2RGB(op); break;
+    case 6: t_RGB2HSL(op); break;
+    case 7: t_HSV2RGB(op); break;
+    case 8: t_RGB2HSV(op); break;
+    case 9: t_GetColor(op); break;
+    default: rt_fatal("Pack12 selector %d: the size of its arguments is not known", selector);
+    }
+}
+
 void palette_register(void) {
+    TB(0xA82E, t_Pack12);
     TB(0xAA90, t_InitPalettes);
     TB(0xAA91, t_NewPalette);
     TB(0xAA92, t_GetNewPalette);
