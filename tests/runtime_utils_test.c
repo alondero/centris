@@ -66,6 +66,7 @@ const char *const rt_import_names[] = {
     "GetCurrentProcess", "PBControlSync", "PBControlAsync", "Control", "c2pstr", "p2cstr", "UpperString",
     "NGetTrapAddress", "CallUniversalProc", "GetTime", "GetResourceSizeOnDisk",
     "GetToolboxTrapAddress", "GetToolTrapAddress", "GetOSTrapAddress", "GetTrapAddress", "Status", "InsertResMenu",
+    "Gestalt",
 };
 const int rt_import_count = (int)(sizeof rt_import_names / sizeof rt_import_names[0]);
 #else
@@ -467,6 +468,44 @@ static void test_dequeue_while_walking(void) {
     mm_dispose_ptr(queue);
 }
 
+enum {
+    cmpString = 0xA03C,
+    ignoreMarks = 0x0200,
+    caseSensitive = 0x0400,
+    getToolTrapAddress = 0xA746,
+    waitNextEvent = 0xA860,
+    newWindow = 0xA913,
+    unimplemented = 0xA89F,
+    noSuchToolTrap = 0xABFE,
+};
+
+static uint32_t compare_strings(uint32_t op, const char *a, const char *b) {
+    uint32_t pa = mm_new_ptr(64), pb = mm_new_ptr(64);
+    memcpy(mem + pa, a, strlen(a));
+    memcpy(mem + pb, b, strlen(b));
+    cpu.a[0] = pa;
+    cpu.a[1] = pb;
+    cpu.d[0] = (uint32_t)strlen(a) << 16 | (uint32_t)strlen(b);
+    TRAP(op);
+    mm_dispose_ptr(pa);
+    mm_dispose_ptr(pb);
+    return cpu.d[0];
+}
+
+static void test_compare_strings(void) {
+    static const uint32_t marks[] = {0, ignoreMarks};
+    for (int i = 0; i < 2; i++) {
+        uint32_t loose = cmpString | marks[i], strict = loose | caseSensitive;
+        CHECK_EQ(compare_strings(loose, "Hello", "hELLO"), 0);
+        CHECK_EQ(compare_strings(strict, "Hello", "hELLO"), 1);
+        CHECK_EQ(compare_strings(strict, "Hello", "Hello"), 0);
+        CHECK_EQ(compare_strings(loose, "abc", "abd"), 1);
+        CHECK_EQ(compare_strings(loose, "abd", "abc"), 1);
+        CHECK_EQ(compare_strings(loose, "abc", "abcd"), 1);
+        CHECK_EQ(compare_strings(loose, "", ""), 0);
+    }
+}
+
 #if RT_CPU_PPC
 static int import_index(const char *name) {
     for (int i = 0; i < rt_import_count; i++)
@@ -625,8 +664,6 @@ static void test_system_imports(void) {
     CHECK(CALL("NGetTrapAddress", WaitNextEventTrap, ToolTrap) != absent);
     CHECK_EQ(CALL("NGetTrapAddress", 0xAAFFu, ToolTrap), absent);
     CHECK_EQ(CALL("GetToolTrapAddress", WaitNextEventTrap), CALL("GetToolboxTrapAddress", WaitNextEventTrap));
-    CHECK(CALL("GetToolTrapAddress", WaitNextEventTrap) != absent);
-    CHECK_EQ(CALL("GetToolTrapAddress", 0xAAFFu), absent);
     CHECK_EQ(CALL("GetOSTrapAddress", 0xA0FFu), absent);
 
     CHECK_EQ(CALL("PostEvent", (uint32_t)evKeyDown, 0x1234u), 0);
@@ -883,6 +920,115 @@ static void test_insert_more_resources_than_enable_flags(void) {
     CHECK_EQ(RD32(deref(menu) + 10), 0xFFFFFFFDu);
 }
 
+typedef struct { char selector[5]; uint32_t value; } GestaltAnswer;
+
+static const GestaltAnswer model_answers[] = {
+#if RT_CPU_PPC
+    {"mach", 75}, {"proc", 5}, {"sysa", 2}, {"cput", 0x101}, {"fpu ", 0},
+    {"addr", 7}, {"snd ", 0x801},
+#else
+    {"mach", 11}, {"proc", 4}, {"sysa", 1}, {"fpu ", 2},
+    {"addr", 4}, {"snd ", 0xC01},
+#endif
+    {"vers", 1}, {"sysv", 0x0700}, {"kbd ", 4}, {"mmu ", 0}, {"vm  ", 0}, {"hdwr", 0},
+    {"pgsz", 4096}, {"ram ", LAYOUT_MEM_SIZE}, {"lram", LAYOUT_MEM_SIZE}, {"rom ", 0x80000},
+    {"qd  ", 0x230}, {"qdrw", 0xF}, {"clut", 1}, {"tmgr", 3}, {"te  ", 1}, {"font", 0},
+    {"scri", 0x0710}, {"scr#", 1}, {"os  ", 0x70}, {"fs  ", 2}, {"fold", 1}, {"stdf", 1}, {"popu", 1}, {"rsrc", 0},
+};
+
+static uint32_t selector_code(const char *s) {
+    return ((uint32_t)(uint8_t)s[0] << 24) | ((uint32_t)(uint8_t)s[1] << 16) | ((uint32_t)(uint8_t)s[2] << 8) | (uint8_t)s[3];
+}
+
+static int gestalt(const char *selector, uint32_t *value) {
+#if RT_CPU_PPC
+    static uint32_t response;
+    if (!response) response = mm_new_ptr(4);
+    ppc.r[3] = selector_code(selector);
+    ppc.r[4] = response;
+    ppc_call_import((unsigned)import_index("Gestalt"));
+    *value = RD32(response);
+    return (int32_t)ppc.r[3];
+#else
+    D(0) = selector_code(selector);
+    TRAP(0xA1AD);
+    *value = A(0);
+    return (int32_t)D(0);
+#endif
+}
+
+static uint32_t gestalt_value(const char *selector) {
+    uint32_t value;
+    CHECK_EQ(gestalt(selector, &value), 0);
+    return value;
+}
+
+static void test_gestalt_describes_the_modelled_machine(void) {
+    for (size_t i = 0; i < sizeof model_answers / sizeof model_answers[0]; i++) {
+        uint32_t value;
+        int err = gestalt(model_answers[i].selector, &value);
+        if (err || value != model_answers[i].value) {
+            fprintf(stderr, "FAIL Gestalt '%s' -> %d, %X, expected %X\n", model_answers[i].selector, err, value,
+                    model_answers[i].value);
+            failures++;
+        }
+    }
+}
+
+static void test_gestalt_hides_what_the_runtime_lacks(void) {
+    static const char *const absent[] = {"qtim", "drag", "thds", "evnt", "icon", "help", "ppc ", "powr", "zzzz"};
+    for (size_t i = 0; i < sizeof absent / sizeof absent[0]; i++) {
+        uint32_t value;
+        CHECK_EQ(gestalt(absent[i], &value), -5551);
+        CHECK_EQ(value, 0);
+    }
+}
+
+static void test_low_memory_and_sysenvirons_agree_with_gestalt(void) {
+    uint32_t record = mm_new_ptr(16), system = gestalt_value("sysv");
+    A(0) = record;
+    D(0) = 2;
+    TRAP(0xA090);
+    CHECK_EQ(D(0), 0);
+#if RT_CPU_PPC
+    enum { machineType = 73 };
+#else
+    enum { envMacIIci = 9, machineType = envMacIIci };
+#endif
+    CHECK_EQ(RD16(record + 2), machineType);
+    CHECK_EQ(RD16(record + 4), system);
+    CHECK_EQ(RD16(record + 6), gestalt_value("proc"));
+    CHECK_EQ(RD8(record + 8), gestalt_value("fpu ") != 0);
+    CHECK_EQ(RD16(record + 12), gestalt_value("kbd "));
+    CHECK_EQ(RD16(LM_SysVersion), system);
+    CHECK_EQ(RD8(LM_CPUFlag), gestalt_value("proc") - 1);
+    CHECK_EQ(RD32(LM_MemTop), gestalt_value("lram"));
+    CHECK_EQ(RD32(LM_ROMBase) + gestalt_value("rom "), LAYOUT_MEM_SIZE);
+    mm_dispose_ptr(record);
+}
+
+#if RT_CPU_PPC
+static uint32_t imported_tool_trap_address(uint32_t trap) {
+    ppc.r[3] = trap;
+    ppc_call_import((unsigned)import_index("GetToolTrapAddress"));
+    return ppc.r[3];
+}
+
+static uint32_t tool_trap_address(uint32_t trap) {
+    cpu.d[0] = trap;
+    TRAP(getToolTrapAddress);
+    return cpu.a[0];
+}
+
+static void test_tool_trap_addresses(void) {
+    uint32_t absent = imported_tool_trap_address(unimplemented);
+    CHECK_EQ(imported_tool_trap_address(noSuchToolTrap), absent);
+    CHECK(imported_tool_trap_address(waitNextEvent) != absent);
+    CHECK(imported_tool_trap_address(newWindow) != imported_tool_trap_address(waitNextEvent));
+    CHECK_EQ(imported_tool_trap_address(newWindow), tool_trap_address(newWindow));
+}
+#endif
+
 static void test_script_manager(void) {
     CHECK_EQ(call_trap(0xA8B5, 'W', "L", 0x82000000u), 0);                    /* FontScript */
     CHECK_EQ(call_trap(0xA8B5, 'W', "WL", 3u, 0x82020006u), 0);               /* Font2Script */
@@ -909,12 +1055,17 @@ int main(void) {
     test_dequeue();
     test_dequeue_only_element();
     test_dequeue_while_walking();
+    test_gestalt_describes_the_modelled_machine();
+    test_gestalt_hides_what_the_runtime_lacks();
+    test_low_memory_and_sysenvirons_agree_with_gestalt();
     test_script_manager();
     test_absent_traps_share_one_address();
     test_resource_size_reports_an_unknown_handle();
     test_insert_resource_names_into_a_menu();
     test_insert_more_resources_than_enable_flags();
+    test_compare_strings();
 #if RT_CPU_PPC
+    test_tool_trap_addresses();
     test_ppc_imports();
     test_memory_imports();
     test_system_imports();

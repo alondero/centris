@@ -768,6 +768,108 @@ static void test_hfs_and_fsdispatch(const char *dir) {
     mm_dispose_ptr(pb); mm_dispose_ptr(name); mm_dispose_ptr(name2); mm_dispose_ptr(buf); mm_dispose_ptr(info); mm_dispose_ptr(spec2);
 }
 
+enum {
+    openDenySelector = 0x38,
+    openRFDenySelector = 0x39,
+    askRead = 0x01,
+    askWrite = 0x02,
+    denyRead = 0x10,
+    denyWrite = 0x20,
+    curPermission = 0,
+    readPermission = 1,
+    exclusivePermission = 3,
+};
+
+static int16_t open_shared_file(uint32_t trap, uint16_t selector, uint16_t modes, int16_t *ref) {
+    uint32_t pb = new_buf(128), name = new_buf(64);
+    pstr_at(name, "Shared");
+    WR32(pb + 18, name);
+    WR16(pb + 22, (uint16_t)-1);
+    WR16(pb + 26, modes);
+    WR32(pb + 48, 2);
+    int16_t err = call_pb(trap, pb, selector);
+    *ref = (int16_t)RD16(pb + 24);
+    mm_dispose_ptr(name);
+    mm_dispose_ptr(pb);
+    return err;
+}
+
+static int16_t open_deny(uint16_t selector, uint16_t modes, int16_t *ref) {
+    return open_shared_file(0xA260, selector, modes, ref);
+}
+
+static int16_t open_plain(uint16_t permission, int16_t *ref) {
+    return open_shared_file(0xA200, 0, permission, ref);
+}
+
+static int16_t write_byte(int16_t ref) {
+    uint32_t pb = new_buf(128), byte = new_buf(4);
+    WR16(pb + 24, (uint16_t)ref);
+    WR32(pb + 32, byte);
+    WR32(pb + 36, 1);
+    int16_t err = call_pb(0xA003, pb, 0);
+    mm_dispose_ptr(byte);
+    mm_dispose_ptr(pb);
+    return err;
+}
+
+static void close_file(int16_t ref) {
+    uint32_t pb = new_buf(128);
+    WR16(pb + 24, (uint16_t)ref);
+    CHECK_EQ(call_pb(0xA001, pb, 0), noErr);
+    mm_dispose_ptr(pb);
+}
+
+static void test_deny_modes(void) {
+    static const struct { uint16_t first, second; int16_t err; } pairs[] = {
+        {askRead | askWrite, askRead | askWrite, noErr},
+        {askRead | denyWrite, askRead | denyWrite, noErr},
+        {askRead | denyWrite, askRead | askWrite, afpDenyConflict},
+        {askRead | askWrite, askRead | denyWrite, afpDenyConflict},
+        {askRead | denyRead, askRead, afpDenyConflict},
+        {askRead, askRead | denyRead, afpDenyConflict},
+        {askRead | askWrite | denyRead | denyWrite, askRead, afpDenyConflict},
+        {askWrite | denyWrite, askRead, noErr},
+    };
+    uint32_t pb = new_buf(128), name = new_buf(64);
+    pstr_at(name, "Shared");
+    WR32(pb + 18, name);
+    WR16(pb + 22, (uint16_t)-1);
+    WR32(pb + 48, 2);
+    CHECK_EQ(call_pb(0xA208, pb, 0), noErr);
+    int16_t first, second;
+    for (uint16_t selector = openDenySelector; selector <= openRFDenySelector; selector++) {
+        CHECK_EQ(open_deny(selector, askRead | askWrite | denyRead | denyWrite, &first), noErr);
+        CHECK_EQ(write_byte(first), noErr);
+        close_file(first);
+        CHECK_EQ(open_deny(selector, askRead | denyWrite, &first), noErr);
+        CHECK_EQ(write_byte(first), wrPermErr);
+        close_file(first);
+        for (size_t i = 0; i < sizeof pairs / sizeof pairs[0]; i++) {
+            CHECK_EQ(open_deny(selector, pairs[i].first, &first), noErr);
+            CHECK_EQ(open_deny(selector, pairs[i].second, &second), pairs[i].err);
+            if (pairs[i].err == noErr) close_file(second);
+            else CHECK_EQ(second, 0);
+            close_file(first);
+        }
+    }
+
+    CHECK_EQ(open_deny(openDenySelector, askRead | denyRead | denyWrite, &first), noErr);
+    CHECK_EQ(open_deny(openRFDenySelector, askRead | askWrite, &second), noErr);
+    close_file(second);
+    CHECK_EQ(open_plain(readPermission, &second), permErr);
+    CHECK_EQ(open_plain(curPermission, &second), permErr);
+    close_file(first);
+
+    CHECK_EQ(open_plain(exclusivePermission, &first), noErr);
+    CHECK_EQ(open_deny(openDenySelector, askRead | askWrite, &second), afpDenyConflict);
+    CHECK_EQ(open_deny(openDenySelector, askRead, &second), noErr);
+    close_file(second);
+    close_file(first);
+    mm_dispose_ptr(name);
+    mm_dispose_ptr(pb);
+}
+
 static void test_highlevel_dispatch(const char *dir) {
     uint32_t spec = new_buf(128), spec2 = new_buf(128), info = new_buf(32), name = new_buf(64), name2 = new_buf(64);
     char nm[256];
@@ -1230,6 +1332,7 @@ int main(int argc, char **argv) {
     test_old_traps(argv[1]);
     test_save_dialog_name();
     test_hfs_and_fsdispatch(argv[1]);
+    test_deny_modes();
     test_highlevel_dispatch(argv[1]);
 #if RT_CPU_PPC
     test_ppc_imports(argv[1]);

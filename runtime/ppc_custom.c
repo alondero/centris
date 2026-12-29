@@ -333,7 +333,6 @@ static void trap_address(uint32_t table) {
 void ppc_custom_GetTrapAddress(void) { trap_address(0); }
 void ppc_custom_GetOSTrapAddress(void) { trap_address(TRAP_TABLE_NAMED); }
 void ppc_custom_GetToolboxTrapAddress(void) { trap_address(TRAP_TABLE_NAMED | TOOLBOX_TABLE); }
-void ppc_custom_GetToolTrapAddress(void) { ppc_custom_GetToolboxTrapAddress(); }
 void ppc_custom_NGetTrapAddress(void) {
     trap_address(TRAP_TABLE_NAMED | ((ppc.r[4] & 0xFF) ? TOOLBOX_TABLE : 0));
 }
@@ -705,7 +704,6 @@ void ppc_custom_TESetAlignment(void) {
     if (h && deref(h)) WR16(deref(h) + 58, (uint16_t)ppc.r[3]);
 }
 void ppc_custom_TEUseStyleScrap(void) {}
-void ppc_custom_TEStyleInsert(void) {}
 void ppc_custom_TETextBox(void) {
     uint32_t text = ppc.r[3], boxp = ppc.r[5];
     int len = (int32_t)ppc.r[4], just = (int16_t)ppc.r[6];
@@ -796,6 +794,12 @@ void ppc_custom_GetIndPattern(void) {
 }
 void ppc_custom_Get1Resource(void) { ppc_bridge(t_GetResource, "LW", 'L'); }
 void ppc_custom_GetIntlResource(void) { ppc.r[3] = 0; }
+void ppc_custom_GetToolTrapAddress(void) {
+    enum { getToolTrapAddress = 0xA746 };
+    D(0) = ppc.r[3];
+    t_GetTrapAddress(getToolTrapAddress);
+    ppc.r[3] = A(0);
+}
 
 void ppc_custom_FSMakeFSSpec(void) {
     ppc.r[3] = (uint32_t)(int32_t)ppc_FSMakeFSSpec((int16_t)ppc.r[3], (int32_t)ppc.r[4], ppc.r[5], ppc.r[6]);

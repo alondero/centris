@@ -2175,6 +2175,16 @@ static void check_std_cursor(uint32_t stdh, uint32_t curh, uint32_t arrow) {
     CHECK(shot.v >= 0 && shot.v < 16 && shot.h >= 0 && shot.h < 16);
 }
 
+static void check_program_arrow(void) {
+    uint32_t arrow = RD32(LAYOUT_A5) - 108;
+    CHECK_EQ(RD16(arrow), 0x0000);
+    CHECK_EQ(RD16(arrow + 2), 0x4000);
+    CHECK_EQ(RD16(arrow + 32), 0xC000);
+    CHECK_EQ(RD16(arrow + 34), 0xE000);
+    CHECK_EQ(RD32(arrow + 64), 0x00010001);
+    for (int i = 0; i < 8; i++) CHECK_EQ(RD8(arrow + 68 + i), i % 2 ? 0xDD : 0x77);
+}
+
 static void test_cursors(void) {
     Point m = plat_mouse();
     CHECK_EQ(m.v, 300);
@@ -2249,6 +2259,14 @@ static void test_cursors(void) {
     CHECK(hot.v == 3 && hot.h == 5);
     r = rd_rect(LM_CrsrRect);
     CHECK(r.top == 297 && r.left == 395 && r.bottom == 313 && r.right == 411);
+
+    uint32_t program_arrow = RD32(LAYOUT_A5) - 108;
+    check_program_arrow();
+    call_trap(0xA851, 'V', "L", program_arrow);
+    r = rd_rect(LM_CrsrRect);
+    CHECK(r.top == 299 && r.left == 399 && r.bottom == 315 && r.right == 415);
+    CHECK(memcmp(mem + deref(RD32(LM_TheCrsr)), mem + deref(arrow), 68) == 0);
+    call_trap(0xA851, 'V', "L", cdata);
 
     uint32_t cc_hot = mm_new_handle(88);
     memset(mem + deref(cc_hot), 0, 88);
@@ -3485,6 +3503,9 @@ static void ppc_test_cursors(void) {
     CHECK_EQ(RD16(cp + 34), 0xE000u);
     Point hot = rd_pt(cp + 64);
     CHECK(hot.v == 1 && hot.h == 1);
+    check_program_arrow();
+    import_call("SetCursor", 'V', "L", RD32(LAYOUT_A5) - 108);
+    CHECK_EQ(RD16(deref(RD32(LM_TheCrsr)) + 32), 0xC000u);
     uint32_t arrow = import_call("GetCursor", 'L', "W", 128);
     CHECK(arrow != 0 && arrow != curh);
     CHECK_EQ(RD16(deref(arrow)), 0x0000u);
@@ -4553,6 +4574,34 @@ static void add_resource(uint32_t type, int id, const uint16_t *words, int n) {
     call_trap(0xA9AB, 'V', "LLWL", h, type, (uint32_t)id, name);
 }
 
+static void test_grayish_text_on_a_bitmap(void) {
+    enum { grayishTextOr = 49, ALTERNATE_PIXELS = 0xAA, INK_KEPT = 0xBA };
+    uint32_t pix = mm_new_ptr(8);
+    memset(mem + pix, 0, 8);
+    DrawCtx c = { .s = { .base = pix, .rowBytes = 1, .depth = 1, .bounds = mkrect(0, 0, 2, 8) }, .fg = 0, .bk = 0xFFFFFF };
+    for (int x = 0; x < 8; x++) ctx_put_bit(&c, x, 0, 1, grayishTextOr);
+    CHECK_EQ(RD8(pix), ALTERNATE_PIXELS);
+    WR8(pix, 0x30);
+    for (int x = 0; x < 8; x++) ctx_put_bit(&c, x, 0, 1, grayishTextOr);
+    CHECK_EQ(RD8(pix), INK_KEPT);
+    for (int x = 0; x < 8; x++) ctx_put_bit(&c, x, 0, 0, grayishTextOr);
+    CHECK_EQ(RD8(pix), INK_KEPT);
+    mm_dispose_ptr(pix);
+}
+
+static void test_grayish_text_in_colour(void) {
+    enum { grayishTextOr = 49, WHITE = 0xFFFFFF, RED = 0xDD0000 };
+    uint32_t pix = mm_new_ptr(16);
+    memset(mem + pix, 0xFF, 16);
+    DrawCtx c = { .s = { .base = pix, .rowBytes = 16, .depth = 32, .bounds = mkrect(0, 0, 1, 4) }, .fg = RED, .bk = WHITE };
+    for (int x = 0; x < 4; x++) ctx_put_bit(&c, x, 0, 1, grayishTextOr);
+    CHECK_EQ(RD32(pix) & WHITE, RED);
+    CHECK_EQ(RD32(pix + 4) & WHITE, WHITE);
+    CHECK_EQ(RD32(pix + 8) & WHITE, RED);
+    CHECK_EQ(RD32(pix + 12) & WHITE, WHITE);
+    mm_dispose_ptr(pix);
+}
+
 static void test_font_without_a_space(void) {
     enum { family = 500, fontID = 900 };
     /* first ' ', last '"', 5 wide, 4 high, ascent 3, one word a row; '!' and the symbol have ink */
@@ -4635,6 +4684,8 @@ int main(void) {
     rt_init(true, 1, NULL);
     uint32_t globals = mm_new_ptr(512) + 256;
     call_trap(0xA86E, 'V', "L", globals);
+    test_grayish_text_on_a_bitmap();
+    test_grayish_text_in_colour();
     test_font_without_a_space();
     test_system_fonts_have_the_line_height_of_the_mac();
     test_rgb_colours_on_a_basic_port_become_classic_ones();
