@@ -14,6 +14,8 @@ The analysis matches the exact stub sequences below. Instructions that only mana
 - `_find_glue_stubs` (`centris/ppc/analyze.py`): The generic transition vector stub is `lwz r0,0(r12); stw r2,20(r1); mtctr r0; lwz r2,4(r12); bctr`.
 - `_find_glue_stubs` (`centris/ppc/analyze.py`): The linker puts its glue after the program's own functions.
 - `_find_functions` (`centris/ppc/analyze.py`): `bcl`/`bcla 20,31,$+4` is the get-PC idiom, not a call.
+- `_find_functions` (`centris/ppc/analyze.py`): Offset 0 always starts a function. Code before the first function that anything refers to is unused, but it is kept, so the functions stay a partition of the code.
+- `_analyse_switches` (`centris/ppc/analyze.py`): The table's address is either r2 plus a constant or a pointer loaded from the TOC. Without a `cmplwi` the table ends at the first word that is no relocated pointer into the function. That form needs an `lwzx` before the `bctr`, which tells it from a tail call.
 - `_X_NONE` (`centris/ppc/decode.py`): Cache/TLB control treated as no-ops by the runtime (dcbz is emitted separately).
 - `emit_insn` (`centris/ppc/emit.py`): `bl`/`b $+4` and `bcl 20,31,$+4` set LR and fall through.
 - `ppc_call_tvector` (`runtime/core_ppc.c`): A call through the transition vector in r12 (the linker's pointer-call glue): a transition vector is the pair [code address, TOC value for r2].

@@ -32,6 +32,13 @@ extern const uint8_t rt_rsrc_fork[], rt_rsrc_fork_end[];
 extern const uint32_t rt_toc_base;
 extern const char *const rt_import_names[];
 extern const int rt_import_count;
+typedef struct { int import; uint32_t address; } WeakImportSlot;
+typedef struct {
+    uint32_t init_vector, term_vector;
+    const WeakImportSlot *weak_slots;
+    int weak_slot_count;
+} CodeFragment;
+extern const CodeFragment rt_fragment;
 #else
 extern const uint32_t rt_jump_table_offset, rt_jump_table_size;
 extern const uint32_t rt_below_a5, rt_above_a5;
@@ -94,6 +101,7 @@ void rt_poll_suspend(void);
 void rt_poll_resume(void);
 int rt_poll_suspended(void);
 void guest_start(void);
+void guest_finish(void);
 void guest_init_registers(void);
 
 uint32_t rt_def_code(uint32_t entry);

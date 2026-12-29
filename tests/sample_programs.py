@@ -227,6 +227,15 @@ class _PpcCode(_Code):
     def mtctr(self, rs):
         self._x_form(rs, 9, 0, 467)
 
+    def mtlr(self, rs):
+        self._x_form(rs, 8, 0, 467)
+
+    def lwzx(self, rt, ra, rb):
+        self._x_form(rt, ra, rb, 23)
+
+    def blr(self):
+        self.longs(0x4E800020)
+
     def bctr(self):
         self.longs(0x4E800420)
 
@@ -238,6 +247,9 @@ class _PpcCode(_Code):
 
     def bge(self, label):
         self._branch(0x40800000, label, 0xFFFC)
+
+    def beq(self, label):
+        self._branch(0x41820000, label, 0xFFFC)
 
     def bne(self, label):
         self._branch(0x40820000, label, 0xFFFC)
@@ -333,30 +345,147 @@ def ppc_program():
     c.b("event")
     for name in PPC_IMPORTS:
         c.glue(name, offsets[name])
-    return _disk_image(_pef(c.finish(), data), resource_fork([(b"SMPL", 0, b"\0Sample")]))
+    libraries = [ImportLibrary("InterfaceLib", [ImportSymbol(name) for name in PPC_IMPORTS])]
+    relocations = [relocate(RELOCATE_CODE), relocate(RELOCATE_DATA), relocate(RELOCATE_IMPORTS, len(PPC_IMPORTS))]
+    return _disk_image(pef(c.finish(), data, libraries, relocations), resource_fork([(b"SMPL", 0, b"\0Sample")]))
 
 
-def _pef(code, data):
-    strings, symbols = bytearray(b"InterfaceLib\0"), b""
-    for name in PPC_IMPORTS:
-        symbols += struct.pack(">I", 2 << 24 | len(strings))
-        strings += name.encode() + b"\0"
-    code_address, data_address, import_run, padding = 0x4000, 0x4200, 0x4A00 | len(PPC_IMPORTS) - 1, 0
-    relocations = struct.pack(">4H", code_address, data_address, import_run, padding)
-    relocations_at = 56 + 24 + len(symbols) + 12
-    strings_at = relocations_at + len(relocations)
-    loader = struct.pack(">iIiIiI", 1, 0, -1, 0, -1, 0)
-    loader += struct.pack(">8I", 1, len(PPC_IMPORTS), 1, relocations_at, strings_at, strings_at + len(strings), 0, 0)
-    loader += struct.pack(">6I", 0, 0, 0, len(PPC_IMPORTS), 0, 0) + symbols
-    loader += struct.pack(">HHII", 1, 0, 3, 0) + relocations + strings
+DATA_SECTION = 1
+NO_SECTION = -1
+FUNCTION_SYMBOL, WEAK_SYMBOL, WEAK_LIBRARY = 2, 0x80, 0x40 << 24
+RELOCATE_CODE, RELOCATE_DATA, RELOCATE_VECTORS, RELOCATE_IMPORTS = 0x4000, 0x4200, 0x4600, 0x4A00
+
+ImportLibrary = namedtuple("ImportLibrary", "name symbols options", defaults=(0,))
+ImportSymbol = namedtuple("ImportSymbol", "name kind", defaults=(FUNCTION_SYMBOL,))
+
+
+def relocate(kind, count=1):
+    return kind | count - 1
+
+
+def pef(code, data, libraries, relocations, main=0, init=None, term=None):
+    """A PEF container; main, init and term are the offsets of their transition vectors in the data."""
+    strings, library_table, symbols, symbol_count = bytearray(), b"", b"", 0
+    for library in libraries:
+        library_table += struct.pack(">6I", len(strings), 0, 0, len(library.symbols), symbol_count, library.options)
+        strings += library.name.encode() + b"\0"
+        for symbol in library.symbols:
+            symbols += struct.pack(">I", symbol.kind << 24 | len(strings))
+            strings += symbol.name.encode() + b"\0"
+        symbol_count += len(library.symbols)
+    relocations = relocations + [0] * (len(relocations) % 2)
+    relocations_at = 56 + len(library_table) + len(symbols) + 12
+    strings_at = relocations_at + 2 * len(relocations)
+    loader = b"".join(struct.pack(">iI", NO_SECTION if at is None else DATA_SECTION, at or 0) for at in (main, init, term))
+    loader += struct.pack(">8I", len(libraries), symbol_count, 1, relocations_at, strings_at, strings_at + len(strings), 0, 0)
+    loader += library_table + symbols + struct.pack(">HHII", DATA_SECTION, 0, len(relocations), 0)
+    loader += struct.pack(f">{len(relocations)}H", *relocations) + strings
     header = b"Joy!peffpwpc" + struct.pack(">5I2HI", 1, 0, 0, 0, 0, 3, 2, 0)[:28]
     body, position = b"", len(header) + 3 * 28
     for kind, section in ((0, code), (1, data), (4, loader)):
-        section += bytes(-len(section) % 16)
         header += struct.pack(">iIIIII4B", -1, 0, len(section), len(section), len(section), position, kind, 1, 4, 0)
+        section += bytes(-len(section) % 16)
         body += section
         position += len(section)
     return header + body
+
+
+FRAGMENT_LIBRARIES = (
+    ImportLibrary("InterfaceLib", (
+        ImportSymbol("TickCount"), ImportSymbol("InitCursor"), ImportSymbol("GetNextEvent"), ImportSymbol("ExitToShell"),
+        ImportSymbol("HideCursor"), ImportSymbol("ShowCursor"), ImportSymbol("Button"),
+        ImportSymbol("ObscureCursor", FUNCTION_SYMBOL | WEAK_SYMBOL),
+        ImportSymbol("NoSuchSymbol", FUNCTION_SYMBOL | WEAK_SYMBOL))),
+    ImportLibrary("SecondLib", (ImportSymbol("TickCount"),)),
+    ImportLibrary("AbsentLib", (ImportSymbol("NoSuchCall"),), WEAK_LIBRARY),
+)
+
+
+def _framed(c, label, body):
+    c.label(label)
+    c.mflr(0)
+    c.stw(0, 8, 1)
+    c.stwu(1, -64, 1)
+    body()
+    c.addi(1, 1, 64)
+    c.lwz(0, 8, 1)
+    c.mtlr(0)
+    c.blr()
+
+
+def ppc_fragment_program():
+    """A program with initialisation and termination routines, unused code before its first function, weak
+    imports with and without an implementation, one name from two libraries, and a switch without a bound.
+
+    It draws nothing; what it did is in the trace of its calls. A key makes main return and a click calls
+    ExitToShell."""
+    slots = [(library.name, symbol.name) for library in FRAGMENT_LIBRARIES for symbol in library.symbols]
+    vectors = ("main", "init", "term")
+    cases = ("case0", "case1")
+    offsets = {slot: TRANSITION_VECTOR_SIZE * len(vectors) + 4 * i for i, slot in enumerate(slots)}
+    table_pointer = TRANSITION_VECTOR_SIZE * len(vectors) + 4 * len(slots)
+    table = table_pointer + 4
+    event = table + 4 * len(cases)
+
+    c = _PpcCode()
+    c.label("unused")
+    c.li(3, 0)
+    c.blr()
+
+    def call(library, name):
+        c.call((library, name))
+
+    def init():
+        call("InterfaceLib", "InitCursor")
+        c.li(3, 0)
+
+    def call_if_present(library, name):
+        c.lwz(3, offsets[library, name], 2)
+        c.cmpwi(3, 0)
+        c.beq(f"without {name}")
+        call(library, name)
+        c.label(f"without {name}")
+
+    def main():
+        call("InterfaceLib", "TickCount")
+        call("SecondLib", "TickCount")
+        call_if_present("InterfaceLib", "ObscureCursor")
+        call_if_present("InterfaceLib", "NoSuchSymbol")
+        call_if_present("AbsentLib", "NoSuchCall")
+        c.li(3, 4)
+        c.lwz(4, table_pointer, 2)
+        c.lwzx(4, 4, 3)
+        c.mtctr(4)
+        c.bctr()
+        c.label("case0")
+        call("InterfaceLib", "HideCursor")
+        c.label("case1")
+        call("InterfaceLib", "ShowCursor")
+        c.label("event")
+        c.li(3, -1)
+        c.addi(4, 2, event)
+        call("InterfaceLib", "GetNextEvent")
+        c.lhz(3, event, 2)
+        c.cmpwi(3, KEY_DOWN)
+        c.beq("return")
+        c.cmpwi(3, MOUSE_DOWN)
+        c.bne("event")
+        call("InterfaceLib", "ExitToShell")
+        c.label("return")
+
+    _framed(c, "main", main)
+    _framed(c, "init", init)
+    _framed(c, "term", lambda: call("InterfaceLib", "Button"))
+    for slot in slots:
+        c.glue(slot, offsets[slot])
+    code = c.finish()
+    data = b"".join(struct.pack(">II", c.labels[name], 0) for name in vectors) + bytes(4 * len(slots))
+    data += struct.pack(">I", table) + b"".join(struct.pack(">I", c.labels[name]) for name in cases) + bytes(16)
+    relocations = [relocate(RELOCATE_VECTORS, len(vectors)), relocate(RELOCATE_IMPORTS, len(slots)),
+                   relocate(RELOCATE_DATA), relocate(RELOCATE_CODE, len(cases))]
+    init_at, term_at = (TRANSITION_VECTOR_SIZE * vectors.index(name) for name in ("init", "term"))
+    return _disk_image(pef(code, data, FRAGMENT_LIBRARIES, relocations, 0, init_at, term_at),
+                       resource_fork([(b"SMPL", 0, b"\0Sample")]))
 
 
 if __name__ == "__main__":

@@ -243,6 +243,8 @@ void guest_init_registers(void) {
     A(6) = 0;
 }
 
+void guest_finish(void) {}
+
 void guest_start(void) {
     PUSH32(LAYOUT_CALLBACK_RET);
     WR16(LM_CurJTOffset, rt_jump_table_offset);

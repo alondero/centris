@@ -45,3 +45,4 @@ it to this table. When a decision is reversed, rewrite the point in the same cha
 | [0035](0035-build-android-apps-without-gradle.md) | Build Android apps without Gradle |
 | [0036](0036-import-the-original-on-the-android-device.md) | Import the original on the Android device |
 | [0037](0037-update-programs-to-tested-versions-of-centris.md) | Update programs to tested versions of centris |
+| [0038](0038-follow-the-fragment-rules-for-weak-imports-and-routines.md) | Follow the fragment rules for weak imports and initialisation |

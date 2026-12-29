@@ -41,6 +41,7 @@ class Analysis:
             val = struct.unpack(">I", self.data[off:off + 4])[0] + layout.IMP_BASE + sym * 8
             self.data[off:off + 4] = struct.pack(">I", val)
             self.import_slots[layout.DATA_BASE + off] = sym
+        self.weak_import_slots = sorted((sym, slot) for slot, sym in self.import_slots.items() if pef.symbols[sym]["weak"])
         main_code, self.toc = struct.unpack(">II", self.data[pef.main_offset:pef.main_offset + 8])
         self.toc_offset = self.toc - layout.DATA_BASE
         if not 0 <= self.toc_offset <= len(self.data):
@@ -77,7 +78,7 @@ class Analysis:
         pat_mtctr = bytes.fromhex("7c0903a6")
         pat_bctr = bytes.fromhex("4e800420")
         toc = self.toc
-        for off in range(0, len(code) - 24, 4):
+        for off in range(0, len(code) - 23, 4):
             w0 = struct.unpack(">I", code[off:off + 4])[0]
             if (w0 & 0xFFFF0000) != 0x81820000:
                 continue
@@ -92,7 +93,7 @@ class Analysis:
                 self.stub_offsets.add(off)
         pat_generic = bytes.fromhex("800c0000904100147c0903a6804c00044e800420")
         self.tvector_stub = None
-        for off in range(0, len(code) - 20, 4):
+        for off in range(0, len(code) - 19, 4):
             if code[off:off + 20] == pat_generic:
                 self.tvector_stub = off
                 self.stub_offsets.add(off)
@@ -117,11 +118,14 @@ class Analysis:
         self.main_code = main_code - layout.CODE_BASE
         if not 0 <= self.main_code < self.code_end:
             raise ValueError("the main entry point is outside the code section")
+        for vector in (self.pef.init_vector, self.pef.term_vector):
+            if vector is not None and vector not in self.tvectors:
+                raise ValueError(f"the initialisation or termination routine at data offset {vector:06x} is no transition vector")
 
     def _find_functions(self):
         insns = decode_section(self.code, 0, self.code_end)
         self.insns = {i.addr: i for i in insns}
-        entries = {self.main_code}
+        entries = {0, self.main_code}
         for v in self.tvectors.values():
             entries.add(v)
         for i in insns:
@@ -142,12 +146,11 @@ class Analysis:
                 "entry": entry, "end": end,
                 "insns": [self.insns[a] for a in range(entry, end, 4)],
             })
-        if entries[0] != 0:
-            raise ValueError(f"first function entry is {entries[0]:06x}, expected 0")
         self.entry_set = set(entries)
 
     def _analyse_switches(self):
-        """Resolve each mtctr/lwzx/bctr switch jump by scanning the table it loads."""
+        """Resolve each mtctr/lwzx/bctr switch jump by scanning the table it loads. Without a cmplwi the
+        table ends at the first word that points at no code of the function."""
         layout = self.layout
         self.switches = {}
         data = self.data
@@ -163,12 +166,22 @@ class Analysis:
                     if j.op == "addi" and j.ra == 2:
                         table_off = self.toc_offset + j.simm
                         break
+                    if j.op == "lwz" and j.ra == 2 and self.toc_offset + j.simm in self.data_reloc_offsets:
+                        slot = self.toc_offset + j.simm
+                        table_off = struct.unpack(">I", data[slot:slot + 4])[0] - layout.DATA_BASE
+                        break
                 for back in range(k - 1, max(-1, k - 24), -1):
                     j = insns[back]
                     if j.op == "cmplwi":
                         bound = j.uimm
                         break
-                if table_off is None or bound is None:
+                if table_off is None:
+                    continue
+                if bound is None:
+                    if any(j.op == "lwzx" for j in insns[max(0, k - 10):k]):
+                        targets = self._unbounded_table(table_off, func)
+                        if targets:
+                            self.switches[ins.addr] = targets
                     continue
                 targets = []
                 for idx in range(bound + 1):
@@ -180,6 +193,16 @@ class Analysis:
                         raise ValueError(f"switch target {v:06x} outside function at {ins.addr:06x}")
                     targets.append(v)
                 self.switches[ins.addr] = targets
+
+    def _unbounded_table(self, table_off, func):
+        targets = []
+        while table_off in self.code_reloc_offsets:
+            target = struct.unpack(">I", self.data[table_off:table_off + 4])[0] - self.layout.CODE_BASE
+            if not func["entry"] < target < func["end"]:
+                break
+            targets.append(target)
+            table_off += 4
+        return targets
 
     def labels_for(self, func):
         labels = set()

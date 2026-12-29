@@ -61,6 +61,12 @@ def expand_pidata(pi: bytes) -> bytes:
     return bytes(out)
 
 
+DATA_SECTION = 1
+NO_SECTION = -1
+WEAK_LIBRARY = 0x40 << 24
+WEAK_SYMBOL = 0x80
+
+
 class PEF:
     def __init__(self, data: bytes):
         self.data = data
@@ -85,6 +91,8 @@ class PEF:
         self.loader_data = ls
         (self.main_section, self.main_offset, self.init_section, self.init_offset,
          self.term_section, self.term_offset) = struct.unpack(">iIiIiI", ls[:24])
+        self.init_vector = self._routine_vector("initialisation", self.init_section, self.init_offset)
+        self.term_vector = self._routine_vector("termination", self.term_section, self.term_offset)
         (self.imported_library_count, self.imported_symbol_count, self.reloc_section_count,
          self.reloc_instr_offset, self.loader_strings_offset, self.export_hash_offset,
          self.export_hash_power, self.exported_symbol_count) = struct.unpack(">8I", ls[24:56])
@@ -101,15 +109,24 @@ class PEF:
         for i in range(self.imported_symbol_count):
             w = struct.unpack(">I", ls[symtab + i * 4:symtab + i * 4 + 4])[0]
             name = self._string(w & 0xFFFFFF)
-            lib = next(l["name"] for l in self.libraries
-                       if l["first"] <= i < l["first"] + l["symbols"])
-            self.symbols.append({"library": lib, "name": name, "class": w >> 24})
+            lib = next(l for l in self.libraries if l["first"] <= i < l["first"] + l["symbols"])
+            weak = bool(w >> 24 & WEAK_SYMBOL or lib["options"] & WEAK_LIBRARY)
+            self.symbols.append({"library": lib["name"], "name": name, "class": w >> 24, "weak": weak})
         self.reloc_headers_offset = symtab + self.imported_symbol_count * 4
         self.relocations = []
         for i in range(self.reloc_section_count):
             o = self.reloc_headers_offset + i * 12
             section_index, reserved, count, first_off = struct.unpack(">HHII", ls[o:o + 12])
             self.relocations.append({"section": section_index, "count": count, "first": first_off})
+
+    @staticmethod
+    def _routine_vector(role, section, offset):
+        """The offset in the data section of a routine's transition vector, or None without the routine."""
+        if section == NO_SECTION:
+            return None
+        if section != DATA_SECTION:
+            raise ValueError(f"the {role} routine's transition vector is in section {section}, not the data section")
+        return offset
 
     def loader_bytes(self) -> bytes:
         s = self.loader_section
