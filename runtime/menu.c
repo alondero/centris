@@ -295,6 +295,7 @@ void t_DeleteMenuItem(uint32_t op) {
     calc_size(m);
 }
 void t_AppendResMenu(uint32_t op) { (void)op; pop_l(); pop_l(); }
+void t_InsertResMenu(uint32_t op) { (void)op; pop_w(); pop_l(); pop_l(); }
 void t_InsertMenu(uint32_t op) {
     (void)op;
     int16_t before = pop_w();
@@ -470,7 +471,7 @@ void menu_register(void) {
     TB(0xA826, t_InsertMenuItem);
     TB(0xA952, t_DeleteMenuItem);
     TB(0xA94D, t_AppendResMenu);
-    TB(0xA951, t_AppendResMenu);
+    TB(0xA951, t_InsertResMenu);
     TB(0xA935, t_InsertMenu);
     TB(0xA936, t_DeleteMenu);
     TB(0xA934, t_ClearMenuBar);

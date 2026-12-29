@@ -42,7 +42,7 @@ def _runtime_sources(backend="win32"):
             if f.endswith(".c") and f not in excluded]
 
 
-def build_test(cpu, tmp, test_src=TEST_SRC, backend="win32", extra_flags=()):
+def build_test(cpu, tmp, test_src=TEST_SRC, backend="win32", extra_flags=(), link_flags=()):
     gcc = find_gcc()
     rsrc = os.path.join(tmp, f"trapnames_cpu{cpu}.c")
     with open(rsrc, "w", encoding="utf-8") as f:
@@ -81,7 +81,7 @@ def build_test(cpu, tmp, test_src=TEST_SRC, backend="win32", extra_flags=()):
         if freetype:
             libs += freetype.get("libs") or ["-lfreetype"]
         libs += ["-pthread", "-lm"]
-    r = subprocess.run([gcc] + COMMON + ["-o", exe] + objs + libs, capture_output=True, text=True)
+    r = subprocess.run([gcc] + COMMON + list(link_flags) + ["-o", exe] + objs + libs, capture_output=True, text=True)
     if r.returncode != 0:
         raise AssertionError("link failed\n" + r.stdout + r.stderr)
     if WINDOWS and sdl and os.path.exists(sdl.get("dll", "")):

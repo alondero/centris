@@ -14,6 +14,7 @@ PRELUDE = '#include "runtime.h"\n#include "gen.h"\n\n'
 CHUNKS = 16
 FRAGMENT_ALIGN = 16
 NO_OFFSET = 0xFFFFFFFF
+GAPS_SHOWN = 8
 
 
 @dataclass
@@ -136,10 +137,23 @@ def _fragment_tables(fragments):
     return img, tables
 
 
+def gap_report(an):
+    """One line on the parts of the code section that were not recompiled."""
+    base = an.layout.CODE_BASE
+    shown = [f"{base + start:06X}-{base + end:06X}" for start, end in an.gaps[:GAPS_SHOWN]]
+    if len(an.gaps) > GAPS_SHOWN:
+        shown.append("...")
+    size = sum(end - start for start, end in an.gaps)
+    return f"left out {len(an.gaps)} ranges ({size} bytes) that are no code the program can reach, at {', '.join(shown)}"
+
+
 def generate(game, pef_bytes, rsrc_path, out_dir, layout):
     with open(rsrc_path, "rb") as f:
         an, fragments = load_program(pef_bytes, f.read(), layout, game.ppc)
     analyses = [an, *(f.analysis for f in fragments)]
+    for of, part in ((game.name, an), *((f.name, f.analysis) for f in fragments)):
+        if part.gaps:
+            print(f"{of}: {gap_report(part)}")
     w = Writer(out_dir)
 
     protos = ["#pragma once"] + [f"void {fname(a, f['entry'])}(void);" for a in analyses for f in a.functions]

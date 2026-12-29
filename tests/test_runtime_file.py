@@ -4,6 +4,7 @@
     python -m unittest discover -s tests -v
 """
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -17,10 +18,11 @@ for path in (ROOT, TESTS):
 
 from test_runtime_display import build_test
 
-from centris.build import BuildError, find_gcc
+from centris.build import WINDOWS, BuildError, find_gcc
 from centris.layout import Layout
 
 TEST_SRC = os.path.join(ROOT, "tests", "runtime_file_test.c")
+ADDRESS_SANITIZER = ("-fsanitize=address", "-fsanitize-address-use-after-scope")
 
 
 class RuntimeFileManagerTest(unittest.TestCase):
@@ -45,9 +47,10 @@ class RuntimeFileManagerTest(unittest.TestCase):
         if getattr(cls, "_tmp", None):
             cls._tmp.cleanup()
 
-    def _run(self, cpu):
+    def _run(self, cpu, exe=None, **env):
         data_dir = tempfile.mkdtemp(prefix=f"centris-fs-cpu{cpu}-", dir=self._tmp.name)
-        r = subprocess.run([self.exe[cpu], data_dir], capture_output=True, text=True, timeout=120)
+        r = subprocess.run([exe or self.exe[cpu], data_dir], capture_output=True, text=True, timeout=120,
+                           env={**os.environ, **env})
         self.assertEqual(r.returncode, 0, f"cpu={cpu}\nstdout:\n{r.stdout}\nstderr:\n{r.stderr}")
         self.assertIn("file tests: ok", r.stdout)
 
@@ -56,6 +59,14 @@ class RuntimeFileManagerTest(unittest.TestCase):
 
     def test_ppc_file_manager(self):
         self._run(1)
+
+    @unittest.skipIf(WINDOWS, "MinGW has no AddressSanitizer")
+    def test_file_manager_uses_no_invalid_memory(self):
+        tmp = os.path.join(self._tmp.name, "sanitized")
+        os.mkdir(tmp)
+        shutil.copy(os.path.join(self._tmp.name, "layout.h"), tmp)
+        exe = build_test(1, tmp, TEST_SRC, extra_flags=ADDRESS_SANITIZER, link_flags=ADDRESS_SANITIZER)
+        self._run(1, exe, ASAN_OPTIONS="detect_leaks=0")
 
 
 if __name__ == "__main__":
