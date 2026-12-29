@@ -10,6 +10,10 @@
 
 enum { nullCmd = 0, quietCmd = 3, flushCmd = 4, callBackCmd = 13, soundCmd = 80, bufferCmd = 81 };
 
+enum { SH_SAMPLES = 0, SH_LENGTH = 4, SH_RATE = 8, SH_ENCODE = 20, SH_DATA = 22 };
+enum { queueFull = -203 };
+#define COMMAND_QUEUE_LENGTH 128
+
 enum { DBH_CHANNELS = 0, DBH_SAMPLE_SIZE = 2, DBH_COMPRESSION = 4, DBH_RATE = 8, DBH_BUFFERS = 12, DBH_PROC = 20 };
 enum { DB_FRAMES = 0, DB_FLAGS = 4, DB_DATA = 16 };
 enum { dbBufferReady = 1, dbLastBuffer = 4 };
@@ -35,7 +39,7 @@ typedef struct {
     uint8_t *pcm;
     int playing;
     uint32_t done_tick;      /* headless or no audio device: tick at which playback ends */
-    uint8_t pending[8][8];
+    uint8_t pending[COMMAND_QUEUE_LENGTH][8];
     int npending;
     uint32_t dbl;            /* SndDoubleBufferHeader being played, or 0 */
     int dbl_next;            /* which of its two buffers comes next */
@@ -196,27 +200,19 @@ static int find_sound_header(const uint8_t *d, uint32_t len, uint32_t *hdr_off) 
 #undef B32
 }
 
-static void start(Chan *c, const uint8_t *d, uint32_t len) {
-    uint32_t h;
-    if (!find_sound_header(d, len, &h)) {
-        rt_warn_once("sndfmt", "unsupported 'snd ' resource layout");
-        return;
-    }
-    const uint8_t *sh = d + h;
-    uint32_t n = ((uint32_t)sh[4] << 24) | ((uint32_t)sh[5] << 16) | ((uint32_t)sh[6] << 8) | sh[7];
-    uint32_t rate = (((uint32_t)sh[8] << 8) | sh[9]);
-    int encode = sh[20];
-    const uint8_t *samples = sh + 22;
+static void start(Chan *c, uint32_t header, uint32_t samples, uint32_t available) {
+    uint32_t n = RD32(header + SH_LENGTH), rate = RD16(header + SH_RATE);
+    int encode = (int)RD8(header + SH_ENCODE);
     if (encode != 0) {
         rt_warn_once("sndenc", "unsupported sound encoding %d", encode);
         return;
     }
-    if (samples + n > d + len) n = (uint32_t)(d + len - samples);
+    if (n > available) n = available;
     if (rate < 1000) rate = 22254;
     stop(c);
     c->playing = 1;
-    c->done_tick = plat_ticks() + (n * 60) / rate + 1;
-    if (rt_trace_traps) rt_log("sound start samples=%u rate=%u ticks=%u", n, rate, (n * 60) / rate + 1);
+    c->done_tick = plat_ticks() + (uint32_t)((uint64_t)n * 60 / rate) + 1;
+    if (rt_trace_traps) rt_log("sound start samples=%u rate=%u ticks=%u", n, rate, c->done_tick - plat_ticks());
     if (plat_headless) return;
     rt_lag("snd acquire before");
     c->dev = acquire_wave_device(rate);
@@ -228,7 +224,7 @@ static void start(Chan *c, const uint8_t *d, uint32_t len) {
         c->playing = 1;
         return;
     }
-    memcpy(c->pcm, samples, n);
+    memcpy(c->pcm, mem + samples, n);
 #ifdef _WIN32
     memset(&c->hdr, 0, sizeof c->hdr);
     c->hdr.lpData = (LPSTR)c->pcm;
@@ -256,6 +252,21 @@ static void start(Chan *c, const uint8_t *d, uint32_t len) {
         c->playing = 1;
     }
 #endif
+}
+
+static void start_resource(Chan *c, uint32_t resource, uint32_t len) {
+    uint32_t offset;
+    if (!find_sound_header(mem + resource, len, &offset)) {
+        rt_warn_once("sndfmt", "unsupported 'snd ' resource layout");
+        return;
+    }
+    start(c, resource + offset, resource + offset + SH_DATA, len - offset - SH_DATA);
+}
+
+static void start_buffer(Chan *c, uint32_t header) {
+    uint32_t samples = RD32(header + SH_SAMPLES);
+    samples = (samples ? samples : header + SH_DATA) & ADDR_MASK;
+    start(c, header, samples, ADDR_MASK + 1 - samples);
 }
 
 static void run_callback(Chan *c, const uint8_t cmd[8]) {
@@ -361,6 +372,10 @@ static int dbl_start(Chan *c, uint32_t header) {
     return 0;
 }
 
+static uint32_t command_param2(const uint8_t cmd[8]) {
+    return ((uint32_t)cmd[4] << 24) | ((uint32_t)cmd[5] << 16) | ((uint32_t)cmd[6] << 8) | cmd[7];
+}
+
 static int in_idle;
 
 void sound_idle(void) {
@@ -376,7 +391,9 @@ void sound_idle(void) {
             memcpy(cmd, c->pending[0], 8);
             memmove(c->pending[0], c->pending[1], 8 * (c->npending - 1));
             c->npending--;
-            if (((cmd[0] << 8) | cmd[1]) == callBackCmd) run_callback(c, cmd);
+            int number = (cmd[0] << 8) | cmd[1];
+            if (number == callBackCmd) run_callback(c, cmd);
+            else if (number == bufferCmd) start_buffer(c, command_param2(cmd));
         }
     }
     in_idle = 0;
@@ -413,6 +430,7 @@ void t_SndDisposeChannel(uint32_t op) {
     Chan *c = chan_of(ch);
     if (c) {
         stop(c);
+        c->npending = 0;
         c->chan = 0;
     }
     ret_w(0);
@@ -424,10 +442,9 @@ void t_SndPlay(uint32_t op) {
     int async = pop_bool();
     uint32_t snd = pop_l(), ch = pop_l();
     uint32_t len = mm_handle_size(snd);
-    const uint8_t *d = mem + deref(snd);
     Chan tmp = {.dev = -1}, *c = ch ? chan_of(ch) : &tmp;
     if (!c) { ret_w((uint16_t)-205); return; }
-    start(c, d, len);
+    start_resource(c, deref(snd), len);
     if (!async || !ch) {
         while (!finished(c)) {
             plat_pump(5);
@@ -455,9 +472,30 @@ void t_SndControl(uint32_t op) {
     ret_w(0);
 }
 
+static void warn_unsupported_command(int cmd) {
+    if (cmd == nullCmd) return;
+    char key[24];
+    snprintf(key, sizeof key, "sndcmd%d", cmd);
+    rt_warn_once(key, "Sound Manager command %d not implemented", cmd);
+}
+
+static int enqueue(Chan *c, uint32_t cmdp, int no_wait) {
+    uint32_t chan = c->chan;
+    while (c->npending == COMMAND_QUEUE_LENGTH) {
+        if (no_wait || in_idle) return queueFull;
+        plat_pump(5);
+        if (plat_headless) plat_sleep_ms(1);
+        sound_idle();
+        if (c->chan != chan) return -205;
+    }
+    for (int i = 0; i < 8; i++) c->pending[c->npending][i] = (uint8_t)RD8(cmdp + i);
+    c->npending++;
+    return 0;
+}
+
 void t_SndDoCommand(uint32_t op) {
     (void)op;
-    pop_bool();
+    int no_wait = pop_bool(), result = 0;
     uint32_t cmdp = pop_l(), ch = pop_l();
     Chan *c = chan_of(ch);
     if (!c) { ret_w((uint16_t)-205); return; }
@@ -466,11 +504,14 @@ void t_SndDoCommand(uint32_t op) {
     if (cmd == quietCmd || cmd == flushCmd) {
         stop(c);
         c->npending = 0;
-    } else if (cmd == callBackCmd && c->npending < 8) {
-        for (int i = 0; i < 8; i++) c->pending[c->npending][i] = (uint8_t)RD8(cmdp + i);
-        c->npending++;
+    } else if (cmd == bufferCmd && !c->npending && finished(c)) {
+        start_buffer(c, RD32(cmdp + 4));
+    } else if (cmd == callBackCmd || cmd == bufferCmd) {
+        result = enqueue(c, cmdp, no_wait);
+    } else {
+        warn_unsupported_command(cmd);
     }
-    ret_w(0);
+    ret_w((uint16_t)result);
 }
 
 void t_SndDoImmediate(uint32_t op) {
@@ -487,6 +528,10 @@ void t_SndDoImmediate(uint32_t op) {
         uint8_t bytes[8];
         for (int i = 0; i < 8; i++) bytes[i] = (uint8_t)RD8(cmdp + i);
         run_callback(c, bytes);
+    } else if (cmd == bufferCmd) {
+        start_buffer(c, RD32(cmdp + 4));
+    } else {
+        warn_unsupported_command(cmd);
     }
     ret_w(0);
 }
@@ -515,7 +560,7 @@ void t_SoundDispatch(uint32_t op) {
         Chan *c = chan_of(pop_l());
         if (!c) { ret_w((uint16_t)-205); break; }
         uint8_t st[24] = {0};
-        st[12] = (uint8_t)!finished(c); /* scChannelBusy */
+        st[12] = (uint8_t)(!finished(c) || c->npending); /* scChannelBusy */
         for (uint32_t i = 0; i < len && i < sizeof st; i++) WR8(status + i, st[i]);
         ret_w(0);
         break;
