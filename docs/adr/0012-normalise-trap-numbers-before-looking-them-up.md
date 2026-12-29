@@ -22,7 +22,10 @@ The dispatcher, the survey and the name tables use the same rules, given below.
 - `test_trap_numbers_are_normalised_like_the_dispatcher` (`tests/test_library.py`): InsXTime shares the InsTime dispatch slot.
 - `NON_TRAP` (`tests/test_quickdraw_coverage.py`): Routines in the reference that are not Toolbox traps: application callback routines (the My methods) and Cursor Utilities helpers that live in a library rather than a QuickDraw trap.
 - `PPC_ONLY` (`tests/test_quickdraw_coverage.py`): GetIndPattern is supplied as a PowerPC import only; the 68k trap is the one documented exception to the 68k trap table.
-- `script_call_without_handler` (`runtime/extras.c`): A selector without a handler is answered with an error, not a stop, wherever the call says how much to take off the stack: ScriptUtil selectors hold the size of the arguments and the result (bit 30 adds a script code of two bytes, which is not in that size), `Pack15` selectors the size of the arguments, and File Manager calls have none. Elsewhere the runtime stops and says that the size is not known, because going on would leave the stack wrong.
+- `script_call_without_handler` (`runtime/extras.c`): A selector without a handler is answered with an error, not a stop, wherever the call says how much to take off the stack: ScriptUtil selectors hold the size of the arguments and the result (bit 30 adds a script code of two bytes, which is not in that size), `Pack15` selectors the size of the arguments, and File Manager calls have none. Elsewhere the runtime stops and says that the size is not known, because going on would leave the stack wrong. These calls still stop, on purpose:
+  - Undocumented selectors of `t_HighLevelFSDispatch`, Standard File, the List Manager and the other dispatchers with a selector on the stack or in D0 that does not give the size. Every selector that Inside Macintosh documents for the List Manager has a handler.
+  - `t_Unimplemented` (A89F): the trap that stands for a missing one. Its arguments are those of the missing call, and a Mac stops there with a system error too.
+  - SANE operand formats 3 and 7, which do not exist: there is no value to read and no size to write.
 
 ## Consequences
 
