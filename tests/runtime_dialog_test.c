@@ -34,6 +34,7 @@ const uint8_t rt_rsrc_fork_end[] = {0};
 const uint32_t rt_toc_base = 0;
 const char *const rt_import_names[] = {"DialogSelect", "IsDialogEvent", "TEStyleInsert"};
 const int rt_import_count = (int)(sizeof rt_import_names / sizeof rt_import_names[0]);
+const CodeFragment rt_fragment = {0};
 #else
 const CodeModule rt_modules[] = {{0}};
 const int rt_module_count = 0;

@@ -32,6 +32,25 @@ extern const uint8_t rt_rsrc_fork[], rt_rsrc_fork_end[];
 extern const uint32_t rt_toc_base;
 extern const char *const rt_import_names[];
 extern const int rt_import_count;
+typedef struct { int import; uint32_t address; } WeakImportSlot;
+typedef struct { const char *name; uint32_t value; bool in_data; uint8_t symbol_class; } FragmentExport;
+typedef struct {
+    const char *name;
+    const uint8_t *container; uint32_t container_size;
+    const uint8_t *data; uint32_t data_size;
+    const uint32_t *pointers; int pointer_count;
+    uint32_t main_offset, init_offset, term_offset;
+    const WeakImportSlot *weak_slots; int weak_slot_count;
+    const FragmentExport *exports; int export_count;
+} MemoryFragment;
+typedef struct {
+    uint32_t init_vector, term_vector;
+    const WeakImportSlot *weak_slots;
+    int weak_slot_count;
+    const MemoryFragment *memory_fragments;
+    int memory_fragment_count;
+} CodeFragment;
+extern const CodeFragment rt_fragment;
 #else
 extern const uint32_t rt_jump_table_offset, rt_jump_table_size;
 extern const uint32_t rt_below_a5, rt_above_a5;
@@ -94,6 +113,7 @@ void rt_poll_suspend(void);
 void rt_poll_resume(void);
 int rt_poll_suspended(void);
 void guest_start(void);
+void guest_finish(void);
 void guest_init_registers(void);
 
 uint32_t rt_def_code(uint32_t entry);
@@ -109,6 +129,19 @@ void ppc_import_bridge(const char *name, void (*trap)(uint32_t), const char *arg
 int ppc_import_is_bound(const char *name);
 typedef enum { SELECTOR_NONE, SELECTOR_WORD, SELECTOR_LONG, SELECTOR_D0 } SelectorPlace;
 void ppc_bridge_trap(uint32_t op, const char *args, char ret, SelectorPlace place, uint32_t selector);
+void ppc_clear_absent_weak_imports(const WeakImportSlot *slots, int count, uint32_t base);
+void ppc_close_all_connections(void);
+enum {
+    INIT_BLOCK_SIZE = 36,
+    INIT_BLOCK_CONNECTION = 8,
+    INIT_BLOCK_LOCATOR_KIND = 12,
+    INIT_BLOCK_FILE_SPEC = 16,
+    INIT_BLOCK_MEMORY_ADDRESS = 16,
+    INIT_BLOCK_MEMORY_LENGTH = 20,
+    INIT_BLOCK_FRAGMENT_NAME = 28,
+    MEMORY_LOCATOR = 0,
+    DATA_FORK_LOCATOR = 1,
+};
 #endif
 extern int rt_button_breaks_waits;
 #if RT_CPU_PPC

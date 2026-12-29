@@ -279,7 +279,42 @@ void guest_init_registers(void) {
     bind_imports();
 }
 
-void guest_start(void) { ppc_call_code(rt_entry_point); }
+void ppc_clear_absent_weak_imports(const WeakImportSlot *slots, int count, uint32_t base) {
+    for (int i = 0; i < count; i++) {
+        uint32_t address = base + slots[i].address, placeholder = LAYOUT_IMP_BASE + 8u * (uint32_t)slots[i].import;
+        if (!bound[slots[i].import]) WR32(address, RD32(address) - placeholder);
+    }
+}
+
+enum { FILE_SPEC_SIZE = 70 };
+
+static uint32_t new_init_block(void) {
+    uint32_t block = sys_alloc(INIT_BLOCK_SIZE), spec = sys_alloc(FILE_SPEC_SIZE);
+    memset(mem + block, 0, INIT_BLOCK_SIZE);
+    memset(mem + spec, 0, FILE_SPEC_SIZE);
+    ppc_FSMakeFSSpec(0, 0, LM_CurApName, spec);
+    WR32(block + INIT_BLOCK_LOCATOR_KIND, DATA_FORK_LOCATOR);
+    WR32(block + INIT_BLOCK_FILE_SPEC, spec);
+    WR32(block + INIT_BLOCK_FRAGMENT_NAME, LM_CurApName);
+    return block;
+}
+
+void guest_start(void) {
+    ppc_clear_absent_weak_imports(rt_fragment.weak_slots, rt_fragment.weak_slot_count, 0);
+    if (rt_fragment.init_vector) {
+        int16_t error = (int16_t)guest_call(rt_fragment.init_vector, 'W', "L", new_init_block());
+        if (error) rt_fatal("the program's initialisation routine failed with error %d", error);
+    }
+    ppc_call_code(rt_entry_point);
+}
+
+void guest_finish(void) {
+    static bool finished;
+    if (finished) return;
+    finished = true;
+    ppc_close_all_connections();
+    if (rt_fragment.term_vector) guest_call(rt_fragment.term_vector, 'V', "");
+}
 
 int rt_poll_counter = 4096;
 uint32_t rt_poll_pc;

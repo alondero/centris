@@ -154,12 +154,18 @@ def analyse_details(game, source=None):
     cpu = build_mod.detect_cpu(game, data_path)
     layout = Layout()
     if cpu == "ppc":
-        from .ppc.gen import load
-        with open(data_path, "rb") as f:
-            an = load(f.read(), layout, game.ppc)
-        used = dict(zip(an.import_names, an.import_libraries, strict=True))
-        have = implemented_imports(game)
-        return cpu, used, sorted(n for n in used if n not in have), None
+        from .ppc.gen import load_program
+        with open(data_path, "rb") as f, open(rsrc_path, "rb") as fork:
+            an, fragments = load_program(f.read(), fork.read(), layout, game.ppc)
+        used, required = {}, set()
+        for symbol in [s for a in (an, *(f.analysis for f in fragments)) for s in a.pef.symbols]:
+            libraries = used.setdefault(symbol["name"], [])
+            if symbol["library"] not in libraries:
+                libraries.append(symbol["library"])
+            if not symbol["weak"]:
+                required.add(symbol["name"])
+        used = {name: ", ".join(libraries) for name, libraries in used.items()}
+        return cpu, used, sorted(required - implemented_imports(game)), None
     from .m68k.gen import load
     with open(rsrc_path, "rb") as f:
         _, _, funcs = load(f.read(), layout, game.m68k)
@@ -188,9 +194,11 @@ def report(game, source=None, show_all=False):
     cpu, used, missing, funcs = analyse_details(game, source)
     if cpu == "ppc":
         print(f"{game.name}: PowerPC, {len(used)} imported functions, {len(missing)} not implemented")
+        absent = used.keys() - implemented_imports(game)
         for name in sorted(used, key=str.lower):
-            if show_all or name in missing:
-                print(f"  {'MISSING' if name in missing else 'ok     '} {name:28s} {used[name]}")
+            if show_all or name in absent:
+                state = "MISSING" if name in missing else "weak   " if name in absent else "ok     "
+                print(f"  {state} {name:28s} {used[name]}")
     else:
         print(f"{game.name}: 68k, {len(used)} traps used, {len(missing)} not implemented")
         for trap in sorted(used):

@@ -498,6 +498,7 @@ void t_ReadDateTime(uint32_t op) {
 
 void t_ExitToShell(uint32_t op) {
     (void)op;
+    guest_finish();
     plat_shutdown();
     exit(0);
 }

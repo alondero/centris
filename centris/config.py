@@ -45,8 +45,16 @@ class M68kConfig:
 
 
 @dataclass
+class PpcFragment:
+    """PEF containers in resources that the program loads with GetMemFragment."""
+    resource: str
+    ids: list | None = None
+
+
+@dataclass
 class PpcConfig:
     patches: list = field(default_factory=list)
+    fragments: list = field(default_factory=list)
 
 
 ORIGINAL_ICON = "original"
@@ -138,6 +146,19 @@ def _modules(items, game_dir):
         out.append(CodeModule(os.path.join(game_dir, item["file"]) if "file" in item else None,
                               item.get("resource"), [int(n) for n in item["ids"]] if "ids" in item else None,
                               [int(e) for e in item.get("entries", [0])], item.get("packing")))
+    return out
+
+
+def _fragments(items):
+    out = []
+    for i, item in enumerate(items):
+        at = f"[[ppc.fragment]][{i}]"
+        _check_keys(item, {"resource", "ids"}, at)
+        if "resource" not in item:
+            raise ConfigError(f"{at}: missing 'resource'")
+        if len(item["resource"]) != 4:
+            raise ConfigError(f"{at}: a resource type has four characters")
+        out.append(PpcFragment(item["resource"], [int(n) for n in item["ids"]] if "ids" in item else None))
     return out
 
 
@@ -248,8 +269,8 @@ def load(path):
                       _modules(m.get("module", []), game_dir))
 
     p = raw.get("ppc", {})
-    _check_keys(p, {"patch"}, "[ppc]")
-    ppc = PpcConfig(_patches(p.get("patch", []), "[[ppc.patch]]"))
+    _check_keys(p, {"patch", "fragment"}, "[ppc]")
+    ppc = PpcConfig(_patches(p.get("patch", []), "[[ppc.patch]]"), _fragments(p.get("fragment", [])))
 
     android = _android(raw.get("android", {}), slug)
 

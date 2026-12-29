@@ -48,7 +48,8 @@ anything extracted from it.
 
 This recompiles nothing; it reads the code and reports which Toolbox calls the game uses and
 which of them the runtime does not implement. A short `MISSING` list is the amount of runtime work
-ahead. An empty one means the game will at least link and start.
+ahead. An empty one means the game will at least link and start. A `weak` line is a PowerPC import that
+the program itself says may be absent: it finds a null address there and goes without the call.
 
 Two further lists point at trouble that otherwise shows up only while playing: calls whose handler
 exists but does nothing, and computed jumps the 68k analysis cannot follow, which stop the game when
@@ -72,6 +73,7 @@ Recompiler errors at this stage are about code it could not follow:
 | Pictures appear at the top left of the screen and the window stays blank | The program writes to the screen itself and expects a compact Mac's. Set `[runtime] screen = "512x342"` |
 | 68k: the code after a `switch` runs wild | A compiler `switch` helper followed by an inline table. Add it to `[m68k.switch_helpers]` |
 | PowerPC: `cannot resolve switch at …` | A jump-table shape the analysis does not know yet; extend `_analyse_switches` in `centris/ppc/analyze.py` |
+| `GetMemFragment: no recompiled fragment matches …` in the log | The program loads a PowerPC code fragment itself. Name the resource type in a `[[ppc.fragment]]`. A container that the program unpacks or changes first is not supported |
 | `unimplemented toolbox trap A9xx (Name)` / `unimplemented import Name` | Implement it (step 6) |
 | `no emitter for op …` | An instruction the recompiler has not met yet. Add it to `decode.py` and `emit.py` of that CPU; the decoder tests compare against capstone |
 
