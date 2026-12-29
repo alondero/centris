@@ -376,8 +376,10 @@ static int scroll_into(int start, int end, int view_start, int view_end) {
 static void show_selection(uint32_t h) {
     if (!auto_scrolls(h)) return;
     Rect dest = rd_rect(tp(h) + TE_DEST), view = rd_rect(tp(h) + TE_VIEW);
-    int pos = g16(h, TE_SELEND), lh = g16(h, TE_LINEH), k = line_of(h, pos), a = line_start(h, k);
-    int x = line_left(h, k) + width_of(h, te_text(h) + a, pos - a), y = dest.top + k * lh;
+    int first, last;
+    sel_bounds(h, &first, &last);
+    int lh = g16(h, TE_LINEH), k = line_of(h, first), a = line_start(h, k);
+    int x = line_left(h, k) + width_of(h, te_text(h) + a, first - a), y = dest.top + k * lh;
     scroll_text(h, scroll_into(x, x + CARET_WIDTH, view.left, view.right),
                 scroll_into(y, y + lh, view.top, view.bottom));
 }

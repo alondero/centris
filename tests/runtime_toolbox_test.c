@@ -378,6 +378,18 @@ static void test_text_edit(void) {
     call_trap(0xA9D1, 'V', "LLL", 0, 0, te);
     call_trap(0xA811, 'V', "L", te);
     CHECK_EQ(dest_top(te), 0);
+    call_trap(0xA812, 'V', "WWL", 0, (uint32_t)-1000, te);
+    call_trap(0xA9D1, 'V', "LLL", 4, 27, te);
+    CHECK_EQ(dest_top(te), lowest);
+    call_trap(0xA811, 'V', "L", te);
+    CHECK_EQ(dest_top(te), -line);
+    call_trap(0xA812, 'V', "WWL", 0, (uint32_t)-1000, te);
+    call_trap(0xA9D1, 'V', "LLL", 27, 4, te);
+    call_trap(0xA811, 'V', "L", te);
+    CHECK_EQ(dest_top(te), -line);
+    call_trap(0xA9D1, 'V', "LLL", 0, 27, te);
+    call_trap(0xA811, 'V', "L", te);
+    CHECK_EQ(dest_top(te), 0);
     uint32_t second_line = (uint32_t)(line + 2) << 16;
     CHECK_EQ(call_trap(0xA83C, 'W', "LL", second_line, te), 4);
     CHECK_EQ(call_trap(0xA83C, 'W', "LL", second_line | 199, te), 7);

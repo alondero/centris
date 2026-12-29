@@ -21,6 +21,7 @@ The records are real and shared rather than private copies.
 - `t_TEScroll` (`runtime/te.c`): TEScroll moves the text within the view rectangle and draws what comes into view.
 - `dark_pixels` (`tests/runtime_dialog_test.c`): TEScroll moves the text on the screen at once: programs with a scroll bar or rolling credits rely on it and do not call TEUpdate afterwards.
 - `auto_scrolls` (`runtime/te.c`): Automatic scrolling is off until TEAutoView turns it on, and TESelView does nothing while it is off. The setting lives in a handle at the record's `hDispatchRec`, as on a Mac, so the visible fields keep their meaning.
+- `show_selection` (`runtime/te.c`): TESelView brings the start of the selection into view, not its end. TESetSelect and TEDelete do not scroll: Inside Macintosh leaves that to TESelView, also when automatic scrolling is on.
 - `t_DialogDispatch` (`runtime/dialog.c`): The high byte of the selector counts the words of arguments, so a call that is not supported takes them off the stack and returns `paramErr`.
 
 ## Consequences
