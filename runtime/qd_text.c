@@ -335,6 +335,33 @@ static Strike *strike_from_system(int family, int size, int face) {
 }
 #endif
 
+static void set_line_height(Strike *s, int ascent, int descent, int leading) {
+    int height = ascent + descent, shift = ascent - s->ascent;
+    for (int c = 0; c < 256; c++) {
+        if (!s->bits[c]) continue;
+        size_t w = (size_t)s->gw[c];
+        uint8_t *rows = (uint8_t *)calloc(w * (size_t)height + 1, 1);
+        if (!rows) rt_fatal("out of memory for a font");
+        for (int y = 0; y < s->height; y++)
+            if (y + shift >= 0 && y + shift < height) memcpy(rows + (size_t)(y + shift) * w, s->bits[c] + (size_t)y * w, w);
+        free(s->bits[c]);
+        s->bits[c] = rows;
+    }
+    s->ascent = ascent;
+    s->descent = descent;
+    s->height = height;
+    s->leading = leading;
+}
+
+static Strike *strike_with_mac_line_height(int family, int size, int face) {
+    enum { geneva = 3, courier = 22, courierAscentPerMille = 754, courierDescentPerMille = 246 };
+    Strike *s = strike_from_system(family, size, face);
+    if (family == geneva) set_line_height(s, size, size / 4, (size + 6) / 12);
+    if (family == courier)
+        set_line_height(s, (size * courierAscentPerMille + 500) / 1000, (size * courierDescentPerMille + 500) / 1000, 0);
+    return s;
+}
+
 const Strike *font_strike(int family, int size, int face) {
     if (family == 1) family = 3;
     if (size <= 0) size = 12;
@@ -346,7 +373,7 @@ const Strike *font_strike(int family, int size, int face) {
     int fsize;
     const uint8_t *f = app_font(family, size, &fsize);
     if (f) s = strike_from_nfnt(f);
-    else s = strike_from_system(family, size, face);
+    else s = strike_with_mac_line_height(family, size, face);
     if (ncache < 64) {
         cache[ncache].family = family;
         cache[ncache].size = size;

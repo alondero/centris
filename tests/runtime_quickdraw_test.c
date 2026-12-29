@@ -4574,6 +4574,34 @@ static void test_font_without_a_space(void) {
     CHECK_EQ(s->gw[' '], 0);
 }
 
+static void test_system_fonts_have_the_line_height_of_the_mac(void) {
+    enum { geneva = 3, courier = 22 };
+    static const struct { int family, size, height; } cases[] = {
+        {geneva, 9, 12}, {geneva, 10, 13}, {geneva, 12, 16}, {geneva, 18, 24},
+        {courier, 9, 9}, {courier, 10, 10}, {courier, 12, 12}, {courier, 24, 24}};
+    for (int i = 0; i < 8; i++) {
+        const Strike *s = font_strike(cases[i].family, cases[i].size, 0);
+        CHECK_EQ(s->ascent + s->descent + s->leading, cases[i].height);
+        CHECK_EQ(s->height, s->ascent + s->descent);
+    }
+}
+
+static void test_rgb_colours_on_a_basic_port_are_the_nearest_classic_ones(void) {
+    static const struct { uint32_t rgb, fg; } cases[] = {
+        {0x000000, 33}, {0xFFFFFF, 30}, {0xFF2010, 205}, {0x10C020, 341},
+        {0x000090, 409}, {0x00FFFF, 273}, {0xF000F0, 137}, {0xFFFF33, 69}};
+    uint32_t saved = qd_port(), port = mm_new_ptr(256), rgb = mm_new_ptr(8);
+    call_trap(0xA86F, 'V', "L", port);
+    for (int i = 0; i < 8; i++) {
+        rgb_to_mac(cases[i].rgb, rgb);
+        call_trap(0xAA14, 'V', "L", rgb);
+        call_trap(0xAA15, 'V', "L", rgb);
+        CHECK_EQ(RD32(port + PORT_FGCOLOR), cases[i].fg);
+        CHECK_EQ(RD32(port + PORT_BKCOLOR), cases[i].fg);
+    }
+    qd_set_port(saved);
+}
+
 static void test_picture_starts_in_black(void) {
     uint32_t out = mm_new_ptr(4), rp = mm_new_ptr(8);
     Rect frame = mkrect(0, 0, 8, 8);
@@ -4608,6 +4636,8 @@ int main(void) {
     uint32_t globals = mm_new_ptr(512) + 256;
     call_trap(0xA86E, 'V', "L", globals);
     test_font_without_a_space();
+    test_system_fonts_have_the_line_height_of_the_mac();
+    test_rgb_colours_on_a_basic_port_are_the_nearest_classic_ones();
     test_1bit_transparent();
     test_depths();
     test_update_gworld();

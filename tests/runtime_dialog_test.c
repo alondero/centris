@@ -783,6 +783,44 @@ static void test_only_the_current_field_shows_a_caret(void) {
     call_trap(0xA983, 'V', "L", d);
 }
 
+static uint32_t add_static_text_dialog(int proc, const char *text) {
+    uint32_t items = mm_new_handle(256), bounds = mm_new_ptr(8);
+    memset(mem + deref(items), 0, 256);
+    put_item(deref(items) + 2, mkrect(10, 10, 110, 100), 8 | 128, text);
+    wr_rect(bounds, mkrect(dialogTop, dialogLeft, dialogTop + 120, dialogLeft + 110));
+    return call_trap(0xA97D, 'L', "LLLBWLBLL", 0, bounds, pstring(""), 1, (uint32_t)proc, 0xFFFFFFFFu, 0, 0, items);
+}
+
+static int text_bottom(uint32_t d) {
+    call_trap(0xA981, 'V', "L", d);
+    for (int y = dialogTop + 109; y >= dialogTop + 10; y--)
+        if (dark_pixels(dialogLeft + 10, y, dialogLeft + 100, y + 1)) return y - dialogTop;
+    return 0;
+}
+
+static void test_static_text_uses_the_font_of_the_dialog(void) {
+    uint32_t d = add_static_text_dialog(3, "one two three four five six seven eight");
+    int in_system_font = text_bottom(d);
+    call_trap(0xA873, 'V', "L", d);
+    call_trap(0xA887, 'V', "W", 22);
+    call_trap(0xA88A, 'V', "W", 6);
+    int in_small_font = text_bottom(d);
+    CHECK(in_small_font > 0);
+    CHECK(in_small_font < in_system_font);
+    call_trap(0xA983, 'V', "L", d);
+}
+
+static void test_only_colour_dialogs_have_a_colour_port(void) {
+    uint32_t d = new_test_dialog();
+    CHECK(!port_is_color(d));
+    call_trap(0xA983, 'V', "L", d);
+    uint32_t bounds = mm_new_ptr(8);
+    wr_rect(bounds, mkrect(dialogTop, dialogLeft, dialogTop + 220, dialogLeft + 240));
+    d = call_trap(0xAA4B, 'L', "LLLBWLBLL", 0, bounds, pstring(""), 1, 2, 0xFFFFFFFFu, 0, 0, make_items());
+    CHECK(port_is_color(d));
+    call_trap(0xA983, 'V', "L", d);
+}
+
 int main(int argc, char **argv) {
     char menu_dump[1024];
     snprintf(menu_dump, sizeof menu_dump, "%s.menus", argc > 1 ? argv[1] : "dialog");
@@ -813,6 +851,8 @@ int main(int argc, char **argv) {
     test_text_scrolls();
     test_activation_skips_windows_never_in_front();
     test_only_the_current_field_shows_a_caret();
+    test_static_text_uses_the_font_of_the_dialog();
+    test_only_colour_dialogs_have_a_colour_port();
     if (failures)
         fprintf(stderr, "dialog tests: %d failure(s)\n", failures);
     else

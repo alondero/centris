@@ -636,6 +636,16 @@ int wm_screen_written(void) {
     return 1;
 }
 
+static int modal_framed_dialog(uint32_t w) {
+    int proc = w ? wm_proc_id(w) : 0;
+    return dialog_is(w) && (proc == 1 || proc == 2 || proc == 3 || proc == 5);
+}
+
+static int blocks_other_windows(uint32_t w) {
+    if (!w || !dialog_is(w)) return 0;
+    return wm_all_dialogs_modal || (modal_framed_dialog(w) && dialog_ran_modally(w));
+}
+
 static void host_sync(void) {
     if (plat_headless) return;
     uint32_t f = native_front();
@@ -644,8 +654,7 @@ static void host_sync(void) {
         main_win = m;
         plat_win_set_main(m ? info(m)->host : 0);
     }
-    int proc = f ? wm_proc_id(f) : 0;
-    int modal = f && dialog_is(f) && (wm_all_dialogs_modal || proc == 1 || proc == 2 || proc == 3 || proc == 5);
+    int modal = blocks_other_windows(f);
     for (int i = 0; i < nwins; i++)
         if (!modal || wins[i].w == f) plat_win_enable(wins[i].host, 1);
     for (int i = 0; i < nwins; i++) {
@@ -663,6 +672,8 @@ static void host_sync(void) {
     for (int i = 0; i < nwins; i++)
         if (modal && wins[i].w != f) plat_win_enable(wins[i].host, 0);
 }
+
+void wm_modal_dialog_started(void) { host_sync(); }
 
 static void set_port_vis(uint32_t w, const HRgn *vc) {
     Point o = port_origin(w);
@@ -992,7 +1003,7 @@ void wm_move_window_to(uint32_t w, int h, int v) {
 }
 
 void wm_host_activated(uint32_t w) {
-    if (!info(w) || !RD8(w + W_VISIBLE) || wm_front() == w) return;
+    if (!info(w) || !RD8(w + W_VISIBLE) || wm_front() == w || modal_framed_dialog(native_front())) return;
     from_host = 1;
     bring_to_front(w);
     from_host = 0;
