@@ -9,17 +9,14 @@ static void t_ResrvMem(uint32_t op) { (void)op; D(0) = 0; }
 static int lower_mac(int c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
 
 static void t_CmpString(uint32_t op) {
-    uint32_t a = A(0), b = A(1);
-    int na = a ? RD8(a) : 0, nb = b ? RD8(b) : 0;
-    int insensitive = (op & 0x0600) != 0;
-    int n = na < nb ? na : nb, cmp = 0;
-    for (int i = 0; i < n; i++) {
-        int ca = RD8(a + 1 + i), cb = RD8(b + 1 + i);
-        if (insensitive) { ca = lower_mac(ca); cb = lower_mac(cb); }
-        if (ca != cb) { cmp = ca < cb ? -1 : 1; break; }
+    uint32_t a = A(0), b = A(1), length = D(0) >> 16;
+    int case_sensitive = (op & 0x0400) != 0;
+    int differ = length != (D(0) & 0xFFFF);
+    for (uint32_t i = 0; i < length && !differ; i++) {
+        int ca = RD8(a + i), cb = RD8(b + i);
+        differ = case_sensitive ? ca != cb : lower_mac(ca) != lower_mac(cb);
     }
-    if (!cmp && na != nb) cmp = na < nb ? -1 : 1;
-    D(0) = (uint32_t)(int32_t)cmp;
+    D(0) = (uint32_t)differ;
 }
 
 static void t_SysEnvirons(uint32_t op) {
