@@ -1839,6 +1839,32 @@ static void test_catalog_search_positions(const char *dir) {
     end_search(&second);
 }
 
+static void test_large_folder_entries(void) {
+    uint32_t big = folder_id(2, "Big"), pb = named_pb(2, "Big");
+    CHECK_EQ(call_fs(selGetCatInfo, pb), noErr);
+    CHECK_EQ(RD16(pb + 52), 300u);
+    Search s = new_search(matchFullName | matchFolderCount, 10);
+    search_name(&s, "Big");
+    WR16(s.low + 52, 300);
+    WR16(s.high + 52, 300);
+    CHECK_EQ(call_fs(selCatSearch, s.pb), eofErr);
+    CHECK(found_names(&s, "Big,"));
+    end_search(&s);
+
+    uint32_t text = new_buf(256);
+    char last[256];
+    pb = named_pb(big, "");
+    WR32(pb + 18, text);
+    WR16(pb + 28, 300);
+    CHECK_EQ(call_fs(selGetCatInfo, pb), noErr);
+    pstr_to_c(text, last, sizeof last);
+    CHECK(!strcmp(last, "entry299"));
+    pb = named_pb(big, "");
+    WR16(pb + 28, 301);
+    CHECK_EQ(call_fs(selGetCatInfo, pb), fnfErr);
+    mm_dispose_ptr(text);
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
         fprintf(stderr, "file tests: need a temporary directory\n");
@@ -1862,6 +1888,7 @@ int main(int argc, char **argv) {
     test_software_volume_lock(argv[1]);
     test_moving_off_a_locked_volume(argv[1]);
     test_catalog_search_positions(argv[1]);
+    test_large_folder_entries();
 #if RT_CPU_PPC
     test_ppc_imports(argv[1]);
 #endif

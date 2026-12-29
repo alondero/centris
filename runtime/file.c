@@ -76,7 +76,6 @@
 #define APP_REF 1
 #define MAXVOLS 8
 #define MAXWD 32
-#define MAXLIST 256
 #define MAX_RANGE_LOCKS 128
 #define MAX_CATALOG_ENTRIES 65535
 #define MAX_SEARCH_CATALOGS 8
@@ -1300,49 +1299,58 @@ static void catalog_build(Catalog *c, int vol) {
 }
 
 typedef struct {
-    int n;
     int include_dirs;
-    char names[MAXLIST][256];
-    int is_dir[MAXLIST];
+    int count, capacity;
+    char **names;
 } DirList;
 
-static int list_cb(const char *name, int is_dir, void *ctxv) {
-    DirList *l = (DirList *)ctxv;
-    if (is_sidecar_name(name)) return 0;
-    if (!l->include_dirs && is_dir) return 0;
-    if (l->n >= MAXLIST) return 1;
-    snprintf(l->names[l->n], sizeof l->names[l->n], "%s", name);
-    l->is_dir[l->n] = is_dir;
-    l->n++;
+static int count_cb(const char *name, int is_dir, void *ctxv) {
+    (void)is_dir;
+    *(int *)ctxv += !is_sidecar_name(name);
     return 0;
 }
 
-static int list_dir(const char *path, int include_dirs, DirList *out) {
-    memset(out, 0, sizeof *out);
-    out->include_dirs = include_dirs;
-    int err = plat_fs_read_dir(path, list_cb, out);
-    if (err != noErr) return err;
-    int idx[MAXLIST];
-    for (int i = 0; i < out->n; i++) idx[i] = i;
-    for (int i = 1; i < out->n; i++) {
-        int key = idx[i], j = i - 1;
-        while (j >= 0) {
-            int c = rt_stricmp(out->names[idx[j]], out->names[key]);
-            if (!c) c = strcmp(out->names[idx[j]], out->names[key]);
-            if (c <= 0) break;
-            idx[j + 1] = idx[j];
-            j--;
-        }
-        idx[j + 1] = key;
+static int count_entries(const char *dir, int *count) {
+    *count = 0;
+    int err = plat_fs_read_dir(dir, count_cb, count);
+    if (*count > UINT16_MAX) *count = UINT16_MAX;
+    return err;
+}
+
+static int list_cb(const char *name, int is_dir, void *ctxv) {
+    DirList *l = (DirList *)ctxv;
+    if (is_sidecar_name(name) || (is_dir && !l->include_dirs)) return 0;
+    if (l->count == l->capacity) {
+        int grown = l->capacity ? l->capacity * 2 : 64;
+        char **bigger = (char **)realloc(l->names, sizeof *bigger * (size_t)grown);
+        if (!bigger) return 1;
+        l->names = bigger;
+        l->capacity = grown;
     }
-    DirList sorted = *out;
-    sorted.n = out->n;
-    for (int i = 0; i < out->n; i++) {
-        snprintf(sorted.names[i], sizeof sorted.names[i], "%s", out->names[idx[i]]);
-        sorted.is_dir[i] = out->is_dir[idx[i]];
+    size_t size = strlen(name) + 1;
+    char *copy = (char *)malloc(size);
+    if (!copy) return 1;
+    memcpy(copy, name, size);
+    l->names[l->count++] = copy;
+    return 0;
+}
+
+static int compare_names(const void *a, const void *b) {
+    const char *x = *(char *const *)a, *y = *(char *const *)b;
+    int c = rt_stricmp(x, y);
+    return c ? c : strcmp(x, y);
+}
+
+static int entry_name_at(const char *dir, int index, int include_dirs, char *name, int max) {
+    DirList l = {.include_dirs = include_dirs};
+    int found = plat_fs_read_dir(dir, list_cb, &l) == noErr && index <= l.count;
+    if (found) {
+        qsort(l.names, (size_t)l.count, sizeof *l.names, compare_names);
+        snprintf(name, (size_t)max, "%s", l.names[index - 1]);
     }
-    *out = sorted;
-    return noErr;
+    for (int i = 0; i < l.count; i++) free(l.names[i]);
+    free(l.names);
+    return found;
 }
 
 static void fill_catalog_record(uint32_t pb, int vol, const char *path, int is_dir, int set_name,
@@ -1371,9 +1379,8 @@ static void fill_catalog_record(uint32_t pb, int vol, const char *path, int is_d
         WR8(pb + 31, 0);
         for (int i = 0; i < 16; i++) WR8(pb + IO_FLFNDRINFO + (uint32_t)i, m.info[i]);
         WR32(pb + IO_DIRID, node_id);
-        DirList dl;
         int entries = 0;
-        if (list_dir(path, 1, &dl) == noErr) entries = dl.n;
+        count_entries(path, &entries);
         WR16(pb + 52, (uint16_t)entries);
         for (int i = 54; i < 72; i++) WR8(pb + (uint32_t)i, 0);
         WR32(pb + 72, m.cr);
@@ -1543,9 +1550,9 @@ static int16_t do_delete(int16_t vref, int32_t dirID, const char *name) {
         const char *root = volume_root_path(vol);
         if (root && path_eq(full, root)) return fBsyErr;
         if (wd_references(full)) return fBsyErr;
-        DirList dl;
-        if (list_dir(full, 1, &dl) != noErr) return ioErr;
-        if (dl.n > 0) return fBsyErr;
+        int entries = 0;
+        if (count_entries(full, &entries) != noErr) return ioErr;
+        if (entries > 0) return fBsyErr;
         int r = plat_fs_remove_dir(full);
         if (r != noErr) return (int16_t)r;
         remove_meta(full);
@@ -1748,10 +1755,7 @@ static void fill_volume_info(uint32_t pb, int hfs, int vi) {
     PlatFsInfo st;
     if (root) plat_fs_stat(root, &st); else memset(&st, 0, sizeof st);
     int nfiles = 0;
-    if (root) {
-        DirList dl;
-        if (list_dir(root, 1, &dl) == noErr) nfiles = dl.n;
-    }
+    if (root) count_entries(root, &nfiles);
     uint32_t np = RD32(pb + IO_NAMEPTR);
     if (np) c_to_pstr(volumes[vi].name, np);
     WR16(pb + IO_VREFNUM, (uint16_t)volumes[vi].ref);
@@ -1949,11 +1953,11 @@ void t_GetFileInfo(uint32_t op) {
     int err = resolve_vol_base(vref, &vol, &base, NULL);
     if (err != noErr) { finish_pb(pb, (int16_t)err); return; }
     if (index > 0) {
-        DirList dl;
-        if (list_dir(base, 0, &dl) != noErr || index > dl.n) { finish_pb(pb, fnfErr); return; }
+        char entry[256];
+        if (!entry_name_at(base, index, 0, entry, sizeof entry)) { finish_pb(pb, fnfErr); return; }
         char path[RT_PATH_MAX];
-        path_join(base, dl.names[index - 1], path, sizeof path);
-        fill_fileparam(pb, vol, path, 1, dl.names[index - 1]);
+        path_join(base, entry, path, sizeof path);
+        fill_fileparam(pb, vol, path, 1, entry);
         finish_pb(pb, noErr);
         return;
     }
@@ -2385,11 +2389,11 @@ void t_HGetFInfo(uint32_t op) {
         base = dp;
     }
     if (index > 0) {
-        DirList dl;
-        if (list_dir(base, 0, &dl) != noErr || index > dl.n) { finish_pb(pb, fnfErr); return; }
+        char entry[256];
+        if (!entry_name_at(base, index, 0, entry, sizeof entry)) { finish_pb(pb, fnfErr); return; }
         char path[RT_PATH_MAX];
-        path_join(base, dl.names[index - 1], path, sizeof path);
-        fill_fileparam(pb, vol, path, 1, dl.names[index - 1]);
+        path_join(base, entry, path, sizeof path);
+        fill_fileparam(pb, vol, path, 1, entry);
         finish_pb(pb, noErr);
         return;
     }
@@ -2738,13 +2742,13 @@ static void pb_get_cat_info(uint32_t pb) {
         base = dp;
     }
     if (index > 0) {
-        DirList dl;
-        if (list_dir(base, 1, &dl) != noErr || index > dl.n) { finish_pb(pb, fnfErr); return; }
+        char entry[256];
+        if (!entry_name_at(base, index, 1, entry, sizeof entry)) { finish_pb(pb, fnfErr); return; }
         char path[RT_PATH_MAX];
-        path_join(base, dl.names[index - 1], path, sizeof path);
+        path_join(base, entry, path, sizeof path);
         PlatFsInfo st;
         if (plat_fs_stat(path, &st) != noErr) { finish_pb(pb, fnfErr); return; }
-        fill_catalog_record(pb, vol, path, st.is_dir, 1, dl.names[index - 1]);
+        fill_catalog_record(pb, vol, path, st.is_dir, 1, entry);
         finish_pb(pb, noErr);
         return;
     }
@@ -3006,9 +3010,10 @@ static int entry_matches(const SearchCriteria *c, int is_dir, const char *path, 
     if ((bits & MATCH_BACKED_UP) && !in_range(c, IO_FLBKDAT, 0)) return 0;
     if ((bits & MATCH_PARENT) && !in_range(c, IO_FLPARID, parent)) return 0;
     if (bits & MATCH_FOLDER_COUNT) {
-        DirList dl;
-        if (!is_dir || list_dir(path, 1, &dl) != noErr) return 0;
-        if (dl.n < (int)RD16(c->low + FOLDER_COUNT_FIELD) || dl.n > (int)RD16(c->high + FOLDER_COUNT_FIELD)) return 0;
+        int entries = 0;
+        if (!is_dir || count_entries(path, &entries) != noErr) return 0;
+        if (entries < (int)RD16(c->low + FOLDER_COUNT_FIELD) || entries > (int)RD16(c->high + FOLDER_COUNT_FIELD))
+            return 0;
     }
     uint32_t file_only = MATCH_DATA_LENGTH | MATCH_DATA_PHYSICAL | MATCH_RSRC_LENGTH | MATCH_RSRC_PHYSICAL;
     if (!(bits & file_only)) return 1;
