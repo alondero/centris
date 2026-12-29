@@ -324,6 +324,7 @@ void plat_post_mouse_down(Point where, uint32_t win, int part, uint32_t result);
 void plat_flush_events(void);
 Point plat_mouse(void);
 uint32_t qd_cursor_handle(void);
+void qd_write_arrow_cursor(uint32_t cursor);
 uint32_t qd_cursor_alloc(void);
 uint32_t qd_cursor_current(void);
 void qd_cursor_set_ccursor(uint32_t h);
