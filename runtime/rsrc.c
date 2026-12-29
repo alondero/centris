@@ -681,6 +681,7 @@ void t_SizeResource(uint32_t op) {
     uint32_t h = pop_l();
     RsrcEntry *e = find_handle(h);
     if (e) sync_entry_from_handle(e);
+    set_res_err(e ? noErr : resNotFound);
     ret_l(e ? e->len : (uint32_t)-1);
 }
 void t_ResError(uint32_t op) { (void)op; ret_w(RD16(LM_ResErr)); }
@@ -704,6 +705,11 @@ void t_GetString(uint32_t op) {
     (void)op;
     int16_t id = pop_w();
     ret_l(rsrc_get(FOURCC('S', 'T', 'R', ' '), id));
+}
+const char *rsrc_name_at(uint32_t type, int index) {
+    for (int i = 0; i < nentries; i++)
+        if (entries[i].type == type && !index--) return entries[i].name;
+    return NULL;
 }
 void t_CountResources(uint32_t op) {
     (void)op;

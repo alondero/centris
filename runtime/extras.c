@@ -42,7 +42,7 @@ enum {
 #endif
 enum { GESTALT_MACHINE_OF_SYSENVIRONS_ZERO = 2 };
 
-static void t_SysEnvirons(uint32_t op) {
+void t_SysEnvirons(uint32_t op) {
     (void)op;
     uint32_t r = A(0);
     if (!r) { D(0) = (uint32_t)-50; return; }
@@ -76,12 +76,11 @@ static const GestaltFeature gestalt_features[] = {
     {"sysa", 2},
     {"cput", 0x101},
     {"addr", gestalt32BitAddressing | gestalt32BitSysZone | gestalt32BitCapable},
-    {"snd ", gestaltStereoCapability | gestaltMultiChannels},
 #else
     {"sysa", 1},
     {"addr", gestalt32BitCapable},
-    {"snd ", gestaltStereoCapability | gestaltSndPlayDoubleBuffer | gestaltMultiChannels},
 #endif
+    {"snd ", gestaltStereoCapability | gestaltSndPlayDoubleBuffer | gestaltMultiChannels},
     {"vers", 1},
     {"mach", MODEL_MACHINE},
     {"proc", MODEL_CPU_FLAG + 1},
@@ -133,7 +132,7 @@ static void t_Gestalt(uint32_t op) {
     D(0) = (uint32_t)(int32_t)err;
 }
 
-static void t_SwapMMUMode(uint32_t op) {
+void t_SwapMMUMode(uint32_t op) {
     (void)op;
     uint8_t old = RD8(LM_MMU32Bit), mmu_mode = (uint8_t)D(0);
     WR8(LM_MMU32Bit, mmu_mode);
@@ -148,7 +147,7 @@ static void t_HWPriv(uint32_t op) { (void)op; }
 static void t_IdleState(uint32_t op) { (void)op; D(0) = 0; }
 
 #define fontNotOutlineErr (-32615)
-static void t_FontDispatch(uint32_t op) {
+void t_FontDispatch(uint32_t op) {
     static uint8_t outline_preferred, preserve_glyph;
     (void)op;
     switch (D(0) & 0xFFFF) {
@@ -191,7 +190,7 @@ static void process_information(uint32_t info) {
     WR32(info + 48, 0);
     WR32(info + 52, RD32(LM_Ticks));
 }
-static void t_OSDispatch(uint32_t op) {
+void t_OSDispatch(uint32_t op) {
     (void)op;
     int selector = pop_w();
     uint32_t a, b;
@@ -991,7 +990,7 @@ static void script_call_without_handler(uint32_t sel) {
     else if (result_bytes == 4) ret_l(0);
 }
 
-static void t_TextDispatch(uint32_t op) {
+void t_TextDispatch(uint32_t op) {
     (void)op;
     uint32_t selector = pop_l(), sel = without_script_code(selector);
     if (script_manager_dispatch(sel) || script_text_dispatch(sel)) return;
@@ -1008,7 +1007,7 @@ static void t_TextDispatch(uint32_t op) {
     } else script_call_without_handler(selector);
 }
 
-static void t_AliasDispatch(uint32_t op) {
+void t_AliasDispatch(uint32_t op) {
     (void)op;
     if ((D(0) & 0xFFFF) == 0) {   /* FindFolder */
         uint32_t dirid = pop_l(), vrefout = pop_l();
@@ -1053,7 +1052,7 @@ static void t_TEStylNew(uint32_t op) { t_TENew(op); }
 #define Q_HEAD 2
 #define Q_TAIL 6
 #define Q_ERR 0xFFFFFFFFu
-static void t_Enqueue(uint32_t op) {
+void t_Enqueue(uint32_t op) {
     (void)op;
     uint32_t element = A(0), queue = A(1), tail = RD32(queue + Q_TAIL);
     WR32(element, 0);
@@ -1061,7 +1060,7 @@ static void t_Enqueue(uint32_t op) {
     WR32(queue + Q_TAIL, element);
     D(0) = 0;
 }
-static void t_Dequeue(uint32_t op) {
+void t_Dequeue(uint32_t op) {
     (void)op;
     uint32_t element = A(0), queue = A(1), previous = 0;
     uint32_t at = RD32(queue + Q_HEAD);
@@ -1078,8 +1077,8 @@ static void t_Dequeue(uint32_t op) {
     D(0) = 0;
 }
 
-static void t_InfoScrap(uint32_t op) { (void)op; ret_l(0x960); }
-static void t_UnloadScrap(uint32_t op) { (void)op; }
+void t_InfoScrap(uint32_t op) { (void)op; ret_l(0x960); }
+void t_UnloadScrap(uint32_t op) { (void)op; }
 
 static void t_Pack1(uint32_t op) {
     (void)op;
@@ -1089,7 +1088,7 @@ static void t_Pack1(uint32_t op) {
 
 enum { nsDrvErr = -56 };
 
-static void t_Pack2(uint32_t op) {
+void t_Pack2(uint32_t op) {
     (void)op;
     uint16_t sel = pop_uw();
     if (rt_trace_traps) rt_log("Pack2 selector %04X", sel);
@@ -1184,7 +1183,7 @@ static int intl_compare(uint32_t a, int na, uint32_t b, int nb) {
     return na < nb ? -1 : na > nb;
 }
 
-static void t_Pack6(uint32_t op) {
+void t_Pack6(uint32_t op) {
     (void)op;
     uint16_t sel = pop_uw();
     uint32_t a, b;
@@ -1260,7 +1259,7 @@ static void t_Pack7(uint32_t op) {
     }
 }
 
-static void t_PopUpMenuSelect(uint32_t op) {
+void t_PopUpMenuSelect(uint32_t op) {
     (void)op;
     int16_t item = pop_w();
     int16_t left = pop_w(), top = pop_w();

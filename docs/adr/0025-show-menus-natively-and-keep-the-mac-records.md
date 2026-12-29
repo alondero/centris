@@ -24,6 +24,7 @@ The Mac records are the source. The native bar and pop-ups are built from them, 
 - `test_menu_bar_strip` (`tests/runtime_display_test.c`): The bar is as tall as MBarHeight says, and hidden when that is 0.
 - `test_menu_bar_keeps_ports` (`tests/runtime_display_test.c`): The current port, the Window Manager port and their clips belong to the program: none of it changes, and none of it limits where the bar is painted.
 - `test_menu_bar_keeps_window_content` (`tests/runtime_display_test.c`): A window that starts below the menu bar keeps its first rows, and so does a window with pixels of its own that the user has dragged up into the bar's rows.
+- `t_InsertResMenu` (`runtime/menu.c`): The names of all open files' resources of the type go in alphabetical order after the item, except names that start with a period or a percent sign. They are literal text: `;`, `(` and `/` mean nothing in them.
 
 ## Consequences
 

@@ -254,31 +254,35 @@ void t_AppendMenu(uint32_t op) {
     pstr_to_c(d, s, sizeof s);
     append_meta(m, s);
 }
+static void insert_items_of(uint32_t m, int after, uint32_t source) {
+    uint32_t at = after < count_items(m) ? item_ptr(m, after + 1) - mp(m) : menu_end(m) - mp(m);
+    uint32_t start = 14 + 1 + RD8(mp(source) + 14), length = menu_end(source) - mp(source) - start;
+    uint32_t old = mm_handle_size(m);
+    if (old <= at) return;
+    mm_set_handle_size(m, old + length);
+    uint8_t *b = mem + mp(m);
+    memmove(b + at + length, b + at, old - at);
+    memcpy(b + at, mem + mp(source) + start, length);
+    int added = count_items(source);
+    uint32_t flags = RD32(mp(m) + 10), moved = flags;
+    for (int item = after + 1; item <= 31; item++) {
+        uint32_t enabled = item <= after + added ? 1u : flags >> (item - added) & 1u;
+        moved = (moved & ~(1u << item)) | enabled << item;
+    }
+    WR32(mp(m) + 10, moved);
+    calc_size(m);
+}
 void t_InsertMenuItem(uint32_t op) {
     (void)op;
     int16_t after = pop_w();
     uint32_t d = pop_l(), m = pop_l();
     char s[256];
     pstr_to_c(d, s, sizeof s);
-    int n = count_items(m);
-    if (after >= n) { append_meta(m, s); return; }
-    uint32_t tmp = new_menu(0, "");
-    append_meta(tmp, s);
-    uint32_t ins_at = item_ptr(m, after + 1) - mp(m);
-    uint32_t tstart = mp(tmp) + 14 + 1 + RD8(mp(tmp) + 14);
-    uint32_t tlen = menu_end(tmp) - tstart;
-    uint32_t old = mm_handle_size(m);
-    mm_set_handle_size(m, old + tlen);
-    uint8_t *b = mem + mp(m);
-    memmove(b + ins_at + tlen, b + ins_at, old - ins_at);
-    memcpy(b + ins_at, mem + mp(tmp) + 14 + 1 + RD8(mp(tmp) + 14), tlen);
-    uint32_t f = RD32(mp(m) + 10);
-    int added = count_items(tmp);
-    uint32_t low = f & ((2u << after) - 1);
-    uint32_t high = (f & ~((2u << after) - 1)) << added;
-    WR32(mp(m) + 10, low | high | (((1u << added) - 1) << (after + 1)));
-    mm_dispose_handle(tmp);
-    calc_size(m);
+    if (after >= count_items(m)) { append_meta(m, s); return; }
+    uint32_t items = new_menu(0, "");
+    append_meta(items, s);
+    insert_items_of(m, after < 0 ? 0 : after, items);
+    mm_dispose_handle(items);
 }
 void t_DeleteMenuItem(uint32_t op) {
     (void)op;
@@ -295,7 +299,29 @@ void t_DeleteMenuItem(uint32_t op) {
     calc_size(m);
 }
 void t_AppendResMenu(uint32_t op) { (void)op; pop_l(); pop_l(); }
-void t_InsertResMenu(uint32_t op) { (void)op; pop_w(); pop_l(); pop_l(); }
+static int by_name(const void *a, const void *b) {
+    const char *first = *(const char *const *)a, *second = *(const char *const *)b;
+    int order = rt_stricmp(first, second);
+    return order ? order : strcmp(first, second);
+}
+static int shown_in_menus(const char *name) { return name[0] && name[0] != '.' && name[0] != '%'; }
+void t_InsertResMenu(uint32_t op) {
+    (void)op;
+    int after = pop_w();
+    uint32_t type = pop_l(), m = pop_l();
+    int count = 0, last = count_items(m);
+    while (rsrc_name_at(type, count)) count++;
+    const char **names = (const char **)malloc(sizeof *names * ((size_t)count + 1));
+    if (!names) return;
+    for (int i = 0; i < count; i++) names[i] = rsrc_name_at(type, i);
+    qsort(names, (size_t)count, sizeof *names, by_name);
+    uint32_t items = new_menu(0, "");
+    for (int i = 0; i < count; i++)
+        if (shown_in_menus(names[i])) append_item(items, names[i], 0, 0, 0, 0, 1);
+    free(names);
+    insert_items_of(m, after < 0 ? 0 : after > last ? last : after, items);
+    mm_dispose_handle(items);
+}
 void t_InsertMenu(uint32_t op) {
     (void)op;
     int16_t before = pop_w();

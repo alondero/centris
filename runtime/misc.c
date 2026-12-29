@@ -22,6 +22,8 @@ enum { accEvent = 64, accRun = 65, accCursor = 66, accMenu = 67, accUndo = 68 };
 
 #define FAKE_TB_BASE 0xFE0000u
 #define FAKE_OS_BASE 0xFD0000u
+#define HFS_TRAP_BIT 0x0200u
+#define UNIMPLEMENTED_TRAP 0xA89Fu
 
 void t_GetTrapAddress(uint32_t op) {
     uint32_t n = D(0) & 0xFFFF;
@@ -29,9 +31,19 @@ void t_GetTrapAddress(uint32_t op) {
     if (op & 0x0200) tool = (op & 0x0400) != 0;
     else tool = (n & 0x0800) || (n & 0x3FF) >= 0x50;
     uint32_t full = tool ? (0xA800 | (n & 0x3FF)) : (0xA000 | (n & 0xFF));
-    if (tool && !trap_is_registered(full)) full = 0xA89F;
+    if (!trap_is_registered(tool ? full : full | HFS_TRAP_BIT)) {
+        full = UNIMPLEMENTED_TRAP;
+        tool = 1;
+    }
     A(0) = tool ? FAKE_TB_BASE + 2 * (full & 0x3FF) : FAKE_OS_BASE + 2 * (full & 0xFF);
     D(0) = 0;
+}
+
+uint32_t trap_at_address(uint32_t address) {
+    if (address >= FAKE_TB_BASE && address < FAKE_TB_BASE + 2 * 0x400) return 0xA800 | (address - FAKE_TB_BASE) / 2;
+    if (address < FAKE_OS_BASE || address >= FAKE_OS_BASE + 2 * 0x100) return 0;
+    uint32_t op = 0xA000 | (address - FAKE_OS_BASE) / 2;
+    return trap_is_registered(op) ? op : op | HFS_TRAP_BIT;
 }
 
 void t_SetTrapAddress(uint32_t op) { (void)op; D(0) = 0; }
@@ -662,7 +674,7 @@ static void t_PowerOff(uint32_t op) { (void)op; rt_shut_down(0); }
 
 enum { LAUNCH_EXTENDED = 6, LAUNCH_FLAGS = 14, extendedBlock = 0x4C43, launchContinue = 0x4000 };
 
-static void t_Launch(uint32_t op) {
+void t_Launch(uint32_t op) {
     uint32_t pb = A(0);
     if ((op & 0x3FF) == 0x1F2 && RD16(pb + LAUNCH_EXTENDED) == extendedBlock && (RD16(pb + LAUNCH_FLAGS) & launchContinue)) {
         D(0) = (uint32_t)(int32_t)fnfErr;
@@ -838,35 +850,35 @@ void t_GetAppParms(uint32_t op) {
     if (aph) WR32(aph, 0);
 }
 
-static void pb_noerr_trap(uint32_t op) {
+void t_OffLine(uint32_t op) {
     (void)op;
     uint32_t pb = A(0);
     if (pb) WR16(pb + 16, noErr);
     D(0) = noErr;
 }
 
-static void t_Control(uint32_t op) {
+void t_Control(uint32_t op) {
     (void)op;
     uint32_t pb = A(0);
     if (pb) WR16(pb + 16, (uint16_t)-17);
     D(0) = (uint32_t)(int32_t)-17; /* controlErr */
 }
 
-static void t_Status(uint32_t op) {
+void t_Status(uint32_t op) {
     (void)op;
     uint32_t pb = A(0);
     if (pb) WR16(pb + 16, (uint16_t)-18);
     D(0) = (uint32_t)(int32_t)-18; /* statusErr */
 }
 
-static void t_KillIO(uint32_t op) {
+void t_KillIO(uint32_t op) {
     (void)op;
     uint32_t pb = A(0);
     if (pb) WR16(pb + 16, noErr);
     D(0) = noErr;
 }
 
-static void t_SetDateTime(uint32_t op) {
+void t_SetDateTime(uint32_t op) {
     (void)op;
     WR32(LM_Time, D(0));
     D(0) = noErr;
@@ -888,7 +900,7 @@ static void t_DrvrRemove(uint32_t op) {
     D(0) = noErr;
 }
 
-static void t_RelString(uint32_t op) {
+void t_RelString(uint32_t op) {
     uint32_t a = A(0), b = A(1);
     int na = (int)((D(0) >> 16) & 0xFFFF), nb = (int)(D(0) & 0xFFFF);
     int n = na < nb ? na : nb, cmp = 0;
@@ -904,13 +916,13 @@ static void t_RelString(uint32_t op) {
     D(0) = (uint32_t)(int32_t)cmp;
 }
 
-static void t_HSetRBit(uint32_t op) {
+void t_HSetRBit(uint32_t op) {
     (void)op;
     uint32_t h = A(0);
     if (h) mm_set_state(h, (uint8_t)(mm_get_state(h) | 0x20));
 }
 
-static void t_HClrRBit(uint32_t op) {
+void t_HClrRBit(uint32_t op) {
     (void)op;
     uint32_t h = A(0);
     if (h) mm_set_state(h, (uint8_t)(mm_get_state(h) & ~0x20));
@@ -922,7 +934,7 @@ static void t_InitUtil(uint32_t op) { (void)op; D(0) = noErr; }
 static void t_InitQueue(uint32_t op) { (void)op; D(0) = 0; }
 static void t_SetGrowZone(uint32_t op) { (void)op; }
 static void t_PurgeMem(uint32_t op) { (void)op; }
-static void t_AddDrive(uint32_t op) { (void)op; }
+void t_AddDrive(uint32_t op) { (void)op; }
 static void t_ReadParam(uint32_t op) { (void)op; D(0) = noErr; }
 static void t_WriteParam(uint32_t op) { (void)op; D(0) = noErr; }
 static void t_ReadXPRam(uint32_t op) { (void)op; D(0) = noErr; }
@@ -940,7 +952,7 @@ void os_register(void) {
     TB(0xA016, t_InitQueue);
     TB(0xA019, t_InitZone);
     TB(0xA02C, t_InitApplZone);
-    TB(0xA035, pb_noerr_trap);
+    TB(0xA035, t_OffLine);
     TB(0xA037, t_ReadParam);
     TB(0xA038, t_WriteParam);
     TB(0xA03A, t_SetDateTime);

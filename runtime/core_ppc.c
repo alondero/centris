@@ -111,30 +111,52 @@ void guest_state_restore(GuestState *s) {
     s->used = 0;
 }
 
+#define ASYNC_TRAP_BIT 0x0400u
+
 typedef struct {
     const char *name;
     void (*native)(void);
     TrapFn trap;
     const char *args;
     char ret;
+    SelectorPlace selector_place;
+    uint32_t selector;
+    uint32_t param_block_trap;
 } Import;
 
 #define IMPORT_BRIDGE(name, args, ret) void t_##name(uint32_t);
 #define IMPORT_BRIDGE_AS(name, trap, args, ret) void t_##trap(uint32_t);
+#define IMPORT_SELECTOR(name, trap, place, selector, args, ret) void t_##trap(uint32_t);
+#define IMPORT_PARAM_BLOCK(name, trap, op) void t_##trap(uint32_t);
+#define IMPORT_PARAM_BLOCK_PAIR(name, trap, op, selector) void t_##trap(uint32_t);
 #define IMPORT_NATIVE(name) void ppc_custom_##name(void);
 #include "ppc_imports.inc"
 #undef IMPORT_BRIDGE
 #undef IMPORT_BRIDGE_AS
+#undef IMPORT_SELECTOR
+#undef IMPORT_PARAM_BLOCK
+#undef IMPORT_PARAM_BLOCK_PAIR
 #undef IMPORT_NATIVE
 
-#define IMPORT_BRIDGE(name, args, ret) { #name, NULL, t_##name, args, ret },
-#define IMPORT_BRIDGE_AS(name, trap, args, ret) { #name, NULL, t_##trap, args, ret },
-#define IMPORT_NATIVE(name) { #name, ppc_custom_##name, NULL, NULL, 0 },
+#define IMPORT_BRIDGE(import, signature, result) \
+    { .name = #import, .trap = t_##import, .args = signature, .ret = result },
+#define IMPORT_BRIDGE_AS(import, handler, signature, result) \
+    { .name = #import, .trap = t_##handler, .args = signature, .ret = result },
+#define IMPORT_SELECTOR(import, handler, place, value, signature, result) \
+    { .name = #import, .trap = t_##handler, .args = signature, .ret = result, .selector_place = place, .selector = value },
+#define IMPORT_PARAM_BLOCK(import, handler, op) { .name = #import, .trap = t_##handler, .param_block_trap = op },
+#define IMPORT_PARAM_BLOCK_PAIR(import, handler, op, value) \
+    { .name = #import "Sync", .trap = t_##handler, .param_block_trap = op, .selector = value }, \
+    { .name = #import "Async", .trap = t_##handler, .param_block_trap = (op) | ASYNC_TRAP_BIT, .selector = value },
+#define IMPORT_NATIVE(import) { .name = #import, .native = ppc_custom_##import },
 static const Import library_imports[] = {
 #include "ppc_imports.inc"
 };
 #undef IMPORT_BRIDGE
 #undef IMPORT_BRIDGE_AS
+#undef IMPORT_SELECTOR
+#undef IMPORT_PARAM_BLOCK
+#undef IMPORT_PARAM_BLOCK_PAIR
 #undef IMPORT_NATIVE
 
 #define MAX_GAME_IMPORTS 256
@@ -181,12 +203,13 @@ int ppc_import_is_bound(const char *name) { return find_import(name) != NULL; }
 
 uint32_t ppc_arg(int i) { return i < 8 ? ppc.r[3 + i] : RD32(ppc.r[1] + 24 + 4 * (uint32_t)i); }
 
-void ppc_bridge(void (*fn)(uint32_t), const char *sig, char ret) {
+static void bridge(TrapFn fn, uint32_t op, const char *sig, char ret, SelectorPlace place, uint32_t selector) {
     int n = (int)strlen(sig);
     if (n > 16) rt_fatal("ppc_bridge: more than 16 arguments");
     uint32_t saved_a7 = cpu.a[7];
     uint32_t base = (saved_a7 - 96) & ~3u;
-    uint32_t total = 0;
+    uint32_t selector_size = place == SELECTOR_WORD ? 2u : place == SELECTOR_LONG ? 4u : 0u;
+    uint32_t total = selector_size;
     for (int i = 0; i < n; i++) total += sig[i] == 'L' ? 4u : 2u;
     WR32(base + total, 0);
     uint32_t off = total;
@@ -198,13 +221,31 @@ void ppc_bridge(void (*fn)(uint32_t), const char *sig, char ret) {
         else if (c == 'B') WR16(base + off, v ? 0x0100u : 0u);
         else WR16(base + off, v & 0xFFFFu);
     }
+    if (place == SELECTOR_WORD) WR16(base, selector);
+    else if (place == SELECTOR_LONG) WR32(base, selector);
+    else if (place == SELECTOR_D0) cpu.d[0] = selector;
     cpu.a[7] = base;
-    fn(0);
+    fn(op);
     if (ret == 'L') ppc.r[3] = RD32(cpu.a[7]);
     else if (ret == 'W') ppc.r[3] = (uint32_t)(int32_t)(int16_t)RD16(cpu.a[7]);
     else if (ret == 'B') ppc.r[3] = (RD16(cpu.a[7]) >> 8) ? 1u : 0u;
     else if (ret == 'C') ppc.r[3] = RD8(cpu.a[7]);
     cpu.a[7] = saved_a7;
+}
+
+void ppc_bridge(void (*fn)(uint32_t), const char *sig, char ret) { bridge(fn, 0, sig, ret, SELECTOR_NONE, 0); }
+
+void ppc_bridge_trap(uint32_t op, const char *args, char ret, SelectorPlace place, uint32_t selector) {
+    bridge(TRAP, op, args, ret, place, selector);
+}
+
+static void call_param_block_trap(const Import *im) {
+    uint32_t pb = ppc.r[3];
+    cpu.a[0] = pb;
+    cpu.d[0] = im->selector;
+    im->trap(im->param_block_trap);
+    if (im->param_block_trap & ASYNC_TRAP_BIT) rt_queue_io_completion(pb);
+    ppc.r[3] = (uint32_t)(int32_t)(int16_t)cpu.d[0];
 }
 
 void ppc_call_import(unsigned idx) {
@@ -217,7 +258,8 @@ void ppc_call_import(unsigned idx) {
     if (!im) rt_fatal("unimplemented import %s (add it to runtime/ppc_imports.inc or register it from the game's hooks)", rt_import_names[idx]);
     if (rt_watch_active) rt_watch_check(rt_import_names[idx], 0);
     if (im->native) im->native();
-    else ppc_bridge(im->trap, im->args, im->ret);
+    else if (im->param_block_trap) call_param_block_trap(im);
+    else bridge(im->trap, 0, im->args, im->ret, im->selector_place, im->selector);
     if (rt_watch_active) rt_watch_check(rt_import_names[idx], 1);
 }
 
