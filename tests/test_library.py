@@ -1294,16 +1294,16 @@ int main(void) {
 
     def test_pef_weak_imports_by_symbol_and_by_library(self):
         from tests.sample_programs import (
-            FUNCTION_SYMBOL,
             RELOCATE_IMPORTS,
-            WEAK_LIBRARY,
-            WEAK_SYMBOL,
             ImportLibrary,
             ImportSymbol,
             relocate,
         )
-        libraries = (ImportLibrary("One", (ImportSymbol("Same"), ImportSymbol("Perhaps", FUNCTION_SYMBOL | WEAK_SYMBOL))),
-                     ImportLibrary("Two", (ImportSymbol("Same"),), WEAK_LIBRARY))
+        function, weak_function, weak_library_options_byte = 0x02, 0x82, 0x40000000
+        initialise_first_options_byte = 0x80000000
+        libraries = (ImportLibrary("One", (ImportSymbol("Same", function), ImportSymbol("Perhaps", weak_function)),
+                                   initialise_first_options_byte),
+                     ImportLibrary("Two", (ImportSymbol("Same", function),), weak_library_options_byte))
         an = self.analyse_pef([self.BLR], libraries=libraries, relocations=[relocate(RELOCATE_IMPORTS, 3)])
         self.assertEqual([(s["library"], s["name"], s["weak"]) for s in an.pef.symbols],
                          [("One", "Same", False), ("One", "Perhaps", True), ("Two", "Same", True)])
