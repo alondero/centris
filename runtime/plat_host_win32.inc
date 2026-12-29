@@ -706,7 +706,7 @@ static int draw_frame(HostWin *hw) {
         for (int y = 0; y < hw->ph; y++) {
             uint32_t *row = hw->conv + (size_t)y * (size_t)hw->pw;
             for (int x = 0; x < hw->pw; x++) {
-                uint32_t rgb;
+                uint32_t rgb = row[x];
                 if (wm_overlay_pixel(hw->content.left + x, hw->content.top + y, &rgb)) row[x] = rgb;
             }
         }
@@ -801,7 +801,7 @@ static void blit(HostWin *hw, HDC dc) {
         for (int y = 0; y < hw->ph; y++) {
             uint32_t *row = hw->conv + (size_t)y * (size_t)hw->pw;
             for (int x = 0; x < hw->pw; x++) {
-                uint32_t rgb;
+                uint32_t rgb = row[x];
                 if (wm_overlay_pixel(hw->content.left + x, hw->content.top + y, &rgb)) row[x] = rgb;
             }
         }
