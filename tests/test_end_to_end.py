@@ -191,5 +191,52 @@ class PpcFragmentTest(unittest.TestCase):
         self.assertRegex(text, r"weak +NoSuchCall +AbsentLib")
 
 
+class PpcMemoryFragmentTest(unittest.TestCase):
+    """A program that loads recompiled fragments from its resources with GetMemFragment."""
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            build.find_gcc()
+        except build.BuildError as e:
+            raise unittest.SkipTest(str(e)) from e
+        tmp = tempfile.TemporaryDirectory(prefix="centris-memory-fragment-")
+        cls.addClassCleanup(tmp.cleanup)
+        cls.dir = os.path.join(tmp.name, "sample")
+        source = os.path.join(tmp.name, "sample.dsk")
+        image, cls.expected = sample_programs.ppc_fragment_loader_program()
+        with open(source, "wb") as f:
+            f.write(image)
+        log = io.StringIO()
+        with contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
+            created = cli.main(["new", cls.dir, "--name", "Sample", "--source", source])
+            with open(os.path.join(cls.dir, "game.toml"), "a", encoding="utf-8") as f:
+                f.write(f'\n[[ppc.fragment]]\nresource = "{sample_programs.FRAGMENT_TYPE.decode()}"\n')
+            if created or cli.main(["survey", cls.dir]) or cli.main(["build", cls.dir]):
+                raise AssertionError(log.getvalue())
+        cls.survey = log.getvalue()
+        with open(os.path.join(cls.dir, "script.txt"), "w", encoding="utf-8") as f:
+            f.write("wait 60\nquit\n")
+        cls.ran = subprocess.run(
+            [config.load(cls.dir).exe_path, "--headless", "--trace-traps", "--script", "script.txt", "--data-dir", "data"],
+            cwd=cls.dir, capture_output=True, text=True, timeout=60)
+
+    def test_results_of_loading_calling_finding_and_closing(self):
+        self.assertEqual(self.ran.returncode, 0, self.ran.stderr[-3000:])
+        reported = [int(value, 16) for value in re.findall(r"import \d+ BitNot lr=\w+ r3=(\w+)", self.ran.stderr)]
+        self.assertEqual(reported, self.expected)
+
+    def test_termination_runs_once_for_each_connection(self):
+        calls = re.findall(r"import \d+ (\w+)", self.ran.stderr)
+        self.assertEqual(calls.count("Button"), 2)
+        self.assertEqual(calls[-2:], ["ExitToShell", "Button"])
+
+    def test_the_log_names_the_missing_configuration(self):
+        self.assertRegex(self.ran.stderr, r"GetMemFragment.*ppc\.fragment")
+
+    def test_survey_includes_what_the_fragments_import(self):
+        self.assertRegex(self.survey, r"weak +NoSuchSymbol")
+
+
 if __name__ == "__main__":
     unittest.main()

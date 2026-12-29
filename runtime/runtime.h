@@ -33,10 +33,22 @@ extern const uint32_t rt_toc_base;
 extern const char *const rt_import_names[];
 extern const int rt_import_count;
 typedef struct { int import; uint32_t address; } WeakImportSlot;
+typedef struct { const char *name; uint32_t value; bool in_data; uint8_t symbol_class; } FragmentExport;
+typedef struct {
+    const char *name;
+    const uint8_t *container; uint32_t container_size;
+    const uint8_t *data; uint32_t data_size;
+    const uint32_t *pointers; int pointer_count;
+    uint32_t main_offset, init_offset, term_offset;
+    const WeakImportSlot *weak_slots; int weak_slot_count;
+    const FragmentExport *exports; int export_count;
+} MemoryFragment;
 typedef struct {
     uint32_t init_vector, term_vector;
     const WeakImportSlot *weak_slots;
     int weak_slot_count;
+    const MemoryFragment *memory_fragments;
+    int memory_fragment_count;
 } CodeFragment;
 extern const CodeFragment rt_fragment;
 #else
@@ -115,6 +127,19 @@ uint32_t ppc_call_proc_args(uint32_t proc, uint32_t a0, uint32_t a1, uint32_t a2
 void ppc_import_register(const char *name, void (*fn)(void));
 void ppc_import_bridge(const char *name, void (*trap)(uint32_t), const char *args, char ret);
 int ppc_import_is_bound(const char *name);
+void ppc_clear_absent_weak_imports(const WeakImportSlot *slots, int count, uint32_t base);
+void ppc_close_all_connections(void);
+enum {
+    INIT_BLOCK_SIZE = 36,
+    INIT_BLOCK_CONNECTION = 8,
+    INIT_BLOCK_LOCATOR_KIND = 12,
+    INIT_BLOCK_FILE_SPEC = 16,
+    INIT_BLOCK_MEMORY_ADDRESS = 16,
+    INIT_BLOCK_MEMORY_LENGTH = 20,
+    INIT_BLOCK_FRAGMENT_NAME = 28,
+    MEMORY_LOCATOR = 0,
+    DATA_FORK_LOCATOR = 1,
+};
 #endif
 extern int rt_button_breaks_waits;
 #if RT_CPU_PPC

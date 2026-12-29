@@ -227,6 +227,9 @@ class _PpcCode(_Code):
     def mtctr(self, rs):
         self._x_form(rs, 9, 0, 467)
 
+    def bctrl(self):
+        self.longs(0x4E800421)
+
     def mtlr(self, rs):
         self._x_form(rs, 8, 0, 467)
 
@@ -363,7 +366,20 @@ def relocate(kind, count=1):
     return kind | count - 1
 
 
-def pef(code, data, libraries, relocations, main=0, init=None, term=None):
+ExportedSymbol = namedtuple("ExportedSymbol", "name kind value section", defaults=(DATA_SECTION,))
+
+
+def _export_tables(exports, strings):
+    """A hash table with one chain, the names' lengths and the symbols; the names join the strings."""
+    keys, symbols = b"", b""
+    for export in exports:
+        keys += struct.pack(">HH", len(export.name), 0)
+        symbols += struct.pack(">IIh", export.kind << 24 | len(strings), export.value, export.section)
+        strings += export.name.encode()
+    return struct.pack(">I", len(exports) << 18) + keys + symbols
+
+
+def pef(code, data, libraries, relocations, main=0, init=None, term=None, exports=()):
     """A PEF container; main, init and term are the offsets of their transition vectors in the data."""
     strings, library_table, symbols, symbol_count = bytearray(), b"", b"", 0
     for library in libraries:
@@ -373,13 +389,15 @@ def pef(code, data, libraries, relocations, main=0, init=None, term=None):
             symbols += struct.pack(">I", symbol.kind << 24 | len(strings))
             strings += symbol.name.encode() + b"\0"
         symbol_count += len(library.symbols)
+    export_tables = _export_tables(exports, strings)
+    strings += bytes(-len(strings) % 4)
     relocations = relocations + [0] * (len(relocations) % 2)
     relocations_at = 56 + len(library_table) + len(symbols) + 12
     strings_at = relocations_at + 2 * len(relocations)
     loader = b"".join(struct.pack(">iI", NO_SECTION if at is None else DATA_SECTION, at or 0) for at in (main, init, term))
-    loader += struct.pack(">8I", len(libraries), symbol_count, 1, relocations_at, strings_at, strings_at + len(strings), 0, 0)
+    loader += struct.pack(">8I", len(libraries), symbol_count, 1, relocations_at, strings_at, strings_at + len(strings), 0, len(exports))
     loader += library_table + symbols + struct.pack(">HHII", DATA_SECTION, 0, len(relocations), 0)
-    loader += struct.pack(f">{len(relocations)}H", *relocations) + strings
+    loader += struct.pack(f">{len(relocations)}H", *relocations) + strings + export_tables
     header = b"Joy!peffpwpc" + struct.pack(">5I2HI", 1, 0, 0, 0, 0, 3, 2, 0)[:28]
     body, position = b"", len(header) + 3 * 28
     for kind, section in ((0, code), (1, data), (4, loader)):
@@ -486,6 +504,185 @@ def ppc_fragment_program():
     init_at, term_at = (TRANSITION_VECTOR_SIZE * vectors.index(name) for name in ("init", "term"))
     return _disk_image(pef(code, data, FRAGMENT_LIBRARIES, relocations, 0, init_at, term_at),
                        resource_fork([(b"SMPL", 0, b"\0Sample")]))
+
+
+LOADABLE_LIBRARIES = (
+    ImportLibrary("InterfaceLib", (ImportSymbol("BitNot"), ImportSymbol("InitCursor"), ImportSymbol("Button"),
+                                   ImportSymbol("NoSuchSymbol", FUNCTION_SYMBOL | WEAK_SYMBOL))),
+)
+LOADABLE_COUNTER = 100
+LOADABLE_DATA_SYMBOL = 1
+FRAGMENT_TYPE, UNDECLARED_TYPE = b"PFRG", b"OTHR"
+WORKING_FRAGMENT, FAILING_FRAGMENT = 128, 129
+REFERENCE_FRAGMENT, FIND_FRAGMENT, PRIVATE_FRAGMENT = 1, 2, 5
+
+
+def loadable_fragment(init_result=0):
+    """A container that a program keeps in a resource. Main adds its argument to a counter in the fragment's own
+    data and returns it. The initialisation routine reports the length in its init block through BitNot."""
+    slots = [symbol.name for symbol in LOADABLE_LIBRARIES[0].symbols]
+    vectors = ("main", "init", "term", "exported")
+    slots_at = TRANSITION_VECTOR_SIZE * len(vectors)
+    offsets = {slot: slots_at + 4 * i for i, slot in enumerate(slots)}
+    counter_pointer = slots_at + 4 * len(slots)
+    counter = counter_pointer + 4
+    c = _PpcCode()
+
+    def add():
+        c.lwz(5, counter_pointer, 2)
+        c.lwz(4, 0, 5)
+        c.subf(3, 3, 4)
+        c.stw(3, 0, 5)
+
+    def init():
+        c.lwz(3, 20, 3)
+        c.call("BitNot")
+        c.li(3, init_result)
+
+    _framed(c, "main", add)
+    _framed(c, "init", init)
+    _framed(c, "term", lambda: c.call("Button"))
+    _framed(c, "exported", lambda: c.lwz(3, offsets["NoSuchSymbol"], 2))
+    for slot in slots:
+        c.glue(slot, offsets[slot])
+    code = c.finish()
+    data = b"".join(struct.pack(">II", c.labels[name], 0) for name in vectors) + bytes(4 * len(slots))
+    data += struct.pack(">II", counter, LOADABLE_COUNTER)
+    relocations = [relocate(RELOCATE_VECTORS, len(vectors)), relocate(RELOCATE_IMPORTS, len(slots)), relocate(RELOCATE_DATA)]
+    exports = (ExportedSymbol("WeakAddress", FUNCTION_SYMBOL, TRANSITION_VECTOR_SIZE * vectors.index("exported")),
+               ExportedSymbol("Counter", LOADABLE_DATA_SYMBOL, counter))
+    init_at, term_at = (TRANSITION_VECTOR_SIZE * vectors.index(name) for name in ("init", "term"))
+    return pef(code, data, LOADABLE_LIBRARIES, relocations, 0, init_at, term_at, exports)
+
+
+LOADER_IMPORTS = ("Get1Resource", "HLock", "GetMemFragment", "CloseConnection", "FindSymbol", "BitNot", "ExitToShell")
+
+
+class _FragmentLoader:
+    """Assembles a program that loads fragments; `expected` collects what each `report` must show."""
+
+    def __init__(self):
+        self.c, self.expected, self.data = _PpcCode(), [], bytearray(TRANSITION_VECTOR_SIZE + 4 * len(LOADER_IMPORTS))
+        self.slots = {name: TRANSITION_VECTOR_SIZE + 4 * i for i, name in enumerate(LOADER_IMPORTS)}
+
+    def variable(self, content=bytes(4)):
+        at = len(self.data)
+        self.data += content + bytes(-len(content) % 4)
+        return at
+
+    def string(self, text):
+        return self.variable(bytes([len(text)]) + text.encode())
+
+    def report(self, expected):
+        self.c.call("BitNot")
+        self.expected.append(expected & 0xFFFFFFFF)
+
+    def report_variable(self, variable, expected):
+        self.c.lwz(3, variable, 2)
+        self.report(expected)
+
+    def load(self, resource_type, number, length, flags, result, connection, main, message):
+        self.c.lwz(3, self.variable(resource_type), 2)
+        self.c.li(4, number)
+        self.c.call("Get1Resource")
+        self.c.mr(31, 3)
+        self.c.call("HLock")
+        self.c.lwz(3, 0, 31)
+        self.c.li(4, length)
+        self.c.addi(5, 2, self.string("Loaded"))
+        self.c.li(6, flags)
+        self.c.addi(7, 2, connection)
+        self.c.addi(8, 2, main)
+        self.c.addi(9, 2, message)
+        self.c.call("GetMemFragment")
+        self.report(result)
+
+    def call_vector(self, variable, argument, result):
+        self.c.lwz(12, variable, 2)
+        self.c.li(3, argument)
+        self.c.bl("pointer call")
+        self.c.lwz(2, 20, 1)
+        self.report(result)
+
+    def close(self, connection, result):
+        self.c.addi(3, 2, connection)
+        self.c.call("CloseConnection")
+        self.report(result)
+
+    def find(self, connection, name, address, kind, result):
+        self.c.lwz(3, connection, 2)
+        self.c.addi(4, 2, self.string(name))
+        self.c.addi(5, 2, address)
+        self.c.addi(6, 2, kind)
+        self.c.call("FindSymbol")
+        self.report(result)
+
+    def finish(self):
+        for name in LOADER_IMPORTS:
+            self.c.glue(name, self.slots[name])
+        self.c.label("pointer call")
+        self.c.longs(0x800C0000, 0x90410014, 0x7C0903A6, 0x804C0004, 0x4E800420)
+        libraries = [ImportLibrary("InterfaceLib", [ImportSymbol(name) for name in LOADER_IMPORTS])]
+        relocations = [relocate(RELOCATE_VECTORS), relocate(RELOCATE_IMPORTS, len(LOADER_IMPORTS))]
+        return pef(self.c.finish(), bytes(self.data), libraries, relocations)
+
+
+FORMAT_ERROR, NO_LIBRARY_ERROR, NO_SYMBOL_ERROR, CONNECTION_ERROR, INIT_ERROR = -2806, -2804, -2802, -2801, -2820
+
+
+def ppc_fragment_loader_program():
+    """A program that loads fragments from its resources, and the values it reports through BitNot in order.
+    The fragments report too: their initialisation routine the length it was given."""
+    working, failing = loadable_fragment(), loadable_fragment(init_result=7)
+    size = len(working)
+    p = _FragmentLoader()
+    first, first_main, second, second_main, again, again_main, message, address, kind = (p.variable() for _ in range(9))
+
+    p.c.mflr(0)
+    p.c.stw(0, 8, 1)
+    p.c.stwu(1, -64, 1)
+
+    p.load(FRAGMENT_TYPE, WORKING_FRAGMENT, size, FIND_FRAGMENT, NO_LIBRARY_ERROR, first, first_main, message)
+    p.report_variable(message, int.from_bytes(b"\x06Loa", "big"))
+
+    p.expected.append(size)
+    p.load(FRAGMENT_TYPE, WORKING_FRAGMENT, size, PRIVATE_FRAGMENT, 0, first, first_main, message)
+    p.call_vector(first_main, -5, LOADABLE_COUNTER + 5)
+    p.call_vector(first_main, -5, LOADABLE_COUNTER + 10)
+
+    p.expected.append(size)
+    p.load(FRAGMENT_TYPE, WORKING_FRAGMENT, size, PRIVATE_FRAGMENT, 0, second, second_main, message)
+    p.call_vector(second_main, -1, LOADABLE_COUNTER + 1)
+
+    p.load(FRAGMENT_TYPE, WORKING_FRAGMENT, size, REFERENCE_FRAGMENT, 0, again, again_main, message)
+    p.call_vector(again_main, -5, LOADABLE_COUNTER + 15)
+
+    p.find(first, "Counter", address, kind, 0)
+    p.c.lwz(3, address, 2)
+    p.c.lwz(3, 0, 3)
+    p.report(LOADABLE_COUNTER + 15)
+    p.report_variable(kind, LOADABLE_DATA_SYMBOL << 24)
+    p.find(first, "WeakAddress", address, kind, 0)
+    p.report_variable(kind, FUNCTION_SYMBOL << 24)
+    p.call_vector(address, 1, 0)
+    p.find(first, "counter", address, kind, NO_SYMBOL_ERROR)
+
+    p.close(second, 0)
+    p.find(second, "Counter", address, kind, CONNECTION_ERROR)
+    p.close(second, CONNECTION_ERROR)
+    p.close(again, 0)
+    p.call_vector(first_main, -5, LOADABLE_COUNTER + 20)
+
+    p.expected.append(len(failing))
+    p.load(FRAGMENT_TYPE, FAILING_FRAGMENT, len(failing), REFERENCE_FRAGMENT, INIT_ERROR, second, second_main, message)
+    p.report_variable(second_main, 0)
+    p.load(UNDECLARED_TYPE, 128, 8, REFERENCE_FRAGMENT, FORMAT_ERROR, second, second_main, message)
+    p.load(FRAGMENT_TYPE, WORKING_FRAGMENT, 60, REFERENCE_FRAGMENT, FORMAT_ERROR, second, second_main, message)
+    p.c.call("ExitToShell")
+
+    resources = [(b"SMPL", 0, b"\0Sample"), (FRAGMENT_TYPE, WORKING_FRAGMENT, working), (FRAGMENT_TYPE, FAILING_FRAGMENT, failing),
+                 (UNDECLARED_TYPE, 128, b"no fragment")]
+    return _disk_image(p.finish(), resource_fork(resources)), p.expected
 
 
 if __name__ == "__main__":

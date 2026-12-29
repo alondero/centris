@@ -152,12 +152,14 @@ def analyse_details(game, source=None):
     cpu = build_mod.detect_cpu(game, data_path)
     layout = Layout()
     if cpu == "ppc":
-        from .ppc.gen import load
-        with open(data_path, "rb") as f:
-            an = load(f.read(), layout, game.ppc)
+        from .ppc.gen import load_program
+        with open(data_path, "rb") as f, open(rsrc_path, "rb") as fork:
+            an, fragments = load_program(f.read(), fork.read(), layout, game.ppc)
         used, required = {}, set()
-        for symbol in an.pef.symbols:
-            used.setdefault(symbol["name"], []).append(symbol["library"])
+        for symbol in [s for a in (an, *(f.analysis for f in fragments)) for s in a.pef.symbols]:
+            libraries = used.setdefault(symbol["name"], [])
+            if symbol["library"] not in libraries:
+                libraries.append(symbol["library"])
             if not symbol["weak"]:
                 required.add(symbol["name"])
         used = {name: ", ".join(libraries) for name, libraries in used.items()}

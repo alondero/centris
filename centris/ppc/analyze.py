@@ -10,17 +10,18 @@ Addresses inside this module are offsets into the code section unless stated oth
 """
 import struct
 
-from ..formats.pef import PEF
+from ..formats.pef import DATA_SECTION, PEF
 from .decode import decode_section
 
 
 class Analysis:
-    def __init__(self, pef: PEF, layout, patches=()):
+    def __init__(self, pef: PEF, layout, patches=(), first_import=0, exports=()):
+        """first_import numbers the container's imports among all of the program's. exports are symbols of
+        this container that the program may look up."""
         self.pef = pef
         self.layout = layout
         self.code = self._patched(pef.section_bytes(0), patches)
         self.data = bytearray(pef.section_bytes(1))
-        layout.fit_code(layout.CODE_BASE + len(self.code), len(self.data))
         ptrs, imports = pef.decode_relocations(
             pef.loader_data[pef.reloc_instr_offset:pef.loader_strings_offset])
         self.import_names = [s["name"] for s in pef.symbols]
@@ -38,14 +39,15 @@ class Analysis:
             self.data[off:off + 4] = struct.pack(">I", val)
         self.import_slots = {}   # absolute address of a TOC slot -> import index
         for off, sym in imports:
-            val = struct.unpack(">I", self.data[off:off + 4])[0] + layout.IMP_BASE + sym * 8
+            val = struct.unpack(">I", self.data[off:off + 4])[0] + layout.IMP_BASE + (first_import + sym) * 8
             self.data[off:off + 4] = struct.pack(">I", val)
-            self.import_slots[layout.DATA_BASE + off] = sym
-        self.weak_import_slots = sorted((sym, slot) for slot, sym in self.import_slots.items() if pef.symbols[sym]["weak"])
-        main_code, self.toc = struct.unpack(">II", self.data[pef.main_offset:pef.main_offset + 8])
+            self.import_slots[layout.DATA_BASE + off] = first_import + sym
+        self.weak_import_slots = sorted((sym, slot) for slot, sym in self.import_slots.items()
+                                        if pef.symbols[sym - first_import]["weak"])
+        self.toc = self._find_toc(exports)
         self.toc_offset = self.toc - layout.DATA_BASE
         if not 0 <= self.toc_offset <= len(self.data):
-            raise ValueError("the main entry point's TOC pointer is outside the data section")
+            raise ValueError("the entry point's TOC pointer is outside the data section")
         self.raw_code = self.code
         self.data = bytes(self.data)
         self._find_glue_stubs()
@@ -65,6 +67,14 @@ class Analysis:
                 raise ValueError(f"patch at {p.address:06X}: expected {p.expect.hex()}, found {found.hex()}")
             code[off:off + len(p.replace)] = p.replace
         return bytes(code)
+
+    def _find_toc(self, exports):
+        """The TOC pointer in the first transition vector that something outside the container can reach."""
+        exported = [e.value for e in exports if e.section == DATA_SECTION]
+        for vector in (self.pef.main_vector, self.pef.init_vector, self.pef.term_vector, *exported):
+            if vector in self.code_reloc_offsets and vector + 4 in self.data_reloc_offsets:
+                return struct.unpack(">I", self.data[vector + 4:vector + 8])[0]
+        raise ValueError("the container has no entry point with a transition vector")
 
     def _find_glue_stubs(self):
         """Find generated glue stubs that load a TOC slot and jump to an import's TVector."""
@@ -112,12 +122,7 @@ class Analysis:
             if (layout.CODE_BASE <= code_addr < layout.CODE_BASE + self.code_end and
                     toc == self.toc):
                 self.tvectors[off] = code_addr - layout.CODE_BASE
-        main_tv_off = self.pef.main_offset
-        main_code, main_toc = struct.unpack(">II", data[main_tv_off:main_tv_off + 8])
-        self.main_toc = main_toc
-        self.main_code = main_code - layout.CODE_BASE
-        if not 0 <= self.main_code < self.code_end:
-            raise ValueError("the main entry point is outside the code section")
+        self.main_code = self.tvectors.get(self.pef.main_vector)
         for vector in (self.pef.init_vector, self.pef.term_vector):
             if vector is not None and vector not in self.tvectors:
                 raise ValueError(f"the initialisation or termination routine at data offset {vector:06x} is no transition vector")
@@ -125,7 +130,7 @@ class Analysis:
     def _find_functions(self):
         insns = decode_section(self.code, 0, self.code_end)
         self.insns = {i.addr: i for i in insns}
-        entries = {0, self.main_code}
+        entries = {0}
         for v in self.tvectors.values():
             entries.add(v)
         for i in insns:
