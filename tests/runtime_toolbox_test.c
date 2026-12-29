@@ -96,7 +96,7 @@ static uint32_t pstring(const char *text) {
 static int text_is(uint32_t at, const char *text) { return !memcmp(mem + at, text, strlen(text)); }
 
 enum { TYPE_ONE = FOURCC('T', 'S', 'T', '1'), TYPE_TWO = FOURCC('T', 'S', 'T', '2') };
-enum { resourceInMemory = -188, writingPastEnd = -189, inputOutOfBounds = -190, resFNotFound = -193 };
+enum { resourceInMemory = -188, writingPastEnd = -189, inputOutOfBounds = -190, resFNotFound = -193, resAttrErr = -198 };
 enum { mapReadOnly = 0x80, mapChanged = 0x20 };
 
 static int res_error(void) { return (int16_t)call_trap(0xA9AF, 'W', ""); }
@@ -133,6 +133,11 @@ static void test_resource_types_and_ids(void) {
     CHECK_EQ(call_trap(0xA81C, 'W', ""), 0);
 }
 
+static void resource_dispatch(int selector, const char *sig, uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
+    D(0) = (uint32_t)selector;
+    call_trap(0xA822, 'V', sig, a, b, c, d);
+}
+
 static void test_resource_file_attributes(void) {
     uint32_t file = pstring("attrs");
     call_trap(0xA9B1, 'V', "L", file);
@@ -154,9 +159,65 @@ static void test_resource_file_attributes(void) {
     CHECK_EQ(res_error(), resFNotFound);
 }
 
-static void resource_dispatch(int selector, const char *sig, uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
-    D(0) = (uint32_t)selector;
-    call_trap(0xA822, 'V', sig, a, b, c, d);
+static int file_exists(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (f) fclose(f);
+    return f != NULL;
+}
+
+static void test_read_only_resource_file(void) {
+    uint32_t file = pstring("locked"), buffer = mm_new_ptr(4);
+    memcpy(mem + buffer, "WXYZ", 4);
+    call_trap(0xA9B1, 'V', "L", file);
+    uint32_t ref = open_test_file("locked");
+    add_resource(TYPE_ONE, 128, "kept");
+    call_trap(0xA999, 'V', "W", ref);
+    call_trap(0xA9F7, 'V', "WW", ref, mapReadOnly);
+    uint32_t h = call_trap(0xA81F, 'L', "LW", TYPE_ONE, 128);
+    resource_dispatch(2, "LLLL", h, 0, buffer, 4);
+    CHECK_EQ(res_error(), resAttrErr);
+    resource_dispatch(3, "LL", h, 2, 0, 0);
+    CHECK_EQ(res_error(), resAttrErr);
+    CHECK_EQ(mm_handle_size(h), 4);
+    memcpy(mem + deref(h), "lost", 4);
+    call_trap(0xA9AA, 'V', "L", h);
+    call_trap(0xA9B0, 'V', "L", h);
+    CHECK_EQ(res_error(), resAttrErr);
+    call_trap(0xA999, 'V', "W", ref);
+    CHECK_EQ(res_error(), resAttrErr);
+    call_trap(0xA99A, 'V', "W", ref);
+    ref = open_test_file("locked");
+    h = call_trap(0xA81F, 'L', "LW", TYPE_ONE, 128);
+    CHECK(text_is(deref(h), "kept"));
+    memcpy(mem + deref(h), "seen", 4);
+    call_trap(0xA9AA, 'V', "L", h);
+    call_trap(0xA9B0, 'V', "L", h);
+    CHECK_EQ(res_error(), noErr);
+    call_trap(0xA99A, 'V', "W", ref);
+    ref = open_test_file("locked");
+    CHECK(text_is(deref(call_trap(0xA81F, 'L', "LW", TYPE_ONE, 128)), "seen"));
+    call_trap(0xA99A, 'V', "W", ref);
+}
+
+static void test_read_only_application_file(const char *data_dir) {
+    enum { APPLICATION_FILE = 1 };
+    char data[RT_PATH_MAX], overlay[RT_PATH_MAX + 64];
+    snprintf(data, sizeof data, "%s%c%s", data_dir, RT_PATH_SEP, rt_game.name);
+    host_resource_sidecar_path(data, overlay, sizeof overlay);
+    CHECK_EQ(call_trap(0xA994, 'W', ""), APPLICATION_FILE);
+    call_trap(0xA9F7, 'V', "WW", APPLICATION_FILE, mapReadOnly);
+    add_resource(TYPE_TWO, 900, "own");
+    uint32_t h = call_trap(0xA81F, 'L', "LW", TYPE_TWO, 900);
+    call_trap(0xA9B0, 'V', "L", h);
+    CHECK_EQ(res_error(), resAttrErr);
+    call_trap(0xA999, 'V', "W", APPLICATION_FILE);
+    CHECK_EQ(res_error(), resAttrErr);
+    rsrc_keep_app_changes();
+    CHECK(!file_exists(overlay));
+    call_trap(0xA9F7, 'V', "WW", APPLICATION_FILE, 0);
+    rsrc_keep_app_changes();
+    CHECK(file_exists(overlay));
+    call_trap(0xA9AD, 'V', "L", h);
 }
 
 static void test_partial_resources(void) {
@@ -587,6 +648,8 @@ int main(int argc, char **argv) {
     call_trap(0xA97B, 'V', "L", 0);
     test_resource_types_and_ids();
     test_resource_file_attributes();
+    test_read_only_resource_file();
+    test_read_only_application_file(argv[1]);
     test_partial_resources();
     test_dates();
     test_strings();

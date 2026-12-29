@@ -65,6 +65,11 @@ static ResFile *resfile_of(int16_t ref) {
     return NULL;
 }
 
+static int map_is_read_only(int16_t ref) {
+    const ResFile *rf = resfile_of(ref);
+    return ((rf ? rf->attrs : app_file_attrs) & mapReadOnly) != 0;
+}
+
 static void mark_dirty(int16_t ref) {
     if (ref < 2) app_dirty = 1;
     ResFile *rf = resfile_of(ref);
@@ -424,7 +429,7 @@ static int app_save_changes(void) {
 }
 
 void rsrc_keep_app_changes(void) {
-    if (app_dirty) app_save_changes();
+    if (app_dirty && !map_is_read_only(1)) app_save_changes();
 }
 
 void rsrc_forget_app_changes(void) { app_dirty = 0; }
@@ -806,7 +811,7 @@ static int resize_stored(RsrcEntry *e, uint32_t size) {
     return 1;
 }
 static int begin_stored_change(RsrcEntry *e, uint32_t size) {
-    if (e->system) return resAttrErr;
+    if (e->system || map_is_read_only(e->file_ref)) return resAttrErr;
     if (e->handle && RD32(e->handle)) sync_entry_from_handle(e);
     own_entry(e);
     if (size > e->len && !resize_stored(e, size)) return memFullErr;
@@ -878,7 +883,7 @@ void t_CloseResFile(uint32_t op) {
     ResFile *rf = resfile_of(ref);
     if (!rf) { set_res_err(rfNumErr); return; }
     sync_file_handles(ref);
-    if (rf->dirty && !(rf->attrs & mapReadOnly)) write_file_entries(rf->path, ref);
+    if (rf->dirty && !map_is_read_only(ref)) write_file_entries(rf->path, ref);
     for (int i = 0; i < nentries;) {
         RsrcEntry *e = &entries[i];
         if (e->file_ref == ref) {
@@ -1073,13 +1078,13 @@ void t_HCreateResFile(uint32_t op) {
 void t_UpdateResFile(uint32_t op) {
     (void)op;
     int16_t ref = pop_w();
+    if ((ref == 1 || resfile_of(ref)) && map_is_read_only(ref)) { set_res_err(resAttrErr); return; }
     if (ref == 1) {
         set_res_err(!app_dirty || app_save_changes() ? noErr : ioErr);
         return;
     }
     ResFile *rf = resfile_of(ref);
     if (!rf) { set_res_err(rfNumErr); return; }
-    if (rf->attrs & mapReadOnly) { set_res_err(resAttrErr); return; }
     if (!write_file_entries(rf->path, ref)) { set_res_err(ioErr); return; }
     rf->dirty = 0;
     set_res_err(noErr);
@@ -1184,6 +1189,7 @@ void t_WriteResource(uint32_t op) {
     RsrcEntry *e = find_handle(h);
     if (!e) { set_res_err(resNotFound); return; }
     sync_entry_from_handle(e);
+    if ((e->file_ref || e->changed) && map_is_read_only(e->file_ref)) { set_res_err(resAttrErr); return; }
     if (!e->file_ref && e->changed) {
         set_res_err(app_save_changes() ? noErr : ioErr);
         return;
