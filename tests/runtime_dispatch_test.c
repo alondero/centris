@@ -298,11 +298,11 @@ static void test_decimal_text(void) {
 
 static uint32_t script(uint32_t selector, char ret, const char *sig, uint32_t a, uint32_t b, uint32_t c, uint32_t d,
                        uint32_t e, uint32_t f) {
-    char full[8];
-    uint32_t v[7] = { a, b, c, d, e, f, 0 };
+    char full[10];
+    uint32_t v[8] = { a, b, c, d, e, f, 0, 0 };
     snprintf(full, sizeof full, "%sL", sig);
     v[strlen(sig)] = selector;
-    return call_trap(0xA8B5, ret, full, v[0], v[1], v[2], v[3], v[4], v[5], v[6]);
+    return call_trap(0xA8B5, ret, full, v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
 }
 
 static void test_script_text(void) {
@@ -356,6 +356,10 @@ static void test_script_text(void) {
         script(0x8008FFF2, 'V', "LL", out, back, 0, 0, 0, 0);
         CHECK(!memcmp(mem + when, mem + back, 8));
     }
+    CHECK_EQ(script(0xC2060012, 'W', "LWW", text, 5, 0, 0, 0, 0), 0x0100);
+    script(0xC012001A, 'V', "LWWBLLW", text, 15, 7, 0, 0, out);
+    CHECK_EQ(RD32(out), 5u << 16 | 7);
+    CHECK_EQ((int16_t)script(0xC20E0018, 'W', "LLWLW", text, out, 0, 0, 0, 0), paramErr);
     CHECK_EQ((int16_t)script(0x820EFFEE, 'W', "LWWWL", out, 1, 1, 1, out, 0), paramErr);
     CHECK_EQ(script(0x8404FFF0, 'L', "L", 0, 0, 0, 0, 0, 0), 0);
 }

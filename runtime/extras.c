@@ -881,20 +881,28 @@ static bool script_text_dispatch(uint32_t sel) {
     return false;
 }
 
+enum { RESULT_SIZE_MASK = 0x3F, ENDS_WITH_SCRIPT_CODE = 0x40000000 };
+
+static uint32_t without_script_code(uint32_t sel) {
+    if (!(sel & 0x80000000u) || !(sel & ENDS_WITH_SCRIPT_CODE)) return sel;
+    pop_w();
+    return sel & ~(uint32_t)ENDS_WITH_SCRIPT_CODE;
+}
+
 static void script_call_without_handler(uint32_t sel) {
     if (!(sel & 0x80000000u)) rt_fatal("unimplemented ScriptUtil selector %08X", sel);
     char key[16];
     snprintf(key, sizeof key, "su%08X", sel);
     rt_warn_once(key, "ScriptUtil selector %08X is not implemented", sel);
     A(7) += (sel >> 16) & 0xFF;
-    int result_bytes = (sel >> 24) & 0x7F;
+    int result_bytes = (sel >> 24) & RESULT_SIZE_MASK;
     if (result_bytes == 2) ret_w((uint16_t)paramErr);
     else if (result_bytes == 4) ret_l(0);
 }
 
 static void t_TextDispatch(uint32_t op) {
     (void)op;
-    uint32_t sel = pop_l();
+    uint32_t selector = pop_l(), sel = without_script_code(selector);
     if (script_manager_dispatch(sel) || script_text_dispatch(sel)) return;
     if (sel == 0x820CFFECu) scriptutil_string_to_format_rec();
     else if (sel == 0x8210FFE8u) scriptutil_extended_to_string();
@@ -906,7 +914,7 @@ static void t_TextDispatch(uint32_t op) {
     } else if (sel == 0x8008001Eu) {                            /* DrawJust(textPtr, textLength, slop) */
         int slop = pop_w(), n = pop_w();
         text_draw_justified(pop_l(), n, slop);
-    } else script_call_without_handler(sel);
+    } else script_call_without_handler(selector);
 }
 
 static void t_AliasDispatch(uint32_t op) {
