@@ -1202,7 +1202,8 @@ static void test_application_file(void) {
 }
 
 enum { opHOpen = 0xA200, opClose = 0xA001, opRead = 0xA002, opWrite = 0xA003, opSetEOF = 0xA012,
-       opHCreate = 0xA208, opHDelete = 0xA209, opHRename = 0xA20B, opHGetVInfo = 0xA207 };
+       opHCreate = 0xA208, opHDelete = 0xA209, opHRename = 0xA20B, opHGetVInfo = 0xA207, opHOpenRF = 0xA20A, opGetFPos = 0xA018,
+       opSetFPos = 0xA044, trapHCreateResFile = 0xA81B };
 enum { selCatMove = 0x05, selDirCreate = 0x06, selGetCatInfo = 0x09, selSetCatInfo = 0x0A, selSetVInfo = 0x0B,
        selLockRange = 0x10, selUnlockRange = 0x11, selCreateFileID = 0x14, selDeleteFileID = 0x15,
        selResolveFileID = 0x16, selCatSearch = 0x18, selGetVolParms = 0x30, selGetDirAccess = 0x32,
@@ -1650,6 +1651,124 @@ static void test_calls_a_local_volume_lacks(void) {
     mm_dispose_ptr(buf);
 }
 
+static void set_volume(int16_t vref, const char *name, int software_locked) {
+    uint32_t text = new_buf(64), pb = cleared_pb();
+    WR32(pb + 18, pstr_at(text, name));
+    WR16(pb + 22, (uint16_t)vref);
+    WR16(pb + 38, software_locked ? 0x8000 : 0);
+    CHECK_EQ(call_fs(selSetVInfo, pb), noErr);
+    mm_dispose_ptr(text);
+}
+
+static int volume_is_called(int16_t vref, const char *name) {
+    char shown[256];
+    uint32_t text = new_buf(256), pb = cleared_pb();
+    WR32(pb + 18, text);
+    WR16(pb + 22, (uint16_t)vref);
+    CHECK_EQ(call_pb(opHGetVInfo, pb, 0), noErr);
+    pstr_to_c(text, shown, sizeof shown);
+    mm_dispose_ptr(text);
+    return !strcmp(shown, name);
+}
+
+static int16_t rename_item(uint32_t dir_id, const char *from, const char *to) {
+    uint32_t text = new_buf(64), pb = named_pb(dir_id, from);
+    WR32(pb + 28, pstr_at(text, to));
+    int16_t err = call_pb(opHRename, pb, 0);
+    mm_dispose_ptr(text);
+    return err;
+}
+
+static int16_t create_resource_file(uint32_t dir_id, const char *name) {
+    uint32_t text = new_buf(64);
+    WR16(LM_ResErr, 0);
+    call_trap(trapHCreateResFile, 'V', "WLL", (uint32_t)-1, dir_id, pstr_at(text, name));
+    mm_dispose_ptr(text);
+    return (int16_t)RD16(LM_ResErr);
+}
+
+static int16_t create_spec_resource_file(uint32_t dir_id, const char *name) {
+    uint32_t spec = new_buf(72);
+    make_spec_buf(spec, -1, (int32_t)dir_id, name);
+    WR16(LM_ResErr, 0);
+    call_hl_void(0x000E, "LLLW", spec, FOURCC('T', 'E', 'S', 'T'), FOURCC('R', 'S', 'R', 'C'), 0);
+    mm_dispose_ptr(spec);
+    return (int16_t)RD16(LM_ResErr);
+}
+
+static uint64_t host_size(const char *dir, const char *name) {
+    char path[1024];
+    PlatFsInfo info = {0};
+    snprintf(path, sizeof path, "%s/%s", dir, name);
+    CHECK_EQ(plat_fs_stat(path, &info), noErr);
+    return info.size;
+}
+
+static void test_software_volume_lock(const char *dir) {
+    uint32_t home = make_folder(2, "Guarded"), text = new_buf(64);
+    make_file(home, "Plain", "text");
+    CHECK_EQ(create_resource_file(home, "Resources"), noErr);
+    int16_t ref = (int16_t)call_trap(0xA81A, 'W', "WLLW", (uint32_t)-1, home, pstr_at(text, "Resources"), 3);
+    CHECK(ref >= 2);
+    uint64_t empty_fork = host_size(dir, "Guarded/.Resources.rsrc");
+    uint32_t handle = mm_new_handle(4);
+    call_trap(0xA9AB, 'V', "LLWL", handle, FOURCC('T', 'E', 'S', 'T'), 128, 0);
+
+    set_volume(-1, "Macintosh HD", 1);
+    CHECK_EQ(call_pb(opHCreate, named_pb(home, ":ForFile:Inner:File"), 0), vLckdErr);
+    CHECK(!host_exists(dir, "Guarded/ForFile"));
+    CHECK_EQ(call_fs(selDirCreate, named_pb(home, ":ForFolder:Folder")), vLckdErr);
+    CHECK(!host_exists(dir, "Guarded/ForFolder"));
+    CHECK_EQ(create_spec_resource_file(home, ":ForSpec:File"), vLckdErr);
+    CHECK(!host_exists(dir, "Guarded/ForSpec"));
+    CHECK_EQ(create_spec_resource_file(home, "Plain"), vLckdErr);
+    CHECK_EQ(create_resource_file(home, ":ForResources:File"), vLckdErr);
+    CHECK(!host_exists(dir, "Guarded/ForResources"));
+    CHECK_EQ(create_resource_file(home, "New"), vLckdErr);
+    CHECK(!host_exists(dir, "Guarded/New"));
+    CHECK_EQ(create_resource_file(home, "Plain"), vLckdErr);
+    CHECK(!host_exists(dir, "Guarded/.Plain.rsrc"));
+
+    CHECK_EQ(rename_item(0, "", "Changed"), vLckdErr);
+    CHECK_EQ(rename_item(0, "Macintosh HD", "Changed"), vLckdErr);
+    CHECK(volume_is_called(-1, "Macintosh HD"));
+    CHECK_EQ(rename_item(home, "Plain", "Changed"), vLckdErr);
+
+    call_trap(0xA999, 'V', "W", (uint32_t)(uint16_t)ref);
+    CHECK_EQ((int16_t)RD16(LM_ResErr), vLckdErr);
+    call_trap(0xA9B0, 'V', "L", handle);
+    CHECK_EQ((int16_t)RD16(LM_ResErr), vLckdErr);
+    call_trap(0xA99A, 'V', "W", (uint32_t)(uint16_t)ref);
+    CHECK_EQ((int16_t)RD16(LM_ResErr), vLckdErr);
+    CHECK_EQ(host_size(dir, "Guarded/.Resources.rsrc"), empty_fork);
+
+    set_volume(-1, "Macintosh HD", 0);
+    CHECK_EQ(call_pb(opHCreate, named_pb(home, ":ForFile:Inner:File"), 0), noErr);
+    CHECK_EQ(create_spec_resource_file(home, "Plain"), noErr);
+    CHECK_EQ(rename_item(0, "", "Changed"), noErr);
+    CHECK(volume_is_called(-1, "Changed"));
+    CHECK_EQ(rename_item(0, "Changed", "Macintosh HD"), noErr);
+    mm_dispose_ptr(text);
+}
+
+static void test_moving_off_a_locked_volume(const char *dir) {
+    char root[1024];
+    int16_t vref = 0;
+    snprintf(root, sizeof root, "%s/LockedDisk", dir);
+    CHECK_EQ(plat_fs_mkdir(root), noErr);
+    CHECK_EQ(file_add_volume("LockedDisk", root, &vref), noErr);
+    uint32_t pb = named_pb(2, "Stays");
+    WR16(pb + 22, (uint16_t)vref);
+    CHECK_EQ(call_pb(opHCreate, pb, 0), noErr);
+    uint32_t target = make_folder(2, "Target");
+    set_volume(vref, "LockedDisk", 1);
+    pb = named_pb(0, "LockedDisk:Stays");
+    WR32(pb + 36, target);
+    CHECK_EQ(call_fs(selCatMove, pb), vLckdErr);
+    CHECK(host_exists(dir, "LockedDisk/Stays"));
+    set_volume(vref, "LockedDisk", 0);
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
         fprintf(stderr, "file tests: need a temporary directory\n");
@@ -1670,6 +1789,8 @@ int main(int argc, char **argv) {
     test_catalog_search_of_a_large_folder(argv[1]);
     test_volume_information(argv[1]);
     test_calls_a_local_volume_lacks();
+    test_software_volume_lock(argv[1]);
+    test_moving_off_a_locked_volume(argv[1]);
 #if RT_CPU_PPC
     test_ppc_imports(argv[1]);
 #endif

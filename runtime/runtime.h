@@ -364,6 +364,7 @@ void host_resource_sidecar_path(const char *data_path, char *out, int max);
 int host_mac_path_resolve(int16_t vref, const char *name, char *out, int max, int create_parents);
 int host_mac_path_resolve_dir(int16_t vref, int32_t dirID, const char *name, char *out, int max,
                               int create_parents);
+int16_t host_volume_lock_error(const char *host_path);
 void file_set_volume(int16_t vref);
 int file_add_volume(const char *name, const char *host_dir, int16_t *vref_out);
 int plat_file_dialog(int save, const char *prompt, const char *defname, char *out, int outlen);

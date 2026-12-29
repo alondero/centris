@@ -345,6 +345,8 @@ static void sync_env(void) {
     }
 }
 
+static int16_t volume_lock_error(int vol) { return volumes[vol].software_locked ? vLckdErr : noErr; }
+
 static int volume_find_ref(int16_t vref) {
     if (vref == 0 || vref == -1) return 0;
     for (int i = 0; i < MAXVOLS; i++)
@@ -712,6 +714,8 @@ static int build_path_ex(int16_t vref, int32_t dirID, const char *name, int crea
     while (last >= start && !comps[last][0]) last--;
     if (last < start) return bdNamErr;
 
+    int16_t lock_error = create_parents ? volume_lock_error(vol) : noErr;
+    int may_create = create_parents && lock_error == noErr;
     char cur[RT_PATH_MAX];
     snprintf(cur, sizeof cur, "%s", base);
     for (int k = start; k < last; k++) {
@@ -721,7 +725,8 @@ static int build_path_ex(int16_t vref, int32_t dirID, const char *name, int crea
         if (!clean[0]) continue;
         path_join(cur, clean, next, sizeof next);
         char resolved[RT_PATH_MAX];
-        if (!resolve_dir_ci(next, resolved, sizeof resolved, create_parents)) return dirNFErr;
+        if (!resolve_dir_ci(next, resolved, sizeof resolved, may_create))
+            return lock_error != noErr ? lock_error : dirNFErr;
         snprintf(cur, sizeof cur, "%s", resolved);
     }
     char leaf[256], clean_leaf[256];
@@ -832,10 +837,13 @@ static void write_meta(const char *data_path, const FileMeta *m) {
     fclose(f);
 }
 
-static int16_t volume_lock_error(int vol) { return volumes[vol].software_locked ? vLckdErr : noErr; }
+int16_t host_volume_lock_error(const char *host_path) {
+    sync_env();
+    return volume_lock_error(volume_for_host_dir(host_path));
+}
 
 static int16_t store_meta(const char *data_path, const FileMeta *m) {
-    int16_t err = volume_lock_error(volume_for_host_dir(data_path));
+    int16_t err = host_volume_lock_error(data_path);
     if (err == noErr) write_meta(data_path, m);
     return err;
 }
@@ -1591,6 +1599,12 @@ static void update_wd_paths(const char *oldp, const char *newp) {
     }
 }
 
+static int16_t rename_volume(int vol, const char *name) {
+    int16_t err = volume_lock_error(vol);
+    if (err == noErr) snprintf(volumes[vol].name, sizeof volumes[vol].name, "%.63s", name);
+    return err;
+}
+
 static int16_t do_rename(int16_t vref, int32_t dirID, const char *oldname, const char *newname) {
     if (!newname || !*newname) return bdNamErr;
     char newleaf[256];
@@ -1601,8 +1615,7 @@ static int16_t do_rename(int16_t vref, int32_t dirID, const char *oldname, const
     if (!oldname || !*oldname) {
         int vi = volume_find_ref(vref);
         if (vi < 0) return nsvErr;
-        snprintf(volumes[vi].name, sizeof volumes[vi].name, "%.63s", newleaf);
-        return noErr;
+        return rename_volume(vi, newleaf);
     }
 
     int vol = 0, exists = 0;
@@ -1613,8 +1626,7 @@ static int16_t do_rename(int16_t vref, int32_t dirID, const char *oldname, const
     if (!exists) {
         int vi = volume_find_name(oldname);
         if (vi < 0) return fnfErr;
-        snprintf(volumes[vi].name, sizeof volumes[vi].name, "%.63s", newleaf);
-        return noErr;
+        return rename_volume(vi, newleaf);
     }
     if (volume_lock_error(vol) != noErr) return vLckdErr;
     PlatFsInfo st;
@@ -1623,10 +1635,7 @@ static int16_t do_rename(int16_t vref, int32_t dirID, const char *oldname, const
     get_meta(full, &m, NULL);
     if (m.locked) return fLckdErr;
     const char *root = volume_root_path(vol);
-    if (st.is_dir && root && path_eq(full, root)) {
-        snprintf(volumes[vol].name, sizeof volumes[vol].name, "%.63s", newleaf);
-        return noErr;
-    }
+    if (st.is_dir && root && path_eq(full, root)) return rename_volume(vol, newleaf);
     char dest[RT_PATH_MAX];
     path_join(parent, newleaf, dest, sizeof dest);
     char actual[RT_PATH_MAX];
@@ -1650,6 +1659,7 @@ static int16_t do_catmove(int16_t vref, int32_t dirID, const char *oldname, int3
                             leaf, sizeof leaf, &exists, &vol, NULL);
     if (err != noErr) return (int16_t)err;
     if (!exists) return fnfErr;
+    if (volume_lock_error(vol) != noErr) return vLckdErr;
     char newparent[RT_PATH_MAX];
     uint32_t parent_id = 2;
     err = build_path_ex(vref, newDirID, "", 0, newparent, sizeof newparent, parent, sizeof parent,
@@ -3678,28 +3688,13 @@ int16_t ppc_FSpCatMove(uint32_t src, uint32_t dst) {
     return do_catmove(srcvref, srcpar, srcname, (int32_t)destID, srcleaf);
 }
 
-static int16_t resource_path_open(uint32_t spec, char *out, int max, int create) {
+static int16_t resource_path_open(uint32_t spec, char *out, int max) {
     char data[RT_PATH_MAX];
     int vol = 0, exists = 0;
-    int err = spec_resolve(spec, data, sizeof data, &vol, &exists, create);
+    int err = spec_resolve(spec, data, sizeof data, &vol, &exists, 0);
     if (err != noErr) return (int16_t)err;
     char side[RT_PATH_MAX + 64];
     host_resource_sidecar_path(data, side, sizeof side);
-    if (create) {
-        if (!exists) {
-            FILE *f = fopen(data, "wb");
-            if (!f) return (int16_t)err_from_errno(errno);
-            fclose(f);
-        } else {
-            PlatFsInfo st;
-            plat_fs_stat(data, &st);
-            if (st.size > 0) return dupFNErr;
-        }
-        PlatFsInfo ss;
-        if (plat_fs_stat(side, &ss) == noErr && ss.size > 0) return dupFNErr;
-        snprintf(out, (size_t)max, "%s", side);
-        return noErr;
-    }
     PlatFsInfo ss;
     if (plat_fs_stat(side, &ss) == noErr) {
         snprintf(out, (size_t)max, "%s", side);
@@ -3731,7 +3726,7 @@ int16_t ppc_FSpOpenResFile(uint32_t spec, int perm) {
     (void)perm;
     sync_env();
     char path[RT_PATH_MAX];
-    int16_t err = resource_path_open(spec, path, sizeof path, 0);
+    int16_t err = resource_path_open(spec, path, sizeof path);
     if (err != noErr) { WR16(LM_ResErr, (uint16_t)err); return -1; }
     int ref = rsrc_open_path(path);
     if (ref < 0) { WR16(LM_ResErr, (uint16_t)ref); return -1; }
@@ -3753,6 +3748,10 @@ int16_t ppc_FSpCreateResFile(uint32_t spec, uint32_t creator, uint32_t ftype, in
         WR16(LM_ResErr, (uint16_t)dupFNErr);
         return dupFNErr;
     }
+    if (volume_lock_error(vol) != noErr) {
+        WR16(LM_ResErr, (uint16_t)vLckdErr);
+        return vLckdErr;
+    }
     if (exists) {
         FileMeta m;
         if (get_meta(data, &m, NULL) != noErr) {
@@ -3764,10 +3763,6 @@ int16_t ppc_FSpCreateResFile(uint32_t spec, uint32_t creator, uint32_t ftype, in
             return fLckdErr;
         }
     } else {
-        if (volume_lock_error(vol) != noErr) {
-            WR16(LM_ResErr, (uint16_t)vLckdErr);
-            return vLckdErr;
-        }
         FILE *f = fopen(data, "wb");
         if (!f) {
             int e = err_from_errno(errno);
