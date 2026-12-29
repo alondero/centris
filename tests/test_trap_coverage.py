@@ -57,6 +57,70 @@ UTILITY_IMPORTS = {
 
 MAX_UNIMPLEMENTED_NAMED_TRAPS = 175
 
+IMPORTS_STANDING_FOR_A_TRAP = {
+    "AliasDispatch": ("FindFolder",),
+    "Close": ("PBCloseSync", "PBCloseAsync"),
+    "CmpString": ("EqualString",),
+    "Delete": ("PBDeleteSync", "PBDeleteAsync"),
+    "FlushFile": ("PBFlushFileSync", "PBFlushFileAsync"),
+    "FontDispatch": ("IsOutline", "OutlineMetrics", "SetOutlinePreferred", "GetOutlinePreferred",
+                     "SetPreserveGlyph", "GetPreserveGlyph", "FlushFonts"),
+    "FSDispatch": ("PBOpenDFSync", "PBOpenDFAsync"),
+    "GetFileInfo": ("PBGetFInfoSync", "PBGetFInfoAsync"),
+    "GetVolInfo": ("PBGetVInfoSync", "PBGetVInfoAsync"),
+    "HFSDispatch": ("PBGetCatInfoSync", "PBSetCatInfoSync", "PBGetFCBInfoSync", "PBOpenWDSync", "PBCloseWDSync",
+                    "PBGetWDInfoSync", "PBDirCreateSync", "PBCatMoveSync", "PBCatSearchSync", "PBHOpenDFSync",
+                    "PBMakeFSSpecSync", "PBHGetVolParmsSync"),
+    "HGetFileInfo": ("PBHGetFInfoSync", "PBHGetFInfoAsync"),
+    "HGetVInfo": ("PBHGetVInfoSync", "PBHGetVInfoAsync"),
+    "HighLevelFSDispatch": ("FSMakeFSSpec", "FSpOpenDF", "FSpOpenRF", "FSpCreate", "FSpDelete", "FSpExchangeFiles"),
+    "HSetFileInfo": ("PBHSetFInfoSync", "PBHSetFInfoAsync"),
+    "HUnmountVol": ("PBUnmountVol",),
+    "MountVol": ("PBMountVol",),
+    "OffLine": ("PBOffLine",),
+    "OSDispatch": ("TempNewHandle", "TempDisposeHandle", "TempFreeMem", "TempMaxMem", "TempHLock", "TempHUnlock",
+                   "GetCurrentProcess", "GetNextProcess", "GetFrontProcess", "GetProcessInformation",
+                   "SetFrontProcess", "WakeUpProcess", "SameProcess"),
+    "Pack0": ("LActivate", "LAddColumn", "LAddRow", "LAddToCell", "LAutoScroll", "LCellSize", "LClick", "LClrCell",
+              "LDelColumn", "LDelRow", "LDispose", "LDraw", "LGetCell", "LGetCellDataLocation", "LGetSelect",
+              "LLastClick", "LNew", "LNextCell", "LRect", "LScroll", "LSearch", "LSetCell", "LSetDrawingMode",
+              "LSetSelect", "LSize", "LUpdate"),
+    "Pack15": ("GetPictInfo", "GetPixMapInfo", "NewPictInfo", "RecordPictInfo", "RecordPixMapInfo",
+               "RetrievePictInfo", "DisposePictInfo"),
+    "Pack2": ("DIBadMount", "DIFormat", "DILoad", "DIUnload", "DIVerify", "DIZero"),
+    "Pack3": ("SFGetFile", "SFPutFile", "SFPGetFile", "SFPPutFile", "StandardGetFile", "StandardPutFile"),
+    "Pack7": ("NumToString", "StringToNum"),
+    "PaletteDispatch": ("GetGray", "HasDepth", "SetDepth", "SaveFore", "SaveBack", "RestoreFore", "RestoreBack"),
+    "PrGlue": ("PrOpen", "PrClose", "PrOpenDoc", "PrCloseDoc", "PrOpenPage", "PrClosePage", "PrValidate"),
+    "QDExtensions": ("NewGWorld", "UpdateGWorld", "DisposeGWorld", "GetGWorld", "SetGWorld", "LockPixels"),
+    "Read": ("PBReadSync", "PBReadAsync", "FSRead"),
+    "RstFilLock": ("PBRstFLockSync", "RstFLock"),
+    "ScriptUtil": ("FontScript", "FontToScript", "IntlScript", "KeyScript", "GetScriptVariable",
+                   "GetScriptManagerVariable", "SetScriptManagerVariable", "StyledLineBreak", "VisibleLength"),
+    "SetFileInfo": ("PBSetFInfoSync", "PBSetFInfoAsync"),
+    "SetFilLock": ("PBSetFLockSync", "SetFLock"),
+    "SetFilType": ("PBSetFVersSync", "PBSetFVersAsync"),
+    "SoundDispatch": ("SndChannelStatus", "SndManagerStatus", "SndPlayDoubleBuffer", "SndSoundManagerVersion"),
+    "TEDispatch": ("TESetStyle", "TEGetStyle", "TEStyleInsert", "TEGetPoint", "TEGetHeight", "TEContinuousStyle"),
+    "Write": ("PBWriteSync", "PBWriteAsync", "FSWrite"),
+}
+
+NOT_CALLED_FROM_POWERPC = {
+    "DrvrInstall": "installs a 68k driver",
+    "DrvrRemove": "removes a 68k driver",
+    "HWPriv": "PowerPC code calls FlushInstructionCache and its relatives",
+    "LoadSeg": "the 68k jump table's segment loader",
+    "Pack1": "reserved package without a selector",
+    "Pack4": "68k SANE; PowerPC code imports MathLib",
+    "Pack5": "68k SANE; PowerPC code imports MathLib",
+    "Pack6": "the handler implements no selector's result",
+    "PMgrOp": "register interface of the 68k Power Manager",
+    "ReadParam": "called by the 68k start-up code only",
+    "ReadXPRam": "register interface to the clock chip",
+    "SetTrapAddress": "patches the 68k trap table",
+    "Unimplemented": "the marker for an absent trap",
+}
+
 
 def named_trap_ops():
     return ({0xA800 | op for op in traps.TB}
@@ -94,6 +158,23 @@ class TrapCoverageTest(unittest.TestCase):
         for name in sorted(UTILITY_IMPORTS):
             with self.subTest(name=name):
                 self.assertIn(name, self.found_imports)
+
+    def implemented_trap_names(self):
+        return {traps.trap_name(op) for op in named_trap_ops() if op in self.found_traps}
+
+    def test_every_implemented_trap_has_a_powerpc_import_or_a_reason(self):
+        covered = self.found_imports | IMPORTS_STANDING_FOR_A_TRAP.keys() | NOT_CALLED_FROM_POWERPC.keys()
+        self.assertEqual(sorted(self.implemented_trap_names() - covered), [])
+
+    def test_imports_standing_for_a_trap_exist(self):
+        for trap, names in IMPORTS_STANDING_FOR_A_TRAP.items():
+            with self.subTest(trap=trap):
+                self.assertEqual(sorted(set(names) - self.found_imports), [])
+
+    def test_import_exceptions_are_still_needed(self):
+        exceptions = IMPORTS_STANDING_FOR_A_TRAP.keys() | NOT_CALLED_FROM_POWERPC.keys()
+        self.assertEqual(sorted(exceptions - self.implemented_trap_names()), [])
+        self.assertEqual(sorted(exceptions & self.found_imports), [])
 
     def test_unimplemented_named_trap_count_is_ratcheted(self):
         missing = named_trap_ops() - self.found_traps

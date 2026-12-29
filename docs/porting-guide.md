@@ -205,7 +205,10 @@ name exists:
 IMPORT_BRIDGE(InsetRect, "LWW", 'V')     /* pointer, two 16-bit values; no result */
 ```
 
-and otherwise a native function in `runtime/ppc_custom.c` plus `IMPORT_NATIVE(Name)`.
+`IMPORT_SELECTOR` does the same for one routine of a dispatcher trap and `IMPORT_PARAM_BLOCK_PAIR` for the
+`Sync` and `Async` names of a File or Device Manager trap (ADR 0010). Anything else, such as a trap that takes
+its arguments in registers, needs a native function in `runtime/ppc_custom.c` plus `IMPORT_NATIVE(Name)`.
+A new trap handler also needs one of these lines; `tests/test_trap_coverage.py` fails without it.
 
 Implementing a general Toolbox call serves every game on both CPUs, so it belongs in the library.
 Write a test first: a script that reaches the feature and checks the screenshot, or a C unit test

@@ -31,6 +31,49 @@ extern void t_GetDblTime(uint32_t);
 extern void t_GetToolTrapAddress(uint32_t);
 extern void t_Delay(uint32_t);
 extern void t_FlushEvents(uint32_t);
+extern void t_AddDrive(uint32_t);
+extern void t_Allocate(uint32_t);
+extern void t_CompactMem(uint32_t);
+extern void t_Control(uint32_t);
+extern void t_Dequeue(uint32_t);
+extern void t_Eject(uint32_t);
+extern void t_EmptyHandle(uint32_t);
+extern void t_Enqueue(uint32_t);
+extern void t_FreeMem(uint32_t);
+extern void t_GetHandleSize(uint32_t);
+extern void t_GetOSEvent(uint32_t);
+extern void t_GetPtrSize(uint32_t);
+extern void t_GetTrapAddress(uint32_t);
+extern void t_HandAndHand(uint32_t);
+extern void t_HClrRBit(uint32_t);
+extern void t_HNoPurge(uint32_t);
+extern void t_HPurge(uint32_t);
+extern void t_HSetRBit(uint32_t);
+extern void t_KillIO(uint32_t);
+extern void t_MaxBlock(uint32_t);
+extern void t_MaxMem(uint32_t);
+extern void t_MoveHHi(uint32_t);
+extern void t_NewEmptyHandle(uint32_t);
+extern void t_PostEvent(uint32_t);
+extern void t_PtrAndHand(uint32_t);
+extern void t_PtrToHand(uint32_t);
+extern void t_PtrToXHand(uint32_t);
+extern void t_PurgeSpace(uint32_t);
+extern void t_ReadDateTime(uint32_t);
+extern void t_ReallocHandle(uint32_t);
+extern void t_RecoverHandle(uint32_t);
+extern void t_RelString(uint32_t);
+extern void t_SecondsToDate(uint32_t);
+extern void t_SetDateTime(uint32_t);
+extern void t_SetHandleSize(uint32_t);
+extern void t_SetPtrSize(uint32_t);
+extern void t_StackSpace(uint32_t);
+extern void t_Status(uint32_t);
+extern void t_SwapMMUMode(uint32_t);
+extern void t_SysEnvirons(uint32_t);
+extern void t_SysError(uint32_t);
+extern void t_ZoneStub(uint32_t);
+extern void t_CacheFlush(uint32_t);
 extern uint32_t fixmath_x2fix(long double x);
 extern uint32_t fixmath_x2frac(long double x);
 
@@ -38,6 +81,7 @@ extern uint32_t fixmath_x2frac(long double x);
 void ppc_custom_atan(void) { ppc_fs(1, atan(ppc_fd(1))); }
 void ppc_custom_cos(void) { ppc_fs(1, cos(ppc_fd(1))); }
 void ppc_custom_sqrt(void) { ppc_fs(1, sqrt(ppc_fd(1))); }
+void ppc_custom_tan(void) { ppc_fs(1, tan(ppc_fd(1))); }
 void ppc_custom_sin(void) { ppc_fs(1, sin(ppc_fd(1))); }
 void ppc_custom_atan2(void) { ppc_fs(1, atan2(ppc_fd(1), ppc_fd(2))); }
 void ppc_custom_Fix2X(void) { ppc_fs(1, (double)(int32_t)ppc.r[3] / 65536.0); }
@@ -105,6 +149,277 @@ void ppc_custom_BlockMove(void) {
     uint32_t src = ppc.r[3], dst = ppc.r[4], n = ppc.r[5];
     if ((int32_t)n > 0) memmove(mem + (dst & ADDR_MASK), mem + (src & ADDR_MASK), n);
 }
+
+static void call_register_trap(void (*trap)(uint32_t), uint32_t op, uint32_t a0, uint32_t d0) {
+    cpu.a[0] = a0;
+    cpu.d[0] = d0;
+    trap(op);
+}
+static uint32_t os_error_in_d0(void) { return (uint32_t)(int32_t)(int16_t)cpu.d[0]; }
+static uint32_t size_in_d0(void) { return (int32_t)cpu.d[0] < 0 ? 0 : cpu.d[0]; }
+
+void ppc_custom_NewPtrSys(void) { ppc_custom_NewPtr(); }
+void ppc_custom_NewPtrSysClear(void) { ppc_custom_NewPtrClear(); }
+void ppc_custom_NewHandleSys(void) { ppc_custom_NewHandle(); }
+void ppc_custom_NewHandleClear(void) {
+    uint32_t size = ppc.r[3], handle = mm_new_handle(size);
+    if (handle) memset(mem + deref(handle), 0, size);
+    ppc.r[3] = handle;
+}
+void ppc_custom_NewHandleSysClear(void) { ppc_custom_NewHandleClear(); }
+void ppc_custom_NewEmptyHandle(void) {
+    call_register_trap(t_NewEmptyHandle, 0, 0, 0);
+    ppc.r[3] = cpu.a[0];
+}
+void ppc_custom_GetHandleSize(void) {
+    call_register_trap(t_GetHandleSize, 0, ppc.r[3], 0);
+    ppc.r[3] = size_in_d0();
+}
+void ppc_custom_SetHandleSize(void) { call_register_trap(t_SetHandleSize, 0, ppc.r[3], ppc.r[4]); }
+void ppc_custom_GetPtrSize(void) {
+    call_register_trap(t_GetPtrSize, 0, ppc.r[3], 0);
+    ppc.r[3] = size_in_d0();
+}
+void ppc_custom_SetPtrSize(void) { call_register_trap(t_SetPtrSize, 0, ppc.r[3], ppc.r[4]); }
+void ppc_custom_EmptyHandle(void) { call_register_trap(t_EmptyHandle, 0, ppc.r[3], 0); }
+void ppc_custom_ReallocateHandle(void) { call_register_trap(t_ReallocHandle, 0, ppc.r[3], ppc.r[4]); }
+void ppc_custom_ReallocHandle(void) { ppc_custom_ReallocateHandle(); }
+void ppc_custom_RecoverHandle(void) {
+    call_register_trap(t_RecoverHandle, 0, ppc.r[3], 0);
+    ppc.r[3] = cpu.a[0];
+}
+void ppc_custom_HPurge(void) { call_register_trap(t_HPurge, 0, ppc.r[3], 0); }
+void ppc_custom_HNoPurge(void) { call_register_trap(t_HNoPurge, 0, ppc.r[3], 0); }
+void ppc_custom_HSetRBit(void) { call_register_trap(t_HSetRBit, 0, ppc.r[3], 0); }
+void ppc_custom_HClrRBit(void) { call_register_trap(t_HClrRBit, 0, ppc.r[3], 0); }
+void ppc_custom_MoveHHi(void) { call_register_trap(t_MoveHHi, 0, ppc.r[3], 0); }
+void ppc_custom_HLockHi(void) { ppc_custom_HLock(); }
+void ppc_custom_FreeMem(void) {
+    call_register_trap(t_FreeMem, 0, 0, 0);
+    ppc.r[3] = cpu.d[0];
+}
+void ppc_custom_MaxBlock(void) {
+    call_register_trap(t_MaxBlock, 0, 0, 0);
+    ppc.r[3] = cpu.d[0];
+}
+void ppc_custom_MaxMem(void) {
+    uint32_t grow = ppc.r[3];
+    call_register_trap(t_MaxMem, 0, 0, 0);
+    if (grow) WR32(grow, cpu.a[0]);
+    ppc.r[3] = cpu.d[0];
+}
+void ppc_custom_CompactMem(void) {
+    call_register_trap(t_CompactMem, 0, 0, ppc.r[3]);
+    ppc.r[3] = cpu.d[0];
+}
+void ppc_custom_PurgeSpace(void) {
+    uint32_t total = ppc.r[3], contiguous = ppc.r[4];
+    call_register_trap(t_PurgeSpace, 0, 0, 0);
+    if (total) WR32(total, cpu.d[0]);
+    if (contiguous) WR32(contiguous, cpu.a[0]);
+}
+void ppc_custom_PurgeMem(void) { mm_set_err(noErr); }
+void ppc_custom_ReserveMem(void) { mm_set_err(noErr); }
+void ppc_custom_ResrvMem(void) { mm_set_err(noErr); }
+void ppc_custom_SetGrowZone(void) { mm_set_err(noErr); }
+void ppc_custom_SetApplLimit(void) { mm_set_err(noErr); }
+void ppc_custom_InitZone(void) { mm_set_err(noErr); }
+void ppc_custom_InitApplZone(void) { mm_set_err(noErr); }
+void ppc_custom_SetZone(void) { mm_set_err(noErr); }
+static void return_the_only_zone(void) {
+    call_register_trap(t_ZoneStub, 0, 0, 0);
+    ppc.r[3] = cpu.a[0];
+}
+void ppc_custom_GetZone(void) { return_the_only_zone(); }
+void ppc_custom_ApplicationZone(void) { return_the_only_zone(); }
+void ppc_custom_SystemZone(void) { return_the_only_zone(); }
+void ppc_custom_HandleZone(void) { return_the_only_zone(); }
+void ppc_custom_PtrZone(void) { return_the_only_zone(); }
+void ppc_custom_StackSpace(void) { ppc.r[3] = ppc.r[1] - LAYOUT_HEAP_END; }
+void ppc_custom_StripAddress(void) {}
+void ppc_custom_SwapMMUMode(void) {
+    uint32_t mode = ppc.r[3];
+    call_register_trap(t_SwapMMUMode, 0, 0, RD8(mode));
+    WR8(mode, (uint8_t)cpu.d[0]);
+}
+void ppc_custom_PtrToHand(void) {
+    uint32_t out = ppc.r[4];
+    call_register_trap(t_PtrToHand, 0, ppc.r[3], ppc.r[5]);
+    WR32(out, cpu.a[0]);
+    ppc.r[3] = os_error_in_d0();
+}
+void ppc_custom_PtrToXHand(void) {
+    cpu.a[1] = ppc.r[4];
+    call_register_trap(t_PtrToXHand, 0, ppc.r[3], ppc.r[5]);
+    ppc.r[3] = os_error_in_d0();
+}
+void ppc_custom_PtrAndHand(void) {
+    cpu.a[1] = ppc.r[4];
+    call_register_trap(t_PtrAndHand, 0, ppc.r[3], ppc.r[5]);
+    ppc.r[3] = os_error_in_d0();
+}
+void ppc_custom_HandAndHand(void) {
+    cpu.a[1] = ppc.r[4];
+    call_register_trap(t_HandAndHand, 0, ppc.r[3], 0);
+    ppc.r[3] = os_error_in_d0();
+}
+
+void ppc_custom_Enqueue(void) {
+    cpu.a[1] = ppc.r[4];
+    call_register_trap(t_Enqueue, 0, ppc.r[3], 0);
+}
+void ppc_custom_Dequeue(void) {
+    cpu.a[1] = ppc.r[4];
+    call_register_trap(t_Dequeue, 0, ppc.r[3], 0);
+    ppc.r[3] = os_error_in_d0();
+}
+void ppc_custom_InitQueue(void) {}
+void ppc_custom_InitUtil(void) { ppc.r[3] = noErr; }
+void ppc_custom_WriteParam(void) { ppc.r[3] = noErr; }
+void ppc_custom_AddDrive(void) { call_register_trap(t_AddDrive, 0, ppc.r[5], ppc.r[4] << 16 | (ppc.r[3] & 0xFFFF)); }
+
+static void next_event(uint32_t op) {
+    call_register_trap(t_GetOSEvent, op, ppc.r[4], ppc.r[3] & 0xFFFF);
+    ppc.r[3] = cpu.d[0] == 0;
+}
+void ppc_custom_GetOSEvent(void) { next_event(0xA031); }
+void ppc_custom_OSEventAvail(void) { next_event(0xA030); }
+void ppc_custom_PostEvent(void) {
+    call_register_trap(t_PostEvent, 0xA02F, ppc.r[3] & 0xFFFF, ppc.r[4]);
+    ppc.r[3] = os_error_in_d0();
+}
+
+void ppc_custom_ReadDateTime(void) {
+    call_register_trap(t_ReadDateTime, 0, ppc.r[3], 0);
+    ppc.r[3] = os_error_in_d0();
+}
+void ppc_custom_SetDateTime(void) {
+    call_register_trap(t_SetDateTime, 0, 0, ppc.r[3]);
+    ppc.r[3] = os_error_in_d0();
+}
+void ppc_custom_SecondsToDate(void) { call_register_trap(t_SecondsToDate, 0, ppc.r[4], ppc.r[3]); }
+void ppc_custom_GetTime(void) { call_register_trap(t_SecondsToDate, 0, ppc.r[3], rt_mactime()); }
+void ppc_custom_LMGetTicks(void) { ppc.r[3] = RD32(LM_Ticks); }
+void ppc_custom_LMGetTime(void) { ppc.r[3] = RD32(LM_Time); }
+
+static int compare_strings(uint32_t a, uint32_t b, int case_sensitive, int diacritic_sensitive) {
+    uint32_t op = 0xA050u | (case_sensitive ? 0x0400u : 0) | (diacritic_sensitive ? 0 : 0x0200u);
+    cpu.a[1] = b + 1;
+    call_register_trap(t_RelString, op, a + 1, (uint32_t)RD8(a) << 16 | RD8(b));
+    return (int32_t)cpu.d[0];
+}
+void ppc_custom_RelString(void) {
+    ppc.r[3] = (uint32_t)compare_strings(ppc.r[3], ppc.r[4], (ppc.r[5] & 0xFF) != 0, (ppc.r[6] & 0xFF) != 0);
+}
+void ppc_custom_EqualString(void) {
+    ppc.r[3] = compare_strings(ppc.r[3], ppc.r[4], (ppc.r[5] & 0xFF) != 0, (ppc.r[6] & 0xFF) != 0) == 0;
+}
+
+void ppc_custom_SysEnvirons(void) {
+    call_register_trap(t_SysEnvirons, 0, ppc.r[4], ppc.r[3]);
+    ppc.r[3] = os_error_in_d0();
+}
+void ppc_custom_SysError(void) { call_register_trap(t_SysError, 0, 0, ppc.r[3]); }
+void ppc_custom_CacheFlush(void) { call_register_trap(t_CacheFlush, 0, 0, 0); }
+void ppc_custom_FlushInstructionCache(void) {}
+void ppc_custom_FlushDataCache(void) {}
+void ppc_custom_FlushCodeCache(void) {}
+
+#define TRAP_TABLE_NAMED 0x0200u
+#define TOOLBOX_TABLE 0x0400u
+static void trap_address(uint32_t table) {
+    call_register_trap(t_GetTrapAddress, 0xA046u | table, 0, ppc.r[3]);
+    ppc.r[3] = cpu.a[0];
+}
+void ppc_custom_GetTrapAddress(void) { trap_address(0); }
+void ppc_custom_GetOSTrapAddress(void) { trap_address(TRAP_TABLE_NAMED); }
+void ppc_custom_GetToolboxTrapAddress(void) { trap_address(TRAP_TABLE_NAMED | TOOLBOX_TABLE); }
+void ppc_custom_NGetTrapAddress(void) {
+    trap_address(TRAP_TABLE_NAMED | ((ppc.r[4] & 0xFF) ? TOOLBOX_TABLE : 0));
+}
+
+enum { PB_NAME = 18, PB_VREFNUM = 22, PB_REFNUM = 24, PB_REQCOUNT = 36, PB_ACTCOUNT = 40, PB_SIZE = 128 };
+static uint32_t cleared_param_block(void) {
+    static uint32_t pb;
+    if (!pb) pb = sys_alloc(PB_SIZE);
+    memset(mem + pb, 0, PB_SIZE);
+    return pb;
+}
+void ppc_custom_Allocate(void) {
+    uint32_t pb = cleared_param_block(), count = ppc.r[4];
+    WR16(pb + PB_REFNUM, (uint16_t)ppc.r[3]);
+    WR32(pb + PB_REQCOUNT, RD32(count));
+    call_register_trap(t_Allocate, 0, pb, 0);
+    WR32(count, RD32(pb + PB_ACTCOUNT));
+    ppc.r[3] = os_error_in_d0();
+}
+void ppc_custom_Eject(void) {
+    uint32_t pb = cleared_param_block();
+    WR32(pb + PB_NAME, ppc.r[3]);
+    WR16(pb + PB_VREFNUM, (uint16_t)ppc.r[4]);
+    call_register_trap(t_Eject, 0, pb, 0);
+    ppc.r[3] = os_error_in_d0();
+}
+static void driver_call(void (*trap)(uint32_t)) {
+    uint32_t pb = cleared_param_block();
+    WR16(pb + PB_REFNUM, (uint16_t)ppc.r[3]);
+    call_register_trap(trap, 0, pb, 0);
+    ppc.r[3] = os_error_in_d0();
+}
+void ppc_custom_Control(void) { driver_call(t_Control); }
+void ppc_custom_Status(void) { driver_call(t_Status); }
+void ppc_custom_KillIO(void) { driver_call(t_KillIO); }
+
+static uint32_t pascal_to_c_string_in_place(uint32_t s) {
+    uint32_t length = s ? RD8(s) : 0;
+    if (!s) return 0;
+    memmove(mem + s, mem + s + 1, length);
+    WR8(s + length, 0);
+    return s;
+}
+static uint32_t c_to_pascal_string_in_place(uint32_t s) {
+    if (!s) return 0;
+    uint32_t length = 0;
+    while (length < 255 && RD8(s + length)) length++;
+    memmove(mem + s + 1, mem + s, length);
+    WR8(s, (uint8_t)length);
+    return s;
+}
+void ppc_custom_p2cstr(void) { ppc.r[3] = pascal_to_c_string_in_place(ppc.r[3]); }
+void ppc_custom_P2CStr(void) { ppc_custom_p2cstr(); }
+void ppc_custom_c2pstr(void) { ppc.r[3] = c_to_pascal_string_in_place(ppc.r[3]); }
+void ppc_custom_C2PStr(void) { ppc_custom_c2pstr(); }
+
+void ppc_custom_SetA5(void) {
+    uint32_t old = RD32(LM_CurrentA5);
+    WR32(LM_CurrentA5, ppc.r[3]);
+    ppc.r[3] = old;
+}
+
+void ppc_custom_DisposeRoutineDescriptor(void) {}
+enum { FIRST_REGISTER_CONVENTION = 2, RESULT_AND_CONVENTION_BITS = 6, PARAMETER_SIZE_BITS = 2, MAX_PARAMETERS = 13 };
+static int stack_routine_parameters(uint32_t proc_info) {
+    if ((proc_info & 0xF) >= FIRST_REGISTER_CONVENTION) return 8;
+    int count = 0;
+    for (uint32_t sizes = proc_info >> RESULT_AND_CONVENTION_BITS; sizes && count < MAX_PARAMETERS;
+         sizes >>= PARAMETER_SIZE_BITS)
+        count++;
+    return count;
+}
+void ppc_custom_CallUniversalProc(void) {
+    uint32_t proc = ppc.r[3], toc = ppc.r[2], lr = ppc.lr;
+    int count = stack_routine_parameters(ppc.r[4]);
+    for (int i = 0; i < count; i++) {
+        uint32_t v = ppc_arg(i + 2);
+        if (i < 8) ppc.r[3 + i] = v;
+        else WR32(ppc.r[1] + 24 + 4 * (uint32_t)i, v);
+    }
+    ppc.r[12] = proc;
+    ppc_call_tvector();
+    ppc.r[2] = toc;
+    ppc.lr = lr;
+}
+void ppc_custom_BlockMoveData(void) { ppc_custom_BlockMove(); }
 
 void ppc_custom_OpenRgn(void) { qd_rgn_open(); }
 void ppc_custom_CloseRgn(void) { qd_rgn_close(ppc.r[3]); }
@@ -294,6 +609,11 @@ void ppc_custom_UprText(void) {
         if (ch >= 'a' && ch <= 'z') WR8(p + i, (uint8_t)(ch - 32));
     }
 }
+void ppc_custom_UpperString(void) {
+    ppc.r[4] = RD8(ppc.r[3]);
+    ppc.r[3]++;
+    ppc_custom_UprText();
+}
 
 void ppc_custom_NumToString(void) {
     char buf[32];
@@ -364,12 +684,6 @@ void ppc_custom_GetIndPattern(void) {
     if (off + 8 <= (int)len) memcpy(mem + out, d + off, 8);
 }
 void ppc_custom_Get1Resource(void) { ppc_bridge(t_GetResource, "LW", 'L'); }
-void ppc_custom_GetResourceSizeOnDisk(void) {
-    uint32_t len = 0;
-    const uint8_t *d = rsrc_raw(ppc.r[3], (int16_t)ppc.r[4], &len);
-    if (d) { WR16(LM_ResErr, 0); ppc.r[3] = len; }
-    else { WR16(LM_ResErr, (uint16_t)resNotFound); ppc.r[3] = 0; }
-}
 void ppc_custom_GetIntlResource(void) { ppc.r[3] = 0; }
 void ppc_custom_GetToolTrapAddress(void) {
     (void)t_GetToolTrapAddress;

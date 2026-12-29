@@ -2,6 +2,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include "runtime.h"
+#include "wm.h"
+#include "qd.h"
 
 static int failures;
 #define CHECK(cond) do { \
@@ -12,8 +14,23 @@ static int failures;
     if (_a != _b) { fprintf(stderr, "FAIL %s:%d: %s = %lld, expected %lld\n", __FILE__, __LINE__, #a, _a, _b); failures++; } \
 } while (0)
 
+#if RT_CPU_PPC
+#define COMPLETION_CODE 0x00010000u
+static uint32_t completed_param_block;
+static int16_t received_words[2];
+static void io_completed(void) { completed_param_block = ppc.r[3]; }
+static void sum_of_two_words(void) {
+    received_words[0] = (int16_t)ppc.r[3];
+    received_words[1] = (int16_t)ppc.r[4];
+    ppc.r[3] = (uint32_t)(received_words[0] + received_words[1]);
+}
+#define SUM_CODE 0x00010010u
+const FuncEntry rt_functions[] = {{COMPLETION_CODE, io_completed}, {SUM_CODE, sum_of_two_words}};
+const int rt_function_count = 2;
+#else
 const FuncEntry rt_functions[] = {{0, NULL}};
 const int rt_function_count = 0;
+#endif
 const ImageBlob rt_blobs[] = {{0, 0, NULL}};
 const int rt_blob_count = 0;
 const MdefEntry rt_mdefs[] = {{0, 0}};
@@ -35,6 +52,15 @@ const uint32_t rt_toc_base = 0;
 const char *const rt_import_names[] = {
     "BitShift", "LongMul", "FixDiv", "FixRound", "Fix2X", "X2Fix",
     "Frac2X", "X2Frac", "PackBits", "UnpackBits",
+    "NewHandleClear", "GetHandleSize", "SetHandleSize", "GetPtrSize", "RecoverHandle", "PtrToHand", "PtrAndHand",
+    "HandAndHand", "Munger", "EqualString", "RelString", "SysEnvirons", "SwapMMUMode", "StripAddress",
+    "GetOSEvent", "PostEvent", "SecondsToDate", "NewWindow", "GetWRefCon", "SetWTitle", "GetWTitle",
+    "GetCWMgrPort", "PinRect", "TrackBox", "CloseWindow", "NewMenu", "AppendMenu", "CountMenuItems", "SetItemMark",
+    "GetItemMark", "DisposeMenu", "TENew", "TEKey", "TEInsert", "TEGetText", "TEGetHeight", "LNew", "LAddRow",
+    "LSetCell", "LGetCell", "LGetSelect", "LSetSelect", "LDispose", "FontToScript", "GetScriptVariable",
+    "FlushFonts", "GetPreserveGlyph", "SetPreserveGlyph", "SndManagerStatus", "TempNewHandle", "SameProcess",
+    "GetCurrentProcess", "PBControlSync", "PBControlAsync", "Control", "c2pstr", "p2cstr", "UpperString",
+    "NGetTrapAddress", "CallUniversalProc", "GetTime", "GetResourceSizeOnDisk",
 };
 const int rt_import_count = (int)(sizeof rt_import_names / sizeof rt_import_names[0]);
 #else
@@ -512,6 +538,185 @@ static void test_ppc_imports(void) {
 }
 #endif
 
+#if RT_CPU_PPC
+static uint32_t call_import(const char *name, int count, ...) {
+    int index = import_index(name);
+    CHECK(index >= 0);
+    if (index < 0 || !ppc_import_is_bound(name)) {
+        fprintf(stderr, "FAIL: import %s is not bound\n", name);
+        failures++;
+        return 0xDEADBEEFu;
+    }
+    va_list ap;
+    va_start(ap, count);
+    for (int i = 0; i < count; i++) {
+        uint32_t v = va_arg(ap, uint32_t);
+        if (i < 8) ppc.r[3 + i] = v;
+        else WR32(ppc.r[1] + 24 + 4 * (uint32_t)i, v);
+    }
+    va_end(ap);
+    ppc_call_import((unsigned)index);
+    return ppc.r[3];
+}
+#define CALL0(name) call_import(name, 0)
+#define CALL(name, ...) call_import(name, (int)(sizeof((uint32_t[]){__VA_ARGS__}) / sizeof(uint32_t)), __VA_ARGS__)
+
+static uint32_t new_pstring(const char *text) {
+    uint32_t p = mm_new_ptr(256);
+    c_to_pstr(text, p);
+    return p;
+}
+
+static void test_memory_imports(void) {
+    uint32_t h = CALL("NewHandleClear", 10u);
+    CHECK_EQ(CALL("GetHandleSize", h), 10);
+    CHECK_EQ(CALL("GetHandleSize", 0u), 0);
+    CALL("SetHandleSize", h, 6u);
+    CHECK_EQ(CALL("GetHandleSize", h), 6);
+    CHECK_EQ(CALL("RecoverHandle", deref(h)), h);
+
+    uint32_t text = mm_new_ptr(8), out = mm_new_ptr(4);
+    memcpy(mem + text, "abcdefgh", 8);
+    CHECK_EQ(CALL("GetPtrSize", text), 8);
+    CHECK_EQ(CALL("PtrToHand", text, out, 3u), 0);
+    uint32_t copy = RD32(out);
+    CHECK_EQ(mm_handle_size(copy), 3);
+    CHECK_EQ(CALL("PtrAndHand", text, copy, 2u), 0);
+    CHECK(!memcmp(mem + deref(copy), "abcab", 5));
+    CHECK_EQ(CALL("HandAndHand", copy, h), 0);
+    CHECK_EQ(mm_handle_size(h), 11);
+    CHECK_EQ(CALL("Munger", copy, 0u, text + 1, 2u, text + 4, 3u), 4);
+    CHECK_EQ(mm_handle_size(copy), 6);
+    CHECK(!memcmp(mem + deref(copy), "aefgab", 6));
+    CALL("TempNewHandle", 20u, out);
+    CHECK_EQ(mm_handle_size(ppc.r[3]), 20);
+    CHECK_EQ((int32_t)CALL("GetResourceSizeOnDisk", h), -1);
+}
+
+static void test_system_imports(void) {
+    uint32_t lower = new_pstring("abc"), upper = new_pstring("ABC"), out = mm_new_ptr(32);
+    CHECK_EQ(CALL("EqualString", lower, upper, 0u, 1u), 1);
+    CHECK_EQ(CALL("EqualString", lower, upper, 1u, 1u), 0);
+    CHECK_EQ((int32_t)CALL("RelString", upper, lower, 1u, 1u), -1);
+    CALL("UpperString", lower, 0u);
+    CHECK_EQ(CALL("EqualString", lower, upper, 1u, 1u), 1);
+    CHECK_EQ(CALL("p2cstr", lower), lower);
+    CHECK(!strcmp((char *)mem + lower, "ABC"));
+    CHECK_EQ(CALL("c2pstr", lower), lower);
+    CHECK_EQ(RD8(lower), 3);
+
+    CHECK_EQ(CALL("SysEnvirons", 1u, out), 0);
+    CHECK_EQ(RD16(out + 4), 0x0700);
+    CHECK_EQ(CALL("StripAddress", 0x12345678u), 0x12345678);
+    CALL("SecondsToDate", 0u, out);
+    CHECK_EQ(RD16(out), 1904);
+    CALL("GetTime", out);
+    CHECK(RD16(out) >= 1904);
+
+    enum { WaitNextEventTrap = 0xA860, UnimplementedTrap = 0xA89F, ToolTrap = 1 };
+    uint32_t absent = CALL("NGetTrapAddress", UnimplementedTrap, ToolTrap);
+    CHECK(CALL("NGetTrapAddress", WaitNextEventTrap, ToolTrap) != absent);
+    CHECK_EQ(CALL("NGetTrapAddress", 0xAAFFu, ToolTrap), absent);
+
+    CHECK_EQ(CALL("PostEvent", (uint32_t)evKeyDown, 0x1234u), 0);
+    CHECK_EQ(CALL("GetOSEvent", 1u << evKeyDown, out), 1);
+    CHECK_EQ(RD32(out + 2), 0x1234);
+    CHECK_EQ(CALL("GetOSEvent", 1u << evKeyDown, out), 0);
+}
+
+static void test_window_and_menu_imports(void) {
+    enum { documentProc = 0, FRONT = -1 };
+    uint32_t bounds = mm_new_ptr(8), title = new_pstring("bridge"), out = mm_new_ptr(256);
+    wr_rect(bounds, mkrect(60, 20, 160, 220));
+    uint32_t w = CALL("NewWindow", 0u, bounds, title, 1u, documentProc, (uint32_t)FRONT, 1u, 0xCAFEu);
+    CHECK_EQ(CALL("GetWRefCon", w), 0xCAFE);
+    CHECK(RD8(w + W_VISIBLE) != 0);
+    CALL("GetWTitle", w, out);
+    CHECK(pstr_eq_ci(out, "bridge"));
+    CALL("GetCWMgrPort", out);
+    CHECK(RD32(out) != 0);
+    CHECK_EQ(CALL("PinRect", bounds, 0u), 60u << 16 | 20u);
+
+    uint32_t menu = CALL("NewMenu", 200u, title);
+    CALL("AppendMenu", menu, new_pstring("One;Two"));
+    CHECK_EQ(CALL("CountMenuItems", menu), 2);
+    CALL("SetItemMark", menu, 2u, 0x12u);
+    CALL("GetItemMark", menu, 2u, out);
+    CHECK_EQ(RD16(out), 0x12);
+    CALL("DisposeMenu", menu);
+
+}
+
+static void test_selector_imports(void) {
+    uint32_t window = wm_front(), view = mm_new_ptr(8), data = mm_new_ptr(8), text = mm_new_ptr(8), out = mm_new_ptr(16);
+    qd_set_port(window);
+    wr_rect(view, mkrect(0, 0, 40, 100));
+    wr_rect(data, mkrect(0, 0, 0, 1));
+    memcpy(mem + text, "row text", 8);
+    uint32_t list = CALL("LNew", view, data, 0u, 0u, window, 0u, 0u, 0u, 1u);
+    CHECK(list != 0);
+    CHECK_EQ(CALL("LAddRow", 3u, 0u, list), 0);
+    CHECK_EQ(CALL("LAddRow", 1u, 3u, list), 3);
+    uint32_t cell = 2u << 16;
+    CALL("LSetCell", text, 8u, cell, list);
+    WR16(out, 8);
+    CALL("LGetCell", out + 4, out, cell, list);
+    CHECK_EQ(RD16(out), 8);
+    CHECK(!memcmp(mem + out + 4, "row text", 8));
+    WR32(out, cell);
+    CHECK_EQ(CALL("LGetSelect", 0u, out, list), 0);
+    CALL("LSetSelect", 1u, cell, list);
+    CHECK_EQ(CALL("LGetSelect", 0u, out, list), 1);
+    CALL("LDispose", list);
+
+    uint32_t te = CALL("TENew", view, view);
+    CALL("TEInsert", text, 8u, te);
+    CALL("TEKey", (uint32_t)'!', te);
+    CHECK_EQ(mm_handle_size(CALL("TEGetText", te)), 9);
+    CHECK(CALL("TEGetHeight", 1u, 0u, te) > 0);
+
+    CHECK_EQ(CALL("FontToScript", 3u), 0);
+    CHECK_EQ(CALL("GetScriptVariable", 0u, 14u), 3);
+    CHECK_EQ(CALL0("FlushFonts"), 0);
+    CALL("SetPreserveGlyph", 1u);
+    CHECK_EQ(CALL0("GetPreserveGlyph"), 1);
+    CHECK_EQ(CALL("SndManagerStatus", 6u, out), 0);
+    CHECK_EQ(RD16(out), 100);
+
+    CHECK_EQ(CALL("GetCurrentProcess", out), 0);
+    CHECK_EQ(CALL("SameProcess", out, out, out + 8), 0);
+    CHECK_EQ(RD8(out + 8), 1);
+}
+
+static uint32_t routine_descriptor(uint32_t code) {
+    uint32_t descriptor = mm_new_ptr(8);
+    WR32(descriptor, code);
+    WR32(descriptor + 4, 0);
+    return descriptor;
+}
+
+static void test_param_block_imports(void) {
+    enum { controlErr = -17, ioCompletion = 12, ioResult = 16 };
+    uint32_t pb = mm_new_ptr(80);
+    memset(mem + pb, 0, 80);
+    WR32(pb + ioCompletion, routine_descriptor(COMPLETION_CODE));
+    CHECK_EQ((int32_t)CALL("PBControlSync", pb), controlErr);
+    CHECK_EQ((int16_t)RD16(pb + ioResult), controlErr);
+    tasks_pump();
+    CHECK_EQ(completed_param_block, 0);
+    CHECK_EQ((int32_t)CALL("PBControlAsync", pb), controlErr);
+    CHECK_EQ(completed_param_block, 0);
+    tasks_pump();
+    CHECK_EQ(completed_param_block, pb);
+    CHECK_EQ((int32_t)CALL("Control", 5u, 1u, 0u), controlErr);
+
+    enum { TWO_WORDS_TO_LONG = 3 << 4 | 2 << 6 | 2 << 8 };
+    CHECK_EQ(CALL("CallUniversalProc", routine_descriptor(SUM_CODE), TWO_WORDS_TO_LONG, 30u, 12u), 42);
+    CHECK_EQ(received_words[0], 30);
+    CHECK_EQ(received_words[1], 12);
+}
+#endif
+
 static void test_script_manager(void) {
     CHECK_EQ(call_trap(0xA8B5, 'W', "L", 0x82000000u), 0);                    /* FontScript */
     CHECK_EQ(call_trap(0xA8B5, 'W', "WL", 3u, 0x82020006u), 0);               /* Font2Script */
@@ -541,6 +746,11 @@ int main(void) {
     test_script_manager();
 #if RT_CPU_PPC
     test_ppc_imports();
+    test_memory_imports();
+    test_system_imports();
+    test_window_and_menu_imports();
+    test_selector_imports();
+    test_param_block_imports();
 #endif
     if (failures)
         fprintf(stderr, "utility tests: %d failure(s)\n", failures);

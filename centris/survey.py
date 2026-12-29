@@ -97,7 +97,9 @@ def implemented_imports(game):
     for path in _sources(game):
         with open(path, encoding="utf-8") as f:
             text = f.read()
-        found.update(re.findall(r"^IMPORT_(?:BRIDGE|BRIDGE_AS|NATIVE)\(\s*(\w+)", text, re.M))
+        found.update(re.findall(r"^IMPORT_(?:BRIDGE|BRIDGE_AS|SELECTOR|PARAM_BLOCK|NATIVE)\(\s*(\w+)", text, re.M))
+        for name in re.findall(r"^IMPORT_PARAM_BLOCK_PAIR\(\s*(\w+)", text, re.M):
+            found.update((f"{name}Sync", f"{name}Async"))
         found.update(re.findall(r"\bppc_import_(?:register|bridge)\(\s*\"(\w+)\"", text))
     return found
 

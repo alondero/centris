@@ -22,7 +22,7 @@ static void t_CmpString(uint32_t op) {
     D(0) = (uint32_t)(int32_t)cmp;
 }
 
-static void t_SysEnvirons(uint32_t op) {
+void t_SysEnvirons(uint32_t op) {
     (void)op;
     uint32_t r = A(0);
     if (!r) { D(0) = (uint32_t)-50; return; }
@@ -69,7 +69,7 @@ static void t_Gestalt(uint32_t op) {
     D(0) = (uint32_t)(int32_t)err;
 }
 
-static void t_SwapMMUMode(uint32_t op) {
+void t_SwapMMUMode(uint32_t op) {
     (void)op;
     uint8_t old = RD8(LM_MMU32Bit), mmu_mode = (uint8_t)D(0);
     WR8(LM_MMU32Bit, mmu_mode);
@@ -84,7 +84,7 @@ static void t_HWPriv(uint32_t op) { (void)op; }
 static void t_IdleState(uint32_t op) { (void)op; D(0) = 0; }
 
 #define fontNotOutlineErr (-32615)
-static void t_FontDispatch(uint32_t op) {
+void t_FontDispatch(uint32_t op) {
     static uint8_t outline_preferred, preserve_glyph;
     (void)op;
     switch (D(0) & 0xFFFF) {
@@ -126,7 +126,7 @@ static void process_information(uint32_t info) {
     WR32(info + 48, 0);
     WR32(info + 52, RD32(LM_Ticks));
 }
-static void t_OSDispatch(uint32_t op) {
+void t_OSDispatch(uint32_t op) {
     (void)op;
     int selector = pop_w();
     uint32_t a, b;
@@ -647,7 +647,7 @@ static bool script_manager_dispatch(uint32_t sel) {
     return false;
 }
 
-static void t_TextDispatch(uint32_t op) {
+void t_TextDispatch(uint32_t op) {
     (void)op;
     uint32_t sel = pop_l();
     if (script_manager_dispatch(sel)) return;
@@ -709,7 +709,7 @@ static void t_TEStylNew(uint32_t op) { t_TENew(op); }
 #define Q_HEAD 2
 #define Q_TAIL 6
 #define Q_ERR 0xFFFFFFFFu
-static void t_Enqueue(uint32_t op) {
+void t_Enqueue(uint32_t op) {
     (void)op;
     uint32_t element = A(0), queue = A(1), tail = RD32(queue + Q_TAIL);
     WR32(element, 0);
@@ -717,7 +717,7 @@ static void t_Enqueue(uint32_t op) {
     WR32(queue + Q_TAIL, element);
     D(0) = 0;
 }
-static void t_Dequeue(uint32_t op) {
+void t_Dequeue(uint32_t op) {
     (void)op;
     uint32_t element = A(0), queue = A(1), previous = 0;
     uint32_t at = RD32(queue + Q_HEAD);
@@ -734,8 +734,8 @@ static void t_Dequeue(uint32_t op) {
     D(0) = 0;
 }
 
-static void t_InfoScrap(uint32_t op) { (void)op; ret_l(0x960); }
-static void t_UnloadScrap(uint32_t op) { (void)op; }
+void t_InfoScrap(uint32_t op) { (void)op; ret_l(0x960); }
+void t_UnloadScrap(uint32_t op) { (void)op; }
 
 static void t_Pack1(uint32_t op) {
     (void)op;
@@ -743,7 +743,7 @@ static void t_Pack1(uint32_t op) {
     rt_fatal("Pack1 selector %04X not implemented", sel);
 }
 
-static void t_Pack2(uint32_t op) {
+void t_Pack2(uint32_t op) {
     (void)op;
     uint16_t sel = pop_uw();
     if (rt_trace_traps) rt_log("Pack2 selector %04X", sel);
@@ -805,7 +805,7 @@ static void t_Pack7(uint32_t op) {
     }
 }
 
-static void t_PopUpMenuSelect(uint32_t op) {
+void t_PopUpMenuSelect(uint32_t op) {
     (void)op;
     int16_t item = pop_w();
     int16_t left = pop_w(), top = pop_w();

@@ -642,35 +642,35 @@ void t_GetAppParms(uint32_t op) {
     if (aph) WR32(aph, 0);
 }
 
-static void pb_noerr_trap(uint32_t op) {
+void t_OffLine(uint32_t op) {
     (void)op;
     uint32_t pb = A(0);
     if (pb) WR16(pb + 16, noErr);
     D(0) = noErr;
 }
 
-static void t_Control(uint32_t op) {
+void t_Control(uint32_t op) {
     (void)op;
     uint32_t pb = A(0);
     if (pb) WR16(pb + 16, (uint16_t)-17);
     D(0) = (uint32_t)(int32_t)-17; /* controlErr */
 }
 
-static void t_Status(uint32_t op) {
+void t_Status(uint32_t op) {
     (void)op;
     uint32_t pb = A(0);
     if (pb) WR16(pb + 16, (uint16_t)-18);
     D(0) = (uint32_t)(int32_t)-18; /* statusErr */
 }
 
-static void t_KillIO(uint32_t op) {
+void t_KillIO(uint32_t op) {
     (void)op;
     uint32_t pb = A(0);
     if (pb) WR16(pb + 16, noErr);
     D(0) = noErr;
 }
 
-static void t_SetDateTime(uint32_t op) {
+void t_SetDateTime(uint32_t op) {
     (void)op;
     WR32(LM_Time, D(0));
     D(0) = noErr;
@@ -692,7 +692,7 @@ static void t_DrvrRemove(uint32_t op) {
     D(0) = noErr;
 }
 
-static void t_RelString(uint32_t op) {
+void t_RelString(uint32_t op) {
     uint32_t a = A(0), b = A(1);
     int na = (int)((D(0) >> 16) & 0xFFFF), nb = (int)(D(0) & 0xFFFF);
     int n = na < nb ? na : nb, cmp = 0;
@@ -708,13 +708,13 @@ static void t_RelString(uint32_t op) {
     D(0) = (uint32_t)(int32_t)cmp;
 }
 
-static void t_HSetRBit(uint32_t op) {
+void t_HSetRBit(uint32_t op) {
     (void)op;
     uint32_t h = A(0);
     if (h) mm_set_state(h, (uint8_t)(mm_get_state(h) | 0x20));
 }
 
-static void t_HClrRBit(uint32_t op) {
+void t_HClrRBit(uint32_t op) {
     (void)op;
     uint32_t h = A(0);
     if (h) mm_set_state(h, (uint8_t)(mm_get_state(h) & ~0x20));
@@ -726,7 +726,7 @@ static void t_InitUtil(uint32_t op) { (void)op; D(0) = noErr; }
 static void t_InitQueue(uint32_t op) { (void)op; D(0) = 0; }
 static void t_SetGrowZone(uint32_t op) { (void)op; }
 static void t_PurgeMem(uint32_t op) { (void)op; }
-static void t_AddDrive(uint32_t op) { (void)op; }
+void t_AddDrive(uint32_t op) { (void)op; }
 static void t_ReadParam(uint32_t op) { (void)op; D(0) = noErr; }
 static void t_WriteParam(uint32_t op) { (void)op; D(0) = noErr; }
 static void t_ReadXPRam(uint32_t op) { (void)op; D(0) = noErr; }
@@ -744,7 +744,7 @@ void os_register(void) {
     TB(0xA016, t_InitQueue);
     TB(0xA019, t_InitZone);
     TB(0xA02C, t_InitApplZone);
-    TB(0xA035, pb_noerr_trap);
+    TB(0xA035, t_OffLine);
     TB(0xA037, t_ReadParam);
     TB(0xA038, t_WriteParam);
     TB(0xA03A, t_SetDateTime);
