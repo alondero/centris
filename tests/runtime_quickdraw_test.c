@@ -4586,7 +4586,7 @@ static void test_system_fonts_have_the_line_height_of_the_mac(void) {
     }
 }
 
-static void test_rgb_colours_on_a_basic_port_are_the_nearest_classic_ones(void) {
+static void test_rgb_colours_on_a_basic_port_become_classic_ones(void) {
     static const struct { uint32_t rgb, fg; } cases[] = {
         {0x000000, 33}, {0xFFFFFF, 30}, {0xFF2010, 205}, {0x10C020, 341},
         {0x000090, 409}, {0x00FFFF, 273}, {0xF000F0, 137}, {0xFFFF33, 69}};
@@ -4637,7 +4637,7 @@ int main(void) {
     call_trap(0xA86E, 'V', "L", globals);
     test_font_without_a_space();
     test_system_fonts_have_the_line_height_of_the_mac();
-    test_rgb_colours_on_a_basic_port_are_the_nearest_classic_ones();
+    test_rgb_colours_on_a_basic_port_become_classic_ones();
     test_1bit_transparent();
     test_depths();
     test_update_gworld();

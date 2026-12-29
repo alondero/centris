@@ -134,7 +134,23 @@ static uint32_t button_after(Uint32 win, int down, int x, int y) {
     return call_trap(0xA974, 'B', "");
 }
 
-static Uint32 dialog_id;
+static Uint32 main_id, dialog_id;
+static SDL_atomic_t button_seen_behind;
+
+static Uint32 SDLCALL press_behind(Uint32 interval, void *param) {
+    (void)interval;
+    (void)param;
+    push_button(main_id, 1, behindX, behindY);
+    return 0;
+}
+
+static Uint32 SDLCALL look_and_release_behind(Uint32 interval, void *param) {
+    (void)interval;
+    (void)param;
+    SDL_AtomicSet(&button_seen_behind, 1 + plat_button());
+    push_button(main_id, 0, behindX, behindY);
+    return 0;
+}
 
 static Uint32 SDLCALL press_the_button(Uint32 interval, void *param) {
     (void)interval;
@@ -154,7 +170,7 @@ int main(void) {
               0xFFFFFFFFu, 0, 0);
     uint32_t dialog = new_dialog_with_a_button();
     for (int i = 0; i < 4; i++) plat_pump(0);
-    Uint32 main_id = host_window_after(0);
+    main_id = host_window_after(0);
     dialog_id = host_window_after(main_id);
     CHECK(main_id && dialog_id);
     if (failures) return 1;
@@ -175,10 +191,13 @@ int main(void) {
     CHECK_EQ(button_after(main_id, 0, behindX, behindY), 0);
 
     uint32_t item = mm_new_ptr(2);
-    SDL_AddTimer(100, press_the_button, NULL);
+    SDL_AddTimer(100, press_behind, NULL);
+    SDL_AddTimer(300, look_and_release_behind, NULL);
+    SDL_AddTimer(500, press_the_button, NULL);
     call_trap(0xA991, 'V', "LL", 0, item);
     CHECK_EQ(RD16(item), 1);
-    CHECK_EQ(button_after(main_id, 1, behindX, behindY), 0);
+    CHECK_EQ(SDL_AtomicGet(&button_seen_behind), 1);
+    CHECK_EQ(button_after(main_id, 1, behindX, behindY), 1);
     push_button(main_id, 0, behindX, behindY);
 
     int mx, my, dx, dy, mx2, my2, dx2, dy2;

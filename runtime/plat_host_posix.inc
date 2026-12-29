@@ -1276,10 +1276,13 @@ static void create_app_icon_surface(void) {
 }
 
 static void keep_modal_frame_above_main(HostWin *hw) {
-    int modal_frame = hw->proc == 1 || hw->proc == 2 || hw->proc == 3 || hw->proc == 5;
-    if (stage.window || !hw->window || !modal_frame) return;
+#if SDL_VERSION_ATLEAST(2, 0, 5)
     HostWin *mw = host(main_id);
-    SDL_SetWindowModalFor(hw->window, mw && mw != hw ? mw->window : NULL);
+    if (stage.window || !hw->window || !mw || mw == hw || !wm_modal_frame(hw->proc)) return;
+    SDL_SetWindowModalFor(hw->window, mw->window);
+#else
+    (void)hw;
+#endif
 }
 
 int plat_win_create(uint32_t macw, int proc, int go_away, const char *title) {

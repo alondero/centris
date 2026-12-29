@@ -637,13 +637,12 @@ int wm_screen_written(void) {
 }
 
 static int modal_framed_dialog(uint32_t w) {
-    int proc = w ? wm_proc_id(w) : 0;
-    return dialog_is(w) && (proc == 1 || proc == 2 || proc == 3 || proc == 5);
+    return w && dialog_is(w) && wm_modal_frame(wm_proc_id(w));
 }
 
 static int blocks_other_windows(uint32_t w) {
     if (!w || !dialog_is(w)) return 0;
-    return wm_all_dialogs_modal || (modal_framed_dialog(w) && dialog_ran_modally(w));
+    return wm_all_dialogs_modal || (modal_framed_dialog(w) && dialog_runs_modally(w));
 }
 
 static void host_sync(void) {
@@ -673,7 +672,7 @@ static void host_sync(void) {
         if (modal && wins[i].w != f) plat_win_enable(wins[i].host, 0);
 }
 
-void wm_modal_dialog_started(void) { host_sync(); }
+void wm_modal_dialog_changed(void) { host_sync(); }
 
 static void set_port_vis(uint32_t w, const HRgn *vc) {
     Point o = port_origin(w);

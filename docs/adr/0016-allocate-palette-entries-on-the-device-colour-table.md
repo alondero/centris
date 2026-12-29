@@ -12,7 +12,7 @@ Tolerant entries reuse close colours, animated entries get slots of their own, e
 
 - `PM_TOLERANT` (`runtime/palette.c`): `pmCourteous` is 0. `pmBlack` (0x0020) is a flag, not the animated bit.
 - `PM_BK_UPDATES` (`runtime/palette.c`): NSetPalette's update values without pmNoUpdates, the bit that tells them from a Boolean.
-- `nearest_classic_color` (`runtime/qd.c`): RGBForeColor and RGBBackColor on a basic port set the nearest of the eight classic colours, since such a port holds no RGB colour.
+- `classic_color_by_high_bits` (`runtime/qd.c`): RGBForeColor and RGBBackColor on a basic port set one of the eight classic colours, since such a port holds no RGB colour. The high bit of each component picks it.
 - `ctab_nearest` (`runtime/palette.c`): Find the closest device CLUT colour. When skip_private is set, indexes already overwritten or reserved by another palette entry are ignored so tolerant entries cannot alias them.
 - `map_alloc_slot` (`runtime/palette.c`): Indexes 0 and cn-1 hold the protected system white and black.
 - `update_palette_windows` (`runtime/palette.c`): Windows whose SetPalette asked for it are redrawn when another palette changes the display's colours: what they drew with a colour that is gone would show the new one.

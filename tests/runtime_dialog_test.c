@@ -810,6 +810,37 @@ static void test_static_text_uses_the_font_of_the_dialog(void) {
     call_trap(0xA983, 'V', "L", d);
 }
 
+static void add_resource(uint32_t type, int id, const uint8_t *data, uint32_t len) {
+    uint32_t h = mm_new_handle(len);
+    memcpy(mem + deref(h), data, len);
+    call_trap(0xA9AB, 'V', "LLWL", h, type, (uint32_t)id, pstring(""));
+}
+
+static int dialog_from_resource_is_colour(int id) {
+    uint32_t d = call_trap(0xA97C, 'L', "WLL", (uint32_t)id, 0, 0xFFFFFFFFu);
+    CHECK(d);
+    if (!d) return -1;
+    int colour = port_is_color(d);
+    call_trap(0xA983, 'V', "L", d);
+    return colour;
+}
+
+static void test_a_dialog_resource_has_a_colour_port_only_with_a_colour_table(void) {
+    enum { basicId = 700, colourId = 701, itemsId = 702 };
+    static const uint8_t template[22] = {0, 40, 0, 40, 0, 140, 0, 240, 0, 1, 1, 0, 0, 0,
+                                         0, 0, 0, 0, itemsId >> 8, itemsId & 0xFF, 0, 0};
+    static const uint8_t no_items[2] = {0xFF, 0xFF};
+    static const uint8_t no_colours[8] = {0, 0, 0, 0, 0, 0, 0xFF, 0xFF};
+    call_trap(0xA9B1, 'V', "L", pstring("dialogs.rsrc"));
+    CHECK((int16_t)call_trap(0xA997, 'W', "L", pstring("dialogs.rsrc")) > 0);
+    add_resource(FOURCC('D', 'I', 'T', 'L'), itemsId, no_items, sizeof no_items);
+    add_resource(FOURCC('D', 'L', 'O', 'G'), basicId, template, sizeof template);
+    add_resource(FOURCC('D', 'L', 'O', 'G'), colourId, template, sizeof template);
+    add_resource(FOURCC('d', 'c', 't', 'b'), colourId, no_colours, sizeof no_colours);
+    CHECK(dialog_from_resource_is_colour(basicId) == 0);
+    CHECK(dialog_from_resource_is_colour(colourId) == 1);
+}
+
 static void test_only_colour_dialogs_have_a_colour_port(void) {
     uint32_t d = new_test_dialog();
     CHECK(!port_is_color(d));
@@ -853,6 +884,7 @@ int main(int argc, char **argv) {
     test_only_the_current_field_shows_a_caret();
     test_static_text_uses_the_font_of_the_dialog();
     test_only_colour_dialogs_have_a_colour_port();
+    test_a_dialog_resource_has_a_colour_port_only_with_a_colour_table();
     if (failures)
         fprintf(stderr, "dialog tests: %d failure(s)\n", failures);
     else

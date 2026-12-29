@@ -336,6 +336,8 @@ static Strike *strike_from_system(int family, int size, int face) {
 #endif
 
 static void set_line_height(Strike *s, int ascent, int descent, int leading) {
+    s->leading = leading;
+    if (s->ascent == ascent && s->descent == descent) return;
     int height = ascent + descent, shift = ascent - s->ascent;
     for (int c = 0; c < 256; c++) {
         if (!s->bits[c]) continue;
@@ -350,7 +352,6 @@ static void set_line_height(Strike *s, int ascent, int descent, int leading) {
     s->ascent = ascent;
     s->descent = descent;
     s->height = height;
-    s->leading = leading;
 }
 
 static Strike *strike_with_mac_line_height(int family, int size, int face) {

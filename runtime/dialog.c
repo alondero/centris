@@ -14,7 +14,6 @@ enum { userItem = 0, btnCtrl = 4, chkCtrl = 5, radCtrl = 6, resCtrl = 7, statTex
 typedef struct {
     uint32_t w;
     int owns_storage;
-    int ran_modally;
 } DlgInfo;
 
 #define MAXDLG 16
@@ -30,9 +29,15 @@ static DlgInfo *dinfo(uint32_t w) {
 
 int dialog_is(uint32_t w) { return dinfo(w) != NULL; }
 
-int dialog_ran_modally(uint32_t w) {
-    DlgInfo *di = dinfo(w);
-    return di && di->ran_modally;
+static uint32_t modal_now;
+
+int dialog_runs_modally(uint32_t w) { return w && w == modal_now; }
+
+static uint32_t set_modal_now(uint32_t d) {
+    uint32_t before = modal_now;
+    modal_now = d;
+    wm_modal_dialog_changed();
+    return before;
 }
 
 static int item_count(uint32_t d) { return (int16_t)RD16(deref(RD32(d + D_ITEMS))) + 1; }
@@ -93,7 +98,7 @@ static void edit_selection(uint32_t d, int *start, int *end) {
     if (te) te_selection(te, start, end);
 }
 
-void text_box(DrawCtx *c, Rect r, const uint8_t *s, int n, int font, int size, int face, int mode) {
+static void text_box(DrawCtx *c, Rect r, const uint8_t *s, int n, int font, int size, int face, int mode) {
     int asc, desc, wid, lead;
     font_info(font, size, face, &asc, &desc, &wid, &lead);
     int lh = asc + desc + lead, y = r.top + asc, w = r.right - r.left;
@@ -336,6 +341,7 @@ static void dispose_dialog(uint32_t d, int free_storage) {
     mm_dispose_handle(RD32(d + D_ITEMS));
     int owns = di->owns_storage;
     *di = dlgs[--ndlgs];
+    if (modal_now == d) modal_now = 0;
     wm_dispose(d, free_storage);
     if (free_storage && owns) mm_dispose_ptr(d);
 }
@@ -487,14 +493,7 @@ static void update_dialog_window(uint32_t w) {
     TRAP(0xA923);
 }
 
-static int modal_dialog(uint32_t filter, uint32_t item_ptr) {
-    uint32_t d = wm_front();
-    if (!dialog_is(d)) rt_fatal("ModalDialog with no front dialog");
-    DlgInfo *di = dinfo(d);
-    if (!di->ran_modally) {
-        di->ran_modally = 1;
-        wm_modal_dialog_started();
-    }
+static int wait_for_item(uint32_t d, uint32_t filter, uint32_t item_ptr) {
     if (!ev_rec) ev_rec = sys_alloc(16);
     for (;;) {
         int got = ev_wait(0xFFFF & ~(1 << evKeyUp), ev_rec, 2);
@@ -776,8 +775,11 @@ void t_SelIText(uint32_t op) {
 
 void t_ModalDialog(uint32_t op) {
     (void)op;
-    uint32_t item = pop_l(), filter = pop_l();
-    modal_dialog(filter, item);
+    uint32_t item = pop_l(), filter = pop_l(), d = wm_front();
+    if (!dialog_is(d)) rt_fatal("ModalDialog with no front dialog");
+    uint32_t outer = set_modal_now(d);
+    wait_for_item(d, filter, item);
+    set_modal_now(outer);
 }
 
 void t_DrawDialog(uint32_t op) { (void)op; dialog_draw(pop_l()); }
