@@ -112,8 +112,7 @@ static uint32_t make_items(void) {
     return h;
 }
 
-static uint32_t new_test_dialog_at(int top, int left) {
-    uint32_t items = make_items();
+static uint32_t new_dialog_with(uint32_t items, int top, int left) {
     uint32_t bounds = mm_new_ptr(8);
     uint32_t title = mm_new_ptr(256);
     wr_rect(bounds, mkrect(top, left, top + 220, left + 240));
@@ -123,6 +122,8 @@ static uint32_t new_test_dialog_at(int top, int left) {
     mm_dispose_ptr(title);
     return d;
 }
+
+static uint32_t new_test_dialog_at(int top, int left) { return new_dialog_with(make_items(), top, left); }
 
 static uint32_t new_test_dialog(void) { return new_test_dialog_at(dialogTop, dialogLeft); }
 
@@ -720,6 +721,14 @@ static void test_closing_frees(void) {
     mm_dispose_handle(b);
 }
 
+static void test_only_disposing_a_dialog_frees_its_item_list(void) {
+    uint32_t items = make_items(), size = mm_handle_size(items);
+    call_trap(0xA982, 'V', "L", new_dialog_with(items, 40, 40));
+    CHECK_EQ(mm_handle_size(items), size);
+    call_trap(0xA983, 'V', "L", new_dialog_with(items, 40, 40));
+    CHECK_EQ(mm_handle_size(items), 0);
+}
+
 static void test_list_scroll_bar_follows_drawing(void) {
     uint32_t w = plain_window(300), view = mm_new_ptr(8), data = mm_new_ptr(8);
     wr_rect(view, mkrect(5, 5, 85, 60));
@@ -926,6 +935,7 @@ int main(int argc, char **argv) {
     test_hierarchical_menus();
     test_list_cells();
     test_closing_frees();
+    test_only_disposing_a_dialog_frees_its_item_list();
     test_list_scroll_bar_follows_drawing();
     test_text_scrolls();
     test_style_insert_adds_text_before_the_selection();
