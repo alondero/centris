@@ -312,7 +312,7 @@ typedef struct {
 #endif
     uint32_t *conv;
     int conv_cap;
-    int in_sizemove, size_pending, dirty, hidden_with_main;
+    int in_sizemove, size_pending, dirty, shown;
 } HostWin;
 
 static HostWin hosts[MAXHOST];   /* id = index + 1 */
@@ -946,18 +946,13 @@ static void show_in_place(HWND hwnd) {
                  SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE);
 }
 
-static void hide_behind_minimised_main(int minimised) {
+static void follow_main_minimised(int minimised) {
     syncing++;
     for (int i = 0; i < MAXHOST; i++) {
         HostWin *hw = &hosts[i];
-        if (!hw->hwnd || i + 1 == main_id || GetWindow(hw->hwnd, GW_OWNER)) continue;
-        if (minimised && IsWindowVisible(hw->hwnd)) {
-            hw->hidden_with_main = 1;
-            ShowWindow(hw->hwnd, SW_HIDE);
-        } else if (!minimised && hw->hidden_with_main) {
-            hw->hidden_with_main = 0;
-            show_in_place(hw->hwnd);
-        }
+        if (!hw->hwnd || i + 1 == main_id || !hw->shown) continue;
+        if (minimised && !GetWindow(hw->hwnd, GW_OWNER)) ShowWindow(hw->hwnd, SW_HIDE);
+        else if (!minimised && !IsWindowVisible(hw->hwnd)) show_in_place(hw->hwnd);
     }
     syncing--;
 }
@@ -994,7 +989,7 @@ void plat_win_show(int id, int show, int activate) {
     HostWin *hw = host(id);
     if (!hw) return;
     syncing++;
-    hw->hidden_with_main = 0;
+    hw->shown = show;
     if (show && !activate) show_in_place(hw->hwnd);
     else ShowWindow(hw->hwnd, show ? SW_SHOW : SW_HIDE);
     syncing--;
@@ -1400,7 +1395,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         }
         break;
     case WM_SIZE:
-        if (hw && h == main_hwnd()) hide_behind_minimised_main(wp == SIZE_MINIMIZED);
+        if (hw && h == main_hwnd()) follow_main_minimised(wp == SIZE_MINIMIZED);
         if (hw && !syncing && wp != SIZE_MINIMIZED) {
             if (hw->in_sizemove) hw->size_pending = 1;
             else host_resized(hw);
