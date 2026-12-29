@@ -122,6 +122,19 @@ void ppc_close_all_connections(void) {
         if (connection_by_id(id)) terminate(connection_by_id(id));
 }
 
+static void copy_string(uint32_t from, uint32_t to) {
+    uint32_t length = RD8(from);
+    for (uint32_t i = 0; i <= length; i++) WR8(to + i, RD8(from + i));
+}
+
+static bool string_equals(uint32_t string, const char *text) {
+    uint32_t length = RD8(string);
+    if (strlen(text) != length) return false;
+    for (uint32_t i = 0; i < length; i++)
+        if (RD8(string + 1 + i) != (uint8_t)text[i]) return false;
+    return true;
+}
+
 static void return_error(int error) { ppc.r[3] = (uint32_t)error; }
 
 void ppc_custom_GetMemFragment(void) {
@@ -131,7 +144,7 @@ void ppc_custom_GetMemFragment(void) {
     int error = connect(address, length, name, flags, &id);
     if (error) {
         id = 0;
-        if (message_out && name) memmove(mem + (message_out & ADDR_MASK), mem + (name & ADDR_MASK), RD8(name) + 1u);
+        if (message_out && name) copy_string(name, message_out);
     } else {
         main_address = address_in(connections[id - 1].data, connections[id - 1].fragment->main_offset);
     }
@@ -160,7 +173,7 @@ void ppc_custom_FindSymbol(void) {
     }
     for (int i = 0; i < connection->fragment->export_count; i++) {
         const FragmentExport *e = &connection->fragment->exports[i];
-        if (strlen(e->name) != RD8(name) || memcmp(e->name, mem + ((name + 1) & ADDR_MASK), RD8(name)) != 0) continue;
+        if (!string_equals(name, e->name)) continue;
         if (address_out) WR32(address_out, e->value + (e->in_data ? connection->data : 0));
         if (class_out) WR8(class_out, e->symbol_class);
         return_error(noErr);

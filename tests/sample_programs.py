@@ -188,6 +188,9 @@ class _PpcCode(_Code):
     def addi(self, rt, ra, value):
         self._d_form(14, rt, ra, value)
 
+    def addis(self, rt, ra, value):
+        self._d_form(15, rt, ra, value)
+
     def li(self, rt, value):
         self.addi(rt, 0, value)
 
@@ -583,7 +586,7 @@ class _FragmentLoader:
         self.c.lwz(3, variable, 2)
         self.report(expected)
 
-    def load(self, resource_type, number, length, flags, result, connection, main, message):
+    def load(self, resource_type, number, length, flags, result, connection, main, message, message_base=2):
         self.c.lwz(3, self.variable(resource_type), 2)
         self.c.li(4, number)
         self.c.call("Get1Resource")
@@ -595,7 +598,7 @@ class _FragmentLoader:
         self.c.li(6, flags)
         self.c.addi(7, 2, connection)
         self.c.addi(8, 2, main)
-        self.c.addi(9, 2, message)
+        self.c.addi(9, message_base, message)
         self.c.call("GetMemFragment")
         self.report(result)
 
@@ -632,9 +635,14 @@ class _FragmentLoader:
 FORMAT_ERROR, NO_LIBRARY_ERROR, NO_SYMBOL_ERROR, CONNECTION_ERROR, INIT_ERROR = -2806, -2804, -2802, -2801, -2821
 
 
+LAST_WORD = 30
+
+
 def ppc_fragment_loader_program():
     """A program that loads fragments from its resources, and the values it reports through BitNot in order.
-    The fragments report too: their initialisation routine the length it was given."""
+    The fragments report too: their initialisation routine the length it was given.
+
+    The register LAST_WORD points at the last word of the address space: a string there goes on at address 0."""
     working, failing = loadable_fragment(), loadable_fragment(init_result=7)
     size = len(working)
     p = _FragmentLoader()
@@ -678,6 +686,23 @@ def ppc_fragment_loader_program():
     p.expected.append(7)
     p.call_vector(address, 7, ~7)
     p.find(first, "counter", address, kind, NO_SYMBOL_ERROR)
+
+    p.c.addis(LAST_WORD, 0, 0x100)
+    p.c.addi(LAST_WORD, LAST_WORD, -4)
+    wrapping_name = p.string("Counter")
+    for offset in (0, 4):
+        p.c.lwz(4, wrapping_name + offset, 2)
+        p.c.stw(4, offset, LAST_WORD)
+    p.c.lwz(3, first, 2)
+    p.c.mr(4, LAST_WORD)
+    p.c.addi(5, 2, address)
+    p.c.addi(6, 2, kind)
+    p.c.call("FindSymbol")
+    p.report(0)
+    p.load(FRAGMENT_TYPE, WORKING_FRAGMENT, 60, REFERENCE_FRAGMENT, FORMAT_ERROR, again, again_main, 0, LAST_WORD)
+    for offset, text in ((0, b"\x06Loa"), (4, b"dedr")):
+        p.c.lwz(3, offset, LAST_WORD)
+        p.report(int.from_bytes(text, "big"))
 
     p.close(second, 0)
     p.find(second, "Counter", address, kind, CONNECTION_ERROR)
