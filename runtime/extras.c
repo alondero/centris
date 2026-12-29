@@ -75,12 +75,11 @@ static const GestaltFeature gestalt_features[] = {
     {"sysa", 2},
     {"cput", 0x101},
     {"addr", gestalt32BitAddressing | gestalt32BitSysZone | gestalt32BitCapable},
-    {"snd ", gestaltStereoCapability | gestaltMultiChannels},
 #else
     {"sysa", 1},
     {"addr", gestalt32BitCapable},
-    {"snd ", gestaltStereoCapability | gestaltSndPlayDoubleBuffer | gestaltMultiChannels},
 #endif
+    {"snd ", gestaltStereoCapability | gestaltSndPlayDoubleBuffer | gestaltMultiChannels},
     {"vers", 1},
     {"mach", MODEL_MACHINE},
     {"proc", MODEL_CPU_FLAG + 1},

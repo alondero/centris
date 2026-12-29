@@ -925,12 +925,12 @@ typedef struct { char selector[5]; uint32_t value; } GestaltAnswer;
 static const GestaltAnswer model_answers[] = {
 #if RT_CPU_PPC
     {"mach", 75}, {"proc", 5}, {"sysa", 2}, {"cput", 0x101}, {"fpu ", 0},
-    {"addr", 7}, {"snd ", 0x801},
+    {"addr", 7},
 #else
     {"mach", 11}, {"proc", 4}, {"sysa", 1}, {"fpu ", 2},
-    {"addr", 4}, {"snd ", 0xC01},
+    {"addr", 4},
 #endif
-    {"vers", 1}, {"sysv", 0x0700}, {"kbd ", 4}, {"mmu ", 0}, {"vm  ", 0}, {"hdwr", 0},
+    {"snd ", 0xC01}, {"vers", 1}, {"sysv", 0x0700}, {"kbd ", 4}, {"mmu ", 0}, {"vm  ", 0}, {"hdwr", 0},
     {"pgsz", 4096}, {"ram ", LAYOUT_MEM_SIZE}, {"lram", LAYOUT_MEM_SIZE}, {"rom ", 0x80000},
     {"qd  ", 0x230}, {"qdrw", 0xF}, {"clut", 1}, {"tmgr", 3}, {"te  ", 1}, {"font", 0},
     {"scri", 0x0710}, {"scr#", 1}, {"os  ", 0x70}, {"fs  ", 2}, {"fold", 1}, {"stdf", 1}, {"popu", 1}, {"rsrc", 0},
