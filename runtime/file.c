@@ -1051,6 +1051,7 @@ static void open_resource_sidecar_for_writing(HostFile *f) {
     f->fp = fopen(f->rsrc_path, "r+b");
     if (!f->fp) f->fp = fopen(f->rsrc_path, "w+b");
     if (f->fp && f->perm == PERM_SHARED_WRITE) setvbuf(f->fp, NULL, _IONBF, 0);
+    if (f->fp && f->pos) fseek(f->fp, f->pos, SEEK_SET);
 }
 
 static void close_fork(HostFile *f) {
@@ -1158,10 +1159,7 @@ static int16_t do_write(HostFile *f, uint32_t want, uint32_t buf, uint32_t *put_
     if (!f->writable) return wrPermErr;
     if (volume_lock_error(f->vol) != noErr) return vLckdErr;
     if (locked_by_another_path(f, do_tell(f), want)) return fLckdErr;
-    if (!f->fp && f->is_rsrc) {
-        open_resource_sidecar_for_writing(f);
-        if (f->fp && f->pos) fseek(f->fp, f->pos, SEEK_SET);
-    }
+    open_resource_sidecar_for_writing(f);
     if (!f->fp) return wrPermErr;
     stream_direction(f, 1);
     buf &= ADDR_MASK;

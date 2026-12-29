@@ -1957,6 +1957,23 @@ static void test_empty_ranges(void) {
     close_path(theirs);
 }
 
+static void test_set_eof_keeps_the_mark_of_a_new_resource_fork(void) {
+    uint32_t dir_id = make_folder(2, "Marks");
+    make_file(dir_id, "Forkless", "");
+    uint32_t pb = named_pb(dir_id, "Forkless");
+    CHECK_EQ(call_pb(opHOpenRF, pb, 0), noErr);
+    int16_t ref = (int16_t)RD16(pb + 24);
+    CHECK_EQ(call_pb(opSetFPos, range_pb(ref, fromStart, 4, 0), 0), noErr);
+    pb = cleared_pb();
+    WR16(pb + 24, (uint16_t)ref);
+    WR32(pb + 28, 10);
+    CHECK_EQ(call_pb(opSetEOF, pb, 0), noErr);
+    pb = range_pb(ref, fromMark, 0, 0);
+    CHECK_EQ(call_pb(opGetFPos, pb, 0), noErr);
+    CHECK_EQ(RD32(pb + 46), 4u);
+    close_path(ref);
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
         fprintf(stderr, "file tests: need a temporary directory\n");
@@ -1984,6 +2001,7 @@ int main(int argc, char **argv) {
     test_file_ids_stay_unique(argv[1]);
     test_file_ids_run_out(argv[1]);
     test_empty_ranges();
+    test_set_eof_keeps_the_mark_of_a_new_resource_fork();
 #if RT_CPU_PPC
     test_ppc_imports(argv[1]);
 #endif
