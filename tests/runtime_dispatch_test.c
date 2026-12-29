@@ -235,19 +235,51 @@ static void test_elementary_functions(void) {
     CHECK_NEAR(real(real_c), (1 - 1 / 1.21) / 0.1);
 }
 
-static uint32_t decimal_of(const char *text, int from, int *used, int *complete) {
+enum { PASCAL_TEXT = 2, C_TEXT = 4, GUARD = 0x5A };
+
+static uint32_t scanned(int kind, const char *text, int from, int *used, int *complete) {
     static uint32_t rec, index, valid;
     if (!rec) {
         rec = mm_new_ptr(26);
         index = mm_new_ptr(2);
         valid = mm_new_ptr(2);
     }
+    uint32_t string = pstring(text);
+    WR8(string + 1 + strlen(text), 0);
     WR16(index, (uint16_t)from);
-    WR16(valid, 0);
-    call_trap(0xA9EE, 'V', "LLLLW", pstring(text), index, rec, valid, 2);
-    *used = RD16(index);
+    WR8(valid, GUARD);
+    WR8(valid + 1, GUARD);
+    call_trap(0xA9EE, 'V', "LLLLW", string + (kind == C_TEXT), index, rec, valid, kind);
+    *used = (int16_t)RD16(index);
     *complete = RD8(valid);
+    CHECK_EQ(RD8(valid + 1), GUARD);
     return rec;
+}
+
+static uint32_t decimal_of(const char *text, int from, int *used, int *complete) {
+    return scanned(PASCAL_TEXT, text, from, used, complete);
+}
+
+static void test_scanned_prefixes(void) {
+    static const struct { const char *text; int from, index, valid; const char *digits; int exponent; } cases[] = {
+        { "12", 0, 2, 1, "12", 0 }, { "12E", 0, 2, 1, "12", 0 }, { "12E-", 0, 2, 1, "12", 0 },
+        { "12E-3", 0, 5, 1, "12", -3 }, { "12E-X", 0, 2, 0, "12", 0 }, { "12E-3X", 0, 5, 0, "12", -3 },
+        { "x12E-3", 1, 6, 1, "12", -3 }, { "IN", 0, 0, 1, "N", 0 }, { "INF", 0, 3, 1, "I", 0 },
+        { "-i", 0, 0, 1, "N", 0 }, { "INX", 0, 0, 0, "N", 0 }, { "na", 0, 0, 1, "N", 0 }, { "nan", 0, 3, 1, "N", 0 },
+        { "NAN(12)", 0, 7, 1, "N", 0 }, { "-NaN()", 0, 6, 1, "N", 0 }, { "NAN(12", 0, 3, 1, "N", 0 },
+        { "NAN(1x)", 0, 3, 0, "N", 0 }, { "NAN(12)x", 0, 7, 0, "N", 0 }, { "x", 0, 0, 0, "N", 0 },
+        { "", 0, 0, 1, "N", 0 }, { "12", -5, 2, 1, "12", 0 }, { "12", 9, 9, 1, "N", 0 }
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++)
+        for (int kind = PASCAL_TEXT; kind <= C_TEXT; kind += C_TEXT - PASCAL_TEXT) {
+            int first = kind == PASCAL_TEXT, index, valid, before = failures;
+            uint32_t rec = scanned(kind, cases[i].text, cases[i].from + first, &index, &valid);
+            CHECK_EQ(index, cases[i].index + first);
+            CHECK_EQ(valid, cases[i].valid);
+            CHECK_EQ((int16_t)RD16(rec + 2), cases[i].exponent);
+            CHECK(text_is(rec + 5, cases[i].digits));
+            if (failures != before) fprintf(stderr, "  scanning \"%s\" with selector %d\n", cases[i].text, kind);
+        }
 }
 
 static void test_decimal_text(void) {
@@ -571,6 +603,7 @@ int main(int argc, char **argv) {
     test_sane_operations();
     test_elementary_functions();
     test_decimal_text();
+    test_scanned_prefixes();
     test_palette_calls();
     test_script_text();
     test_international_text();

@@ -359,26 +359,41 @@ void t_Elems68K(uint32_t op) {
 
 static bool is_digit(int c) { return c >= '0' && c <= '9'; }
 
-static int matches_word(const uint8_t *s, int n, const char *word) {
-    int len = (int)strlen(word);
-    if (n < len) return 0;
-    for (int i = 0; i < len; i++)
-        if ((s[i] & ~0x20) != word[i]) return 0;
-    return len;
+enum { SPECIAL_LETTERS = 3 };
+
+static int letters_matched(const uint8_t *s, int n, const char *word) {
+    int i = 0;
+    while (i < n && i < SPECIAL_LETTERS && (s[i] & ~0x20) == word[i]) i++;
+    return i;
+}
+
+static int nan_code_length(const uint8_t *s, int n, bool *unfinished) {
+    int i = 1;
+    *unfinished = false;
+    if (!n || s[0] != '(') return 0;
+    while (i < n && is_digit(s[i])) i++;
+    *unfinished = i == n;
+    return i < n && s[i] == ')' ? i + 1 : 0;
 }
 
 typedef struct { int used, exponent; bool negative, complete; char digits[SIGNIFICANT_DIGITS + 1]; } ScannedNumber;
 
 static ScannedNumber scan_number(const uint8_t *s, int n) {
     ScannedNumber r = { .digits = "N0011" };
-    int at = 0, count = 0, seen = 0, point = 0, special;
+    int at = 0, count = 0, seen = 0, point = 0;
     while (at < n && (s[at] == ' ' || s[at] == '\t')) at++;
     if (at < n && (s[at] == '-' || s[at] == '+')) r.negative = s[at++] == '-';
-    if ((special = matches_word(s + at, n - at, "INF")) != 0) snprintf(r.digits, sizeof r.digits, "I");
-    else if ((special = matches_word(s + at, n - at, "NAN")) != 0) snprintf(r.digits, sizeof r.digits, "N");
-    if (special) {
-        r.used = at + special;
-        r.complete = r.used == n;
+    int inf = letters_matched(s + at, n - at, "INF"), nan = letters_matched(s + at, n - at, "NAN");
+    if (inf == SPECIAL_LETTERS || nan == SPECIAL_LETTERS) {
+        bool unfinished = false;
+        r.used = at + SPECIAL_LETTERS;
+        if (nan == SPECIAL_LETTERS) r.used += nan_code_length(s + r.used, n - r.used, &unfinished);
+        r.complete = r.used == n || unfinished;
+        snprintf(r.digits, sizeof r.digits, inf == SPECIAL_LETTERS ? "I" : "N");
+        return r;
+    }
+    if (inf || nan) {
+        r.complete = at + inf + nan == n;
         return r;
     }
     char digits[SIGNIFICANT_DIGITS + 1];
@@ -422,16 +437,16 @@ static ScannedNumber scan_number(const uint8_t *s, int n) {
 void sane_text_to_decimal(bool pascal_string) {
     uint32_t valid = pop_l(), rec = pop_l(), index = pop_l(), text = pop_l();
     int n = pascal_string ? (int)RD8(text) + 1 : (int)strlen((const char *)mem + (text & ADDR_MASK));
-    int from = (int16_t)RD16(index);
-    if (from < 0 || from > n) from = n;
+    int first = pascal_string, from = (int16_t)RD16(index);
+    if (from < first) from = first;
+    if (from > n) from = n;
     ScannedNumber r = scan_number(mem + (text & ADDR_MASK) + from, n - from);
     WR8(rec, r.negative);
     WR8(rec + 1, 0);
     WR16(rec + 2, (uint16_t)r.exponent);
     c_to_pstr(r.digits, rec + 4);
-    WR16(index, (uint16_t)(from + r.used));
-    if (pascal_string) WR8(valid, r.complete);
-    else WR16(valid, r.complete);
+    if (r.used) WR16(index, (uint16_t)(from + r.used));
+    WR8(valid, r.complete);
 }
 
 void sane_decimal_to_text(void) {

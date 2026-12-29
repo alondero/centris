@@ -29,6 +29,7 @@ The runtime reports one process and one script, and keeps the parts of each reco
 - `t_Pack6` (`runtime/extras.c`): Dates, times and comparisons follow the United States resources. A program's own `itl0` and `itl1` are handed out by IUGetIntl but do not change the formats.
 - `is_fixed_style` (`runtime/sane.c`): Pascal and C store the style of a decimal format in the high byte of its word, assembly programs in the whole word. Both are accepted.
 - `t_FP68K` (`runtime/sane.c`): Copy-sign and next-after change their source operand, unlike the other operations with two operands.
+- `sane_text_to_decimal` (`runtime/sane.c`): The scanner accepts what the numeric scanner in PowerPC Numerics accepts. The text may be the start of a number that is still being typed: `12E-` and `IN` are valid prefixes, and the index moves only past what was read. The valid flag is one byte for both kinds of string: the trap is taken to answer with a Boolean, as the Pascal string call does. The C library declares a `short` for its own `str2dec`; no document was found that says how it calls the trap. Digits are kept as written, trailing zeros included, since no document asks for a shortest form.
 
 ## Consequences
 
