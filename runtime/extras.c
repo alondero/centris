@@ -42,7 +42,7 @@ enum {
     MODEL_FPU = MODEL_FPU_68882,
 };
 #endif
-enum { GESTALT_MACHINE_OF_SYSENVIRONS_ZERO = 6 };
+enum { GESTALT_MACHINE_OF_SYSENVIRONS_ZERO = 2 };
 
 static void t_SysEnvirons(uint32_t op) {
     (void)op;

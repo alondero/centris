@@ -4553,6 +4553,34 @@ static void add_resource(uint32_t type, int id, const uint16_t *words, int n) {
     call_trap(0xA9AB, 'V', "LLWL", h, type, (uint32_t)id, name);
 }
 
+static void test_grayish_text_on_a_bitmap(void) {
+    enum { grayishTextOr = 49, ALTERNATE_PIXELS = 0xAA, INK_KEPT = 0xBA };
+    uint32_t pix = mm_new_ptr(8);
+    memset(mem + pix, 0, 8);
+    DrawCtx c = { .s = { .base = pix, .rowBytes = 1, .depth = 1, .bounds = mkrect(0, 0, 2, 8) }, .fg = 0, .bk = 0xFFFFFF };
+    for (int x = 0; x < 8; x++) ctx_put_bit(&c, x, 0, 1, grayishTextOr);
+    CHECK_EQ(RD8(pix), ALTERNATE_PIXELS);
+    WR8(pix, 0x30);
+    for (int x = 0; x < 8; x++) ctx_put_bit(&c, x, 0, 1, grayishTextOr);
+    CHECK_EQ(RD8(pix), INK_KEPT);
+    for (int x = 0; x < 8; x++) ctx_put_bit(&c, x, 0, 0, grayishTextOr);
+    CHECK_EQ(RD8(pix), INK_KEPT);
+    mm_dispose_ptr(pix);
+}
+
+static void test_grayish_text_in_colour(void) {
+    enum { grayishTextOr = 49, WHITE = 0xFFFFFF, RED = 0xDD0000 };
+    uint32_t pix = mm_new_ptr(16);
+    memset(mem + pix, 0xFF, 16);
+    DrawCtx c = { .s = { .base = pix, .rowBytes = 16, .depth = 32, .bounds = mkrect(0, 0, 1, 4) }, .fg = RED, .bk = WHITE };
+    for (int x = 0; x < 4; x++) ctx_put_bit(&c, x, 0, 1, grayishTextOr);
+    CHECK_EQ(RD32(pix) & WHITE, RED);
+    CHECK_EQ(RD32(pix + 4) & WHITE, WHITE);
+    CHECK_EQ(RD32(pix + 8) & WHITE, RED);
+    CHECK_EQ(RD32(pix + 12) & WHITE, WHITE);
+    mm_dispose_ptr(pix);
+}
+
 static void test_font_without_a_space(void) {
     enum { family = 500, fontID = 900 };
     /* first ' ', last '"', 5 wide, 4 high, ascent 3, one word a row; '!' and the symbol have ink */
@@ -4635,6 +4663,8 @@ int main(void) {
     rt_init(true, 1, NULL);
     uint32_t globals = mm_new_ptr(512) + 256;
     call_trap(0xA86E, 'V', "L", globals);
+    test_grayish_text_on_a_bitmap();
+    test_grayish_text_in_colour();
     test_font_without_a_space();
     test_system_fonts_have_the_line_height_of_the_mac();
     test_rgb_colours_on_a_basic_port_become_classic_ones();

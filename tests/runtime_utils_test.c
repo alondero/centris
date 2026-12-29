@@ -582,7 +582,12 @@ static void test_low_memory_and_sysenvirons_agree_with_gestalt(void) {
     D(0) = 2;
     TRAP(0xA090);
     CHECK_EQ(D(0), 0);
-    CHECK_EQ(RD16(record + 2), gestalt_value("mach") - 6);
+#if RT_CPU_PPC
+    enum { machineType = 73 };
+#else
+    enum { envMacIIci = 9, machineType = envMacIIci };
+#endif
+    CHECK_EQ(RD16(record + 2), machineType);
     CHECK_EQ(RD16(record + 4), system);
     CHECK_EQ(RD16(record + 6), gestalt_value("proc"));
     CHECK_EQ(RD8(record + 8), gestalt_value("fpu ") != 0);
