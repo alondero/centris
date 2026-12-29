@@ -209,6 +209,7 @@ int pstr_eq_ci(uint32_t p, const char *s);
 #define LM_DragHook 0x9F6
 #define LM_DeskPattern 0xA3C
 #define LM_TheMenu 0xA26
+#define LM_DragPattern 0xA34
 #define LM_MenuList 0xA1C
 #define LM_MBarHeight 0xBAA
 #define LM_TheGDevice 0xCC8

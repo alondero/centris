@@ -55,6 +55,14 @@ static struct {
 static Surface overlay;
 static int overlay_active;
 
+typedef struct {
+    HRgn frame, shown;
+    Rect box;
+    uint8_t pattern[8];
+} DragOutline;
+static DragOutline *drag_outline;
+#define NO_SCREEN_PIXEL 0xFFFFFFFFu
+
 static WinInfo *info(uint32_t w) {
     for (int i = 0; i < nwins; i++)
         if (wins[i].w == w) return &wins[i];
@@ -284,9 +292,18 @@ static uint32_t front_page_pixel(int h, int v, uint32_t *raw_out) {
     return qd_raw_to_rgb(display_depth(), qd_display_ctab(), raw) & 0xFFFFFF;
 }
 
-int wm_overlay_active(void) { return overlay_active; }
+int wm_overlay_active(void) { return overlay_active || drag_outline; }
+
+static int outline_covers(const DragOutline *o, int h, int v) {
+    return v >= o->box.top && v < o->box.bottom && h >= o->box.left && h < o->box.right &&
+           (o->pattern[v & 7] & (0x80 >> (h & 7))) && hr_contains(&o->shown, h, v);
+}
 
 int wm_overlay_pixel(int h, int v, uint32_t *rgb) {
+    if (drag_outline && outline_covers(drag_outline, h, v)) {
+        *rgb ^= 0xFFFFFF;
+        return 1;
+    }
     if (!overlay_active || !overlay.base) return 0;
     Rect b = overlay.bounds;
     if (h < b.left || h >= b.right || v < b.top || v >= b.bottom) return 0;
@@ -312,9 +329,7 @@ void wm_overlay_dirty(void) {
  * *raw receives the stored pixel value, which on an indexed screen is the colour table index. */
 uint32_t wm_screen_pixel(int h, int v) { return wm_screen_pixel_raw(h, v, NULL); }
 
-uint32_t wm_screen_pixel_raw(int h, int v, uint32_t *raw) {
-    uint32_t ov;
-    if (wm_overlay_pixel(h, v, &ov)) return ov;
+static uint32_t window_or_page_pixel(int h, int v, uint32_t *raw) {
     for (uint32_t w = RD32(LM_WindowList); w; w = RD32(w + W_NEXT)) {
         WinInfo *wi = info(w);
         if (!wi || wi->background || !RD8(w + W_VISIBLE)) continue;
@@ -324,9 +339,17 @@ uint32_t wm_screen_pixel_raw(int h, int v, uint32_t *raw) {
         int ok = 0;
         uint32_t rgb = win_pixel_raw(wi->buf, wi->row_bytes, wi->depth, wi->ctab, wi->bw, wi->bh, h - c.left,
                                      v - c.top, &ok, raw);
-        return ok ? (rgb & 0xFFFFFF) : 0xFFFFFFFFu;
+        return ok ? (rgb & 0xFFFFFF) : NO_SCREEN_PIXEL;
     }
     return front_page_pixel(h, v, raw);
+}
+
+uint32_t wm_screen_pixel_raw(int h, int v, uint32_t *raw) {
+    uint32_t rgb = 0;
+    if (overlay_active && wm_overlay_pixel(h, v, &rgb)) return rgb;
+    rgb = window_or_page_pixel(h, v, raw);
+    if (drag_outline && rgb != NO_SCREEN_PIXEL) wm_overlay_pixel(h, v, &rgb);
+    return rgb;
 }
 
 static struct { uint32_t page; int size; uint8_t *under, *shown; } direct;
@@ -1478,29 +1501,119 @@ void t_CheckUpdate(uint32_t op) {
     }
 }
 
-void t_PinRect(uint32_t op) {
-    (void)op;
-    Point p = pt_from_l(pop_l());
-    Rect r = rd_rect(pop_l());
+static Point pin_to_rect(Point p, Rect r) {
     if (p.h < r.left) p.h = r.left;
     if (p.h >= r.right) p.h = r.right - 1;
     if (p.v < r.top) p.v = r.top;
     if (p.v >= r.bottom) p.v = r.bottom - 1;
-    ret_l(pt_to_l(p));
+    return p;
+}
+
+void t_PinRect(uint32_t op) {
+    (void)op;
+    Point p = pt_from_l(pop_l());
+    Rect r = rd_rect(pop_l());
+    ret_l(pt_to_l(pin_to_rect(p, r)));
+}
+
+enum { hAxisOnly = 1, vAxisOnly = 2 };
+#define DROPPED_OUTSIDE_SLOP 0x80008000u
+
+typedef struct {
+    uint32_t port;
+    Point start;
+    Rect limit, slop;
+    int axis;
+} RegionDrag;
+
+static uint32_t drag_offset(const RegionDrag *d) {
+    Point mouse = wm_to_local(d->port, plat_mouse());
+    if (!pt_in_rect(mouse, d->slop)) return DROPPED_OUTSIDE_SLOP;
+    Point at = pin_to_rect(mouse, d->limit);
+    Point offset = {(int16_t)(at.v - d->start.v), (int16_t)(at.h - d->start.h)};
+    if (d->axis == hAxisOnly) offset.v = 0;
+    if (d->axis == vAxisOnly) offset.h = 0;
+    return pt_to_l(offset);
+}
+
+static void drag_visible_part(uint32_t port, HRgn *part) {
+    hr_from_mac(part, RD32(port + PORT_CLIP));
+    if (!info(port)) return;
+    HRgn vis;
+    hr_init(&vis);
+    hr_from_mac(&vis, RD32(port + PORT_VIS));
+    hr_op(part, part, &vis, HR_SECT);
+    hr_free(&vis);
+}
+
+static void show_outline_at(DragOutline *o, const RegionDrag *d, const HRgn *visible, uint32_t offset) {
+    if (offset == DROPPED_OUTSIDE_SLOP) {
+        o->box = mkrect(0, 0, 0, 0);
+    } else {
+        Point by = pt_from_l(offset), origin = wm_to_global(d->port, (Point){0, 0});
+        hr_copy(&o->shown, &o->frame);
+        hr_offset(&o->shown, by.h, by.v);
+        hr_op(&o->shown, &o->shown, visible, HR_SECT);
+        hr_offset(&o->shown, origin.h, origin.v);
+        o->box = hr_bbox(&o->shown);
+    }
+    wm_overlay_dirty();
+}
+
+static void outline_of_region(HRgn *frame, uint32_t rgn) {
+    HRgn inside;
+    hr_init(&inside);
+    hr_from_mac(frame, rgn);
+    hr_copy(&inside, frame);
+    hr_inset(&inside, 1, 1);
+    hr_op(frame, frame, &inside, HR_DIFF);
+    hr_free(&inside);
+}
+
+static uint32_t drag_region(const uint8_t *pattern) {
+    uint32_t action = pop_l();
+    RegionDrag d;
+    d.port = qd_port();
+    d.axis = pop_w();
+    d.slop = rd_rect(pop_l());
+    d.limit = rd_rect(pop_l());
+    d.start = pt_from_l(pop_l());
+    DragOutline outline, *outer = drag_outline;
+    HRgn visible;
+    hr_init(&outline.frame);
+    hr_init(&outline.shown);
+    hr_init(&visible);
+    uint32_t rgn = pop_l();
+    if (rgn) outline_of_region(&outline.frame, rgn);
+    drag_visible_part(d.port, &visible);
+    memcpy(outline.pattern, pattern, sizeof outline.pattern);
+    uint32_t shown_at = drag_offset(&d);
+    drag_outline = &outline;
+    show_outline_at(&outline, &d, &visible, shown_at);
+    while (plat_button()) {
+        uint32_t offset = drag_offset(&d);
+        if (offset != shown_at) show_outline_at(&outline, &d, &visible, offset);
+        shown_at = offset;
+        if (action) guest_call(action, 'V', "");
+        wm_track_pump();
+    }
+    drag_outline = outer;
+    wm_overlay_dirty();
+    hr_free(&outline.frame);
+    hr_free(&outline.shown);
+    hr_free(&visible);
+    return drag_offset(&d);
 }
 
 void t_DragGrayRgn(uint32_t op) {
+    static const uint8_t gray[8] = {0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55};
     (void)op;
-    pop_l();
-    pop_w();
-    pop_l();
-    Rect limit = rd_rect(pop_l());
-    Point start = pt_from_l(pop_l());
-    pop_l();
-    while (plat_button()) wm_track_pump();
-    Point last = plat_mouse();
-    int dh = last.h - start.h, dv = last.v - start.v;
-    ret_l(pt_in_rect(last, limit) ? (((uint32_t)(uint16_t)dv << 16) | (uint16_t)dh) : 0x80008000u);
+    ret_l(drag_region(gray));
+}
+
+void t_DragTheRgn(uint32_t op) {
+    (void)op;
+    ret_l(drag_region(mem + LM_DragPattern));
 }
 
 void wm_register(void) {
@@ -1551,6 +1664,7 @@ void wm_register(void) {
     TB(0xA911, t_CheckUpdate);
     TB(0xA94E, t_PinRect);
     TB(0xA905, t_DragGrayRgn);
+    TB(0xA926, t_DragTheRgn);
 }
 
 static void drag_custom_window(uint32_t w, Point start, const Rect *bounds) {

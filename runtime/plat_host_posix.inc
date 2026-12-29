@@ -781,7 +781,7 @@ static int refresh_window_texture(HostWin *hw, int bar) {
         for (int y = 0; y < hw->ph; y++) {
             uint32_t *row = dst + (size_t)y * (size_t)hw->pw;
             for (int x = 0; x < hw->pw; x++) {
-                uint32_t rgb;
+                uint32_t rgb = row[x];
                 if (wm_overlay_pixel(hw->content.left + x, hw->content.top + y, &rgb)) row[x] = rgb;
             }
         }
