@@ -16,6 +16,13 @@ from tests.test_runtime_display import build_test
 TEST_SRC = os.path.join(ROOT, "tests", "runtime_toolbox_test.c")
 
 
+SHUT_DOWN_POWER, SHUT_DOWN_START = "1", "2"
+SHUTDOWN_CALLS = {
+    SHUT_DOWN_POWER: ["drivers 8", "unmount 4", "unmount_at_power 4", "power 1", "either 1"],
+    SHUT_DOWN_START: ["drivers 8", "drivers_at_restart 8", "unmount 4", "restart 2", "either 2"],
+}
+
+
 class RuntimeToolboxTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -38,17 +45,26 @@ class RuntimeToolboxTest(unittest.TestCase):
         if getattr(cls, "_tmp", None):
             cls._tmp.cleanup()
 
-    def _run(self, cpu):
+    def _run(self, cpu, *args):
         with tempfile.TemporaryDirectory(dir=self._tmp.name) as work:
-            r = subprocess.run([self.exe[cpu], work], capture_output=True, text=True, timeout=120)
+            r = subprocess.run([self.exe[cpu], work, *args], capture_output=True, text=True, timeout=120)
         self.assertEqual(r.returncode, 0, f"cpu={cpu}\nstdout:\n{r.stdout}\nstderr:\n{r.stderr}")
-        self.assertIn("toolbox tests: ok", r.stdout)
+        return r.stdout
+
+    def _check_toolbox_calls(self, cpu):
+        self.assertIn("toolbox tests: ok", self._run(cpu))
 
     def test_68k_toolbox_calls(self):
-        self._run(0)
+        self._check_toolbox_calls(0)
 
     def test_ppc_toolbox_calls(self):
-        self._run(1)
+        self._check_toolbox_calls(1)
+
+    def test_shutdown_procedures_run_once_in_their_phase(self):
+        for selector, expected in SHUTDOWN_CALLS.items():
+            for cpu in (0, 1):
+                with self.subTest(selector=selector, cpu=cpu):
+                    self.assertEqual(self._run(cpu, selector).split("\n")[:-1], expected)
 
 
 if __name__ == "__main__":

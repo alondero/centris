@@ -13,8 +13,23 @@ static int failures;
     if (_a != _b) { fprintf(stderr, "FAIL %s:%d: %s = %lld, expected %lld\n", __FILE__, __LINE__, #a, _a, _b); failures++; } \
 } while (0)
 
-const FuncEntry rt_functions[] = {{0, NULL}};
-const int rt_function_count = 0;
+enum { SHUTDOWN_PROCS = 0x400000 };
+#define SHUTDOWN_PROC(name) static void shutdown_##name(void) { shutdown_proc_called(#name); }
+static void shutdown_proc_called(const char *name);
+SHUTDOWN_PROC(power)
+SHUTDOWN_PROC(restart)
+SHUTDOWN_PROC(unmount)
+SHUTDOWN_PROC(drivers)
+SHUTDOWN_PROC(either)
+SHUTDOWN_PROC(drivers_at_restart)
+SHUTDOWN_PROC(unmount_at_power)
+SHUTDOWN_PROC(removed)
+const FuncEntry rt_functions[] = {
+    {SHUTDOWN_PROCS, shutdown_power}, {SHUTDOWN_PROCS + 1, shutdown_restart}, {SHUTDOWN_PROCS + 2, shutdown_unmount},
+    {SHUTDOWN_PROCS + 3, shutdown_drivers}, {SHUTDOWN_PROCS + 4, shutdown_either},
+    {SHUTDOWN_PROCS + 5, shutdown_drivers_at_restart}, {SHUTDOWN_PROCS + 6, shutdown_unmount_at_power},
+    {SHUTDOWN_PROCS + 7, shutdown_removed}};
+const int rt_function_count = (int)(sizeof rt_functions / sizeof rt_functions[0]);
 const ImageBlob rt_blobs[] = {{0, 0, NULL}};
 const int rt_blob_count = 0;
 const MdefEntry rt_mdefs[] = {{0, 0}};
@@ -647,8 +662,37 @@ static void test_imports(void) {
 }
 #endif
 
+static void shutdown_proc_called(const char *name) {
+#if RT_CPU_PPC
+    printf("%s %u\n", name, ppc.r[3]);
+#else
+    printf("%s %u\n", name, D(0));
+    cpu.pc = POP32();
+#endif
+}
+
+static uint32_t shutdown_proc(uint32_t index) {
+#if RT_CPU_PPC
+    uint32_t vector = mm_new_ptr(8);
+    WR32(vector, SHUTDOWN_PROCS + index);
+    WR32(vector + 4, 0);
+    return vector;
+#else
+    return SHUTDOWN_PROCS + index;
+#endif
+}
+
+static void shut_down(int selector) {
+    static const uint8_t flags[] = { 1, 2, 4, 8, 1 + 2, 8 + 2, 4 + 1, 1 + 2 + 4 + 8 };
+    enum { INSTALL = 3, REMOVE = 4, INSTALLED = sizeof flags };
+    uint32_t last = 0;
+    for (uint32_t i = 0; i < INSTALLED; i++) call_trap(0xA895, 'V', "LWW", last = shutdown_proc(i), flags[i], INSTALL);
+    call_trap(0xA895, 'V', "LW", last, REMOVE);
+    call_trap(0xA895, 'V', "W", selector);
+}
+
 int main(int argc, char **argv) {
-    if (argc != 2) return 2;
+    if (argc != 2 && argc != 3) return 2;
     plat_set_data_dir(argv[1]);
     screen_w = 800;
     screen_h = 600;
@@ -658,6 +702,10 @@ int main(int argc, char **argv) {
     call_trap(0xA912, 'V', "");
     call_trap(0xA930, 'V', "");
     call_trap(0xA97B, 'V', "L", 0);
+    if (argc == 3) {
+        shut_down(atoi(argv[2]));
+        return 3;
+    }
     test_resource_types_and_ids();
     test_resource_file_attributes();
     test_read_only_resource_file();

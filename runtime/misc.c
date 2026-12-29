@@ -606,17 +606,34 @@ void t_ExitToShell(uint32_t op) {
     exit(0);
 }
 
-enum { sdOnPowerOff = 1, sdOnRestart = 2 };
+enum { sdOnPowerOff = 1, sdOnRestart = 2, sdOnUnmount = 4, sdOnDrivers = 8, sdRestartOrPower = sdOnPowerOff | sdOnRestart };
 enum { selShutDwnPower = 1, selShutDwnStart = 2, selShutDwnInstall = 3, selShutDwnRemove = 4 };
 #define MAX_SHUTDOWN_PROCS 8
 static struct { uint32_t proc; int flags; } shutdown_procs[MAX_SHUTDOWN_PROCS];
 
+static int due_in_phase(int flags, int phase, int ending) {
+    int endings = flags & sdRestartOrPower;
+    return (flags & phase) && (!endings || (endings & ending));
+}
+
+static void call_shutdown_proc(uint32_t proc, int phase) {
+#if RT_CPU_PPC
+    guest_call(proc, 'V', "W", (uint32_t)phase);
+#else
+    D(0) = (uint32_t)phase;
+    guest_call(proc, 'V', "");
+#endif
+}
+
 void rt_shut_down(int restart) {
-    for (int i = 0; i < MAX_SHUTDOWN_PROCS; i++) {
-        uint32_t proc = shutdown_procs[i].proc;
-        shutdown_procs[i].proc = 0;
-        if (proc && (shutdown_procs[i].flags & (restart ? sdOnRestart : sdOnPowerOff))) guest_call(proc, 'V', "");
-    }
+    const int ending = restart ? sdOnRestart : sdOnPowerOff, phases[] = { sdOnDrivers, sdOnUnmount, ending };
+    for (int k = 0; k < 3; k++)
+        for (int i = 0; i < MAX_SHUTDOWN_PROCS; i++) {
+            uint32_t proc = shutdown_procs[i].proc;
+            if (!proc || !due_in_phase(shutdown_procs[i].flags, phases[k], ending)) continue;
+            shutdown_procs[i].proc = 0;
+            call_shutdown_proc(proc, phases[k]);
+        }
     t_ExitToShell(0);
 }
 
