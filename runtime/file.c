@@ -79,6 +79,8 @@
 #define MAXLIST 256
 #define MAX_RANGE_LOCKS 128
 #define MAX_CATALOG_ENTRIES 65535
+#define MAX_SEARCH_CATALOGS 8
+#define SEARCH_FINISHED 0xFFFFFFFFu
 #define FIRST_FILE_ID_REFERENCE 0x01000000u
 #define VOLUME_SOFTWARE_LOCK 0x8000u
 
@@ -167,7 +169,7 @@ typedef struct {
 
 typedef struct {
     int volume;
-    uint32_t stamp;
+    uint32_t stamp, last_used;
     int count, capacity;
     CatalogEntry *entries;
 } Catalog;
@@ -177,8 +179,8 @@ static WorkDir wds[MAXWD];
 static IdRec *ids;
 static int id_capacity;
 static RangeLock range_locks[MAX_RANGE_LOCKS];
-static Catalog search_catalog;
-static uint32_t last_catalog_stamp;
+static Catalog search_catalogs[MAX_SEARCH_CATALOGS];
+static uint32_t last_catalog_stamp, last_catalog_use;
 static uint32_t last_file_id_reference;
 static HostFile files[MAXFILES];
 static int env_ready;
@@ -333,7 +335,7 @@ static void sync_env(void) {
         memset(wds, 0, sizeof wds);
         if (ids) memset(ids, 0, sizeof *ids * (size_t)id_capacity);
         memset(range_locks, 0, sizeof range_locks);
-        catalog_free(&search_catalog);
+        for (int i = 0; i < MAX_SEARCH_CATALOGS; i++) catalog_free(&search_catalogs[i]);
         last_file_id_reference = 0;
         next_id = 16;
         init_default_volume();
@@ -461,17 +463,34 @@ static int path_for_id(int vol, uint32_t id, char *out, int max, int *is_dir) {
     return 0;
 }
 
-static void id_rename_prefix(int vol, const char *oldp, const char *newp) {
-    size_t oldn = strlen(oldp);
-    for (int i = 0; i < id_capacity; i++) {
-        if (!ids[i].used || ids[i].vol != vol) continue;
-        if (path_has_prefix(ids[i].path, oldp)) {
-            char tail[RT_PATH_MAX];
-            snprintf(tail, sizeof tail, "%s", ids[i].path + oldn);
-            if (tail[0] && path_is_sep(tail[0])) snprintf(ids[i].path, sizeof ids[i].path, "%s%s", newp, tail);
-            else snprintf(ids[i].path, sizeof ids[i].path, "%s", newp);
-        }
+static int moved_path(const char *path, const char *oldp, const char *newp, char *out, int max) {
+    if (!path_has_prefix(path, oldp)) return 0;
+    snprintf(out, (size_t)max, "%s%s", newp, path + strlen(oldp));
+    return 1;
+}
+
+static void catalog_rename_prefix(Catalog *c, const char *oldp, const char *newp) {
+    char moved[RT_PATH_MAX];
+    for (int i = 0; i < c->count; i++) {
+        if (!moved_path(c->entries[i].path, oldp, newp, moved, sizeof moved)) continue;
+        size_t size = strlen(moved) + 1;
+        char *path = (char *)realloc(c->entries[i].path, size);
+        if (!path) continue;
+        memcpy(path, moved, size);
+        c->entries[i].path = path;
     }
+}
+
+static void id_rename_prefix(int vol, const char *oldp, const char *newp) {
+    char moved[RT_PATH_MAX];
+    for (int i = 0; i < id_capacity; i++)
+        if (ids[i].used && ids[i].vol == vol && moved_path(ids[i].path, oldp, newp, moved, sizeof moved))
+            snprintf(ids[i].path, sizeof ids[i].path, "%s", moved);
+}
+
+static void follow_renamed_item(int vol, const char *oldp, const char *newp) {
+    id_rename_prefix(vol, oldp, newp);
+    for (int i = 0; i < MAX_SEARCH_CATALOGS; i++) catalog_rename_prefix(&search_catalogs[i], oldp, newp);
 }
 
 static void id_remove_prefix(int vol, const char *path) {
@@ -1645,7 +1664,7 @@ static int16_t do_rename(int16_t vref, int32_t dirID, const char *oldname, const
     if (r != noErr) return (int16_t)r;
     rename_forks(full, dest);
     update_open_paths(full, dest, st.is_dir);
-    id_rename_prefix(vol, full, dest);
+    follow_renamed_item(vol, full, dest);
     if (st.is_dir) update_wd_paths(full, dest);
     return noErr;
 }
@@ -1685,7 +1704,7 @@ static int16_t do_catmove(int16_t vref, int32_t dirID, const char *oldname, int3
     if (r != noErr) return (int16_t)r;
     rename_forks(full, dest);
     update_open_paths(full, dest, st.is_dir);
-    id_rename_prefix(vol, full, dest);
+    follow_renamed_item(vol, full, dest);
     if (st.is_dir) update_wd_paths(full, dest);
     return noErr;
 }
@@ -3024,6 +3043,21 @@ static int add_match(int vol, const CatalogEntry *e, int is_root, const SearchCr
     return 1;
 }
 
+static Catalog *new_search_catalog(int vol) {
+    Catalog *c = &search_catalogs[0];
+    for (int i = 1; i < MAX_SEARCH_CATALOGS; i++)
+        if (search_catalogs[i].last_used < c->last_used) c = &search_catalogs[i];
+    catalog_build(c, vol);
+    c->stamp = ++last_catalog_stamp;
+    return c;
+}
+
+static Catalog *find_search_catalog(int vol, uint32_t stamp) {
+    for (int i = 0; i < MAX_SEARCH_CATALOGS; i++)
+        if (search_catalogs[i].stamp == stamp && search_catalogs[i].volume == vol) return &search_catalogs[i];
+    return NULL;
+}
+
 static int16_t search_catalog_from_pb(uint32_t pb) {
     WR32(pb + CS_FOUND, 0);
     int vol = volume_from_pb(pb, NULL);
@@ -3039,11 +3073,13 @@ static int16_t search_catalog_from_pb(uint32_t pb) {
     }
     uint32_t stamp = RD32(pb + CS_POSITION_STAMP);
     uint32_t index = stamp ? RD32(pb + CS_POSITION_INDEX) : 0;
-    Catalog *catalog = &search_catalog;
-    if (!stamp || stamp != catalog->stamp || vol != catalog->volume) {
-        catalog_build(catalog, vol);
-        catalog->stamp = ++last_catalog_stamp;
+    if (index == SEARCH_FINISHED) return eofErr;
+    Catalog *catalog = stamp ? find_search_catalog(vol, stamp) : new_search_catalog(vol);
+    if (!catalog) {
+        WR32(pb + CS_POSITION_STAMP, 0);
+        return catChangedErr;
     }
+    catalog->last_used = ++last_catalog_use;
     while (index < (uint32_t)catalog->count && found < wanted) {
         const CatalogEntry *e = &catalog->entries[index];
         found += add_match(vol, e, index == 0, &c, matches + (uint32_t)found * FSSPEC_SIZE);
@@ -3051,8 +3087,9 @@ static int16_t search_catalog_from_pb(uint32_t pb) {
     }
     WR32(pb + CS_FOUND, (uint32_t)found);
     WR32(pb + CS_POSITION_STAMP, catalog->stamp);
-    WR32(pb + CS_POSITION_INDEX, index);
-    if (index < (uint32_t)catalog->count) return noErr;
+    int finished = index >= (uint32_t)catalog->count;
+    WR32(pb + CS_POSITION_INDEX, finished ? SEARCH_FINISHED : index);
+    if (!finished) return noErr;
     catalog_free(catalog);
     return eofErr;
 }

@@ -241,7 +241,7 @@ enum { noErr = 0, memFullErr = -108, nilHandleErr = -109, memWZErr = -111, resNo
        nsvErr = -35, bdNamErr = -37, wPrErr = -44, fLckdErr = -45, vLckdErr = -46, fBsyErr = -47,
        fsRnErr = -59, wrPermErr = -61, tmwdoErr = -121, dirNFErr = -120, badMovErr = -122,
        diffVolErr = -1303, userCanceledErr = -128, extFSErr = -58,
-       fidNotFoundErr = -1300, fidExists = -1301, notAFileErr = -1302,
+       fidNotFoundErr = -1300, fidExists = -1301, notAFileErr = -1302, catChangedErr = -1304,
        afpNoMoreLocks = -5015, afpRangeNotLocked = -5020, afpRangeOverlap = -5021,
        rgnTooBigError = -147, pixMapTooDeepErr = -148, cDepthErr = -157,
        rgnTooBigErr = -500, pictInfoVersionErr = -11000, pictInfoIDErr = -11001,

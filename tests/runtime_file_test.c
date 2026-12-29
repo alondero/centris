@@ -1769,6 +1769,76 @@ static void test_moving_off_a_locked_volume(const char *dir) {
     set_volume(vref, "LockedDisk", 0);
 }
 
+static Search next_page_search(const char *text) {
+    Search s = new_search(matchPartialName, 2);
+    search_name(&s, text);
+    return s;
+}
+
+static void test_catalog_search_positions(const char *dir) {
+    uint32_t top = make_folder(2, "Pages"), deep = make_folder(top, "PagesDeep");
+    make_file(top, "PagesB", "");
+    make_file(top, "PagesC", "");
+    make_file(deep, "PagesLast", "");
+
+    Search s = next_page_search("pages");
+    CHECK_EQ(call_fs(selCatSearch, s.pb), noErr);
+    CHECK(found_names(&s, "Pages,PagesB,"));
+    make_file(top, "PagesA", "");
+    Search between = new_search(0, 1);
+    CHECK_EQ(call_fs(selCatSearch, between.pb), noErr);
+    end_search(&between);
+    CHECK_EQ(call_fs(selCatSearch, s.pb), noErr);
+    CHECK(found_names(&s, "PagesC,PagesDeep,"));
+    CHECK_EQ(rename_item(top, "PagesDeep", "PagesMoved"), noErr);
+    CHECK_EQ(call_fs(selCatSearch, s.pb), eofErr);
+    CHECK(found_names(&s, "PagesLast,"));
+    CHECK_EQ(call_fs(selCatSearch, s.pb), eofErr);
+    CHECK_EQ(RD32(s.pb + 32), 0u);
+    end_search(&s);
+
+    char root[1024], path[1100];
+    int16_t vref = 0;
+    snprintf(root, sizeof root, "%s/SearchDisk", dir);
+    CHECK_EQ(plat_fs_mkdir(root), noErr);
+    for (int i = 0; i < 4; i++) {
+        snprintf(path, sizeof path, "%s/disk%d", root, i);
+        FILE *f = fopen(path, "wb");
+        CHECK(f != NULL);
+        if (f) fclose(f);
+    }
+    CHECK_EQ(file_add_volume("SearchDisk", root, &vref), noErr);
+    Search first = next_page_search("pages"), second = next_page_search("disk");
+    WR16(second.pb + 22, (uint16_t)vref);
+    CHECK_EQ(call_fs(selCatSearch, first.pb), noErr);
+    CHECK(found_names(&first, "Pages,PagesA,"));
+    CHECK_EQ(call_fs(selCatSearch, second.pb), noErr);
+    CHECK(found_names(&second, "SearchDisk,disk0,"));
+    CHECK_EQ(call_fs(selCatSearch, first.pb), noErr);
+    CHECK(found_names(&first, "PagesB,PagesC,"));
+    CHECK_EQ(call_fs(selCatSearch, second.pb), noErr);
+    CHECK(found_names(&second, "disk1,disk2,"));
+
+    WR16(first.pb + 22, (uint16_t)vref);
+    CHECK_EQ(call_fs(selCatSearch, first.pb), catChangedErr);
+    CHECK_EQ(RD32(first.pb + 32), 0u);
+    WR16(first.pb + 22, (uint16_t)-1);
+    CHECK_EQ(call_fs(selCatSearch, first.pb), noErr);
+    CHECK(found_names(&first, "Pages,PagesA,"));
+
+    for (int i = 0; i < 20; i++) {
+        Search abandoned = new_search(0, 1);
+        CHECK_EQ(call_fs(selCatSearch, abandoned.pb), noErr);
+        end_search(&abandoned);
+    }
+    CHECK_EQ(call_fs(selCatSearch, second.pb), catChangedErr);
+    CHECK_EQ(RD32(second.pb + 32), 0u);
+    CHECK_EQ(call_fs(selCatSearch, second.pb), noErr);
+    CHECK(found_names(&second, "SearchDisk,disk0,"));
+    end_search(&first);
+    end_search(&second);
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
         fprintf(stderr, "file tests: need a temporary directory\n");
@@ -1791,6 +1861,7 @@ int main(int argc, char **argv) {
     test_calls_a_local_volume_lacks();
     test_software_volume_lock(argv[1]);
     test_moving_off_a_locked_volume(argv[1]);
+    test_catalog_search_positions(argv[1]);
 #if RT_CPU_PPC
     test_ppc_imports(argv[1]);
 #endif
