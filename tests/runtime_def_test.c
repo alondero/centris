@@ -15,18 +15,21 @@ static int failures;
 #define CUSTOM_WDEF_ENTRY 0x00031000u
 #define CUSTOM_CDEF_ENTRY 0x00031100u
 #define PICTURE_DRAWPROC_ENTRY 0x00031200u
+#define DRAG_ACTION_ENTRY 0x00031300u
 
 static void fake_wdef(void);
 static void fake_cdef(void);
 static void fake_picture_drawproc(void);
+static void fake_drag_action(void);
 const FuncEntry rt_functions[] = {
     { CUSTOM_WDEF_ENTRY, fake_wdef },
     { CUSTOM_WDEF_ENTRY + 0x40, fake_wdef },
     { CUSTOM_CDEF_ENTRY, fake_cdef },
     { CUSTOM_CDEF_ENTRY + 0x40, fake_cdef },
     { PICTURE_DRAWPROC_ENTRY, fake_picture_drawproc },
+    { DRAG_ACTION_ENTRY, fake_drag_action },
 };
-const int rt_function_count = 5;
+const int rt_function_count = 6;
 const ImageBlob rt_blobs[] = {{0, 0, NULL}};
 const int rt_blob_count = 0;
 const MdefEntry rt_mdefs[] = {{0, 0}};
@@ -52,6 +55,7 @@ const uint8_t rt_rsrc_fork_end[] = {0};
 const uint32_t rt_toc_base = 0;
 const char *const rt_import_names[] = {"NewWindow", "NewControl"};
 const int rt_import_count = (int)(sizeof rt_import_names / sizeof rt_import_names[0]);
+const CodeFragment rt_fragment = {0};
 #else
 const CodeModule rt_modules[] = {{0}};
 const int rt_module_count = 0;
@@ -352,6 +356,127 @@ static void load_input_script(const char *text) {
     fclose(f);
     script_load(path);
     script_tick();
+}
+
+enum { noConstraint = 0, hAxisOnly = 1, vAxisOnly = 2, DRAG_VIEW = 320 };
+enum { TRAP_DragGrayRgn = 0xA905, TRAP_DragTheRgn = 0xA926, LOWMEM_DragPattern = 0xA34 };
+#define DROPPED_OUTSIDE 0x80008000u
+
+static uint32_t undragged[DRAG_VIEW][DRAG_VIEW];
+static int drag_actions, outline_pixels;
+static Rect outline_box;
+
+static void look_at_outline(void) {
+    outline_pixels = 0;
+    outline_box = (Rect){DRAG_VIEW, DRAG_VIEW, 0, 0};
+    for (int v = 0; v < DRAG_VIEW; v++)
+        for (int h = 0; h < DRAG_VIEW; h++) {
+            if (wm_screen_pixel(h, v) == undragged[v][h]) continue;
+            outline_pixels++;
+            if (v < outline_box.top) outline_box.top = (int16_t)v;
+            if (h < outline_box.left) outline_box.left = (int16_t)h;
+            if (v >= outline_box.bottom) outline_box.bottom = (int16_t)(v + 1);
+            if (h >= outline_box.right) outline_box.right = (int16_t)(h + 1);
+        }
+}
+
+static void fake_drag_action(void) {
+    drag_actions++;
+    look_at_outline();
+#if !RT_CPU_PPC
+    cpu.pc = POP32();
+#endif
+}
+
+static uint32_t drag_action_proc(void) {
+#if RT_CPU_PPC
+    uint32_t vector = mm_new_ptr(8);
+    WR32(vector, DRAG_ACTION_ENTRY);
+    return vector;
+#else
+    return DRAG_ACTION_ENTRY;
+#endif
+}
+
+static uint32_t drag(uint32_t trap, int axis, Rect outline, Point start, const char *script) {
+    uint32_t rgn = rgn_new(), limit = mm_new_ptr(8), slop = mm_new_ptr(8);
+    rgn_set_rect(rgn, outline);
+    wr_rect(limit, mkrect(0, 0, 200, 200));
+    wr_rect(slop, mkrect(-20, -20, 260, 260));
+    for (int v = 0; v < DRAG_VIEW; v++)
+        for (int h = 0; h < DRAG_VIEW; h++) undragged[v][h] = wm_screen_pixel(h, v);
+    drag_actions = 0;
+    load_input_script(script);
+    uint32_t moved = call_trap(trap, 'L', "LLLLWL", rgn, pt_to_l(start), limit, slop, (uint32_t)axis,
+                               drag_action_proc());
+    plat_flush_events();
+    CHECK(drag_actions > 0);
+    int seen = outline_pixels;
+    Rect box = outline_box;
+    look_at_outline();
+    CHECK_EQ(outline_pixels, 0);
+    outline_pixels = seen;
+    outline_box = box;
+    CHECK_RECT(rgn_bbox(rgn), outline);
+    rgn_dispose(rgn);
+    mm_dispose_ptr(limit);
+    mm_dispose_ptr(slop);
+    return moved;
+}
+
+static uint32_t moved_by(int dv, int dh) { return pt_to_l(mkpt(dv, dh)); }
+
+static void test_drag_region_outline(void) {
+    const Rect box = mkrect(100, 100, 130, 140);
+    const Point start = mkpt(110, 110);
+    const int perimeter = 2 * (40 + 30) - 4;
+    uint32_t saved_port = qd_port(), out = mm_new_ptr(4);
+    call_trap(0xA910, 'V', "L", out);
+    qd_set_port(RD32(out));
+
+    CHECK_EQ(drag(TRAP_DragGrayRgn, noConstraint, box, start,
+                  "mousedown 110 110\nwait 1\nmousemove 130 125\nwait 2\nmouseup\n"), moved_by(15, 20));
+    CHECK_RECT(outline_box, mkrect(115, 120, 145, 160));
+    CHECK_EQ(outline_pixels, perimeter / 2);
+
+    CHECK_EQ(drag(TRAP_DragGrayRgn, noConstraint, box, start,
+                  "mousedown 110 110\nwait 1\nmousemove 230 125\nwait 2\nmouseup\n"), moved_by(15, 89));
+    CHECK_RECT(outline_box, mkrect(115, 189, 145, 229));
+
+    CHECK_EQ(drag(TRAP_DragGrayRgn, hAxisOnly, box, start,
+                  "mousedown 110 110\nwait 1\nmousemove 130 125\nwait 2\nmouseup\n"), moved_by(0, 20));
+    CHECK_RECT(outline_box, mkrect(100, 120, 130, 160));
+    CHECK_EQ(drag(TRAP_DragGrayRgn, vAxisOnly, box, start,
+                  "mousedown 110 110\nwait 1\nmousemove 130 125\nwait 2\nmouseup\n"), moved_by(15, 0));
+    CHECK_RECT(outline_box, mkrect(115, 100, 145, 140));
+
+    CHECK_EQ(drag(TRAP_DragGrayRgn, noConstraint, box, start,
+                  "mousedown 110 110\nwait 1\nmousemove 300 125\nwait 2\nmouseup\n"), DROPPED_OUTSIDE);
+    CHECK_EQ(outline_pixels, 0);
+    CHECK_EQ(drag(TRAP_DragGrayRgn, noConstraint, box, start,
+                  "mousedown 110 110\nwait 1\nmousemove 300 125\nwait 2\nmousemove 112 111\nwait 2\nmouseup\n"),
+             moved_by(1, 2));
+    CHECK_RECT(outline_box, mkrect(101, 102, 131, 142));
+
+    memset(mem + LOWMEM_DragPattern, 0xFF, 8);
+    CHECK_EQ(drag(TRAP_DragTheRgn, noConstraint, box, start,
+                  "mousedown 110 110\nwait 1\nmousemove 130 125\nwait 2\nmouseup\n"), moved_by(15, 20));
+    CHECK_EQ(outline_pixels, perimeter);
+
+    uint32_t bounds = mm_new_ptr(8), title = new_string("drag");
+    wr_rect(bounds, mkrect(60, 50, 260, 250));
+    uint32_t w = call_trap(0xA913, 'L', "LLLBWLBL", 0, bounds, title, 1, 4, 0xFFFFFFFFu, 0, 0);
+    qd_set_port(w);
+    CHECK_EQ(drag(TRAP_DragGrayRgn, noConstraint, mkrect(10, 10, 40, 50), mkpt(20, 20),
+                  "mousedown 70 80\nwait 1\nmousemove 100 90\nwait 2\nmouseup\n"), moved_by(10, 30));
+    CHECK_RECT(outline_box, mkrect(80, 90, 110, 130));
+    CHECK_EQ(drag(TRAP_DragGrayRgn, noConstraint, mkrect(10, 10, 40, 50), mkpt(20, 20),
+                  "mousedown 70 80\nwait 1\nmousemove 240 90\nwait 2\nmouseup\n"), moved_by(10, 170));
+    CHECK_RECT(outline_box, mkrect(80, 230, 110, 250));
+    call_trap(0xA914, 'V', "L", w);
+    qd_set_port(saved_port);
+    mm_dispose_ptr(bounds);
+    mm_dispose_ptr(out);
 }
 
 static void test_custom_wdef(void) {
@@ -814,6 +939,7 @@ int main(void) {
     uint32_t globals = mm_new_ptr(512) + 256;
     call_trap(0xA86E, 'V', "L", globals);
     call_trap(0xA912, 'V', "");
+    test_drag_region_outline();
 #if RT_CPU_PPC
     (void)test_custom_wdef;
     (void)test_custom_wdef_draw_order;

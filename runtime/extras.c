@@ -1,3 +1,4 @@
+#include <ctype.h>
 #include <math.h>
 #include "wm.h"
 #include "qd.h"
@@ -9,18 +10,37 @@ static void t_ResrvMem(uint32_t op) { (void)op; D(0) = 0; }
 static int lower_mac(int c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
 
 static void t_CmpString(uint32_t op) {
-    uint32_t a = A(0), b = A(1);
-    int na = a ? RD8(a) : 0, nb = b ? RD8(b) : 0;
-    int insensitive = (op & 0x0600) != 0;
-    int n = na < nb ? na : nb, cmp = 0;
-    for (int i = 0; i < n; i++) {
-        int ca = RD8(a + 1 + i), cb = RD8(b + 1 + i);
-        if (insensitive) { ca = lower_mac(ca); cb = lower_mac(cb); }
-        if (ca != cb) { cmp = ca < cb ? -1 : 1; break; }
+    uint32_t a = A(0), b = A(1), length = D(0) >> 16;
+    int case_sensitive = (op & 0x0400) != 0;
+    int differ = length != (D(0) & 0xFFFF);
+    for (uint32_t i = 0; i < length && !differ; i++) {
+        int ca = RD8(a + i), cb = RD8(b + i);
+        differ = case_sensitive ? ca != cb : lower_mac(ca) != lower_mac(cb);
     }
-    if (!cmp && na != nb) cmp = na < nb ? -1 : 1;
-    D(0) = (uint32_t)(int32_t)cmp;
+    D(0) = (uint32_t)differ;
 }
+
+enum {
+    MODEL_SCRIPT_MANAGER_VERSION = 0x0710,
+    MODEL_KEYBOARD_EXTENDED_ADB = 4,
+    MODEL_PAGE_SIZE = 4096,
+    MODEL_ROM_SIZE = (int)(LAYOUT_MEM_SIZE - ROM_START),
+};
+#if RT_CPU_PPC
+enum {
+    MODEL_MACHINE_POWER_MACINTOSH_6100 = 75,
+    MODEL_MACHINE = MODEL_MACHINE_POWER_MACINTOSH_6100,
+    MODEL_FPU = 0,
+};
+#else
+enum {
+    MODEL_MACHINE_IICI = 11,
+    MODEL_MACHINE = MODEL_MACHINE_IICI,
+    MODEL_FPU_68882 = 2,
+    MODEL_FPU = MODEL_FPU_68882,
+};
+#endif
+enum { GESTALT_MACHINE_OF_SYSENVIRONS_ZERO = 2 };
 
 static void t_SysEnvirons(uint32_t op) {
     (void)op;
@@ -28,34 +48,78 @@ static void t_SysEnvirons(uint32_t op) {
     if (!r) { D(0) = (uint32_t)-50; return; }
     memset(mem + r, 0, 16);
     WR16(r, 2);
-    WR16(r + 2, 9);
-    WR16(r + 4, 0x0700);
-    WR16(r + 6, 4);
-    WR8(r + 8, 1);
+    WR16(r + 2, MODEL_MACHINE - GESTALT_MACHINE_OF_SYSENVIRONS_ZERO);
+    WR16(r + 4, MODEL_SYSTEM_VERSION);
+    WR16(r + 6, MODEL_CPU_FLAG + 1);
+    WR8(r + 8, MODEL_FPU != 0);
     WR8(r + 9, 1);
     WR16(r + 10, 0);
-    WR16(r + 12, 0);
+    WR16(r + 12, MODEL_KEYBOARD_EXTENDED_ADB);
     WR16(r + 14, (uint16_t)-1);
     D(0) = 0;
 }
 
+enum { gestaltUndefSelectorErr = -5551 };
+enum { gestaltHasColor = 1, gestaltHasDeepGWorlds = 2, gestaltHasDirectPixMaps = 4, gestaltHasGrayishTextOr = 8 };
+enum { gestaltStereoCapability = 1, gestaltSndPlayDoubleBuffer = 1 << 10, gestaltMultiChannels = 1 << 11 };
+enum { gestaltTempMemSupport = 1 << 4, gestaltRealTempMemory = 1 << 5, gestaltTempMemTracked = 1 << 6 };
+enum { gestalt32BitAddressing = 1, gestalt32BitSysZone = 2, gestalt32BitCapable = 4 };
+enum { gestaltHasFSSpecCalls = 2, gestaltFindFolderPresent = 1, gestaltStandardFile58 = 1, gestaltPopupPresent = 1 };
+
+typedef struct {
+    char selector[5];
+    uint32_t value;
+} GestaltFeature;
+
+static const GestaltFeature gestalt_features[] = {
+#if RT_CPU_PPC
+    {"sysa", 2},
+    {"cput", 0x101},
+    {"addr", gestalt32BitAddressing | gestalt32BitSysZone | gestalt32BitCapable},
+    {"snd ", gestaltStereoCapability | gestaltMultiChannels},
+#else
+    {"sysa", 1},
+    {"addr", gestalt32BitCapable},
+    {"snd ", gestaltStereoCapability | gestaltSndPlayDoubleBuffer | gestaltMultiChannels},
+#endif
+    {"vers", 1},
+    {"mach", MODEL_MACHINE},
+    {"proc", MODEL_CPU_FLAG + 1},
+    {"fpu ", MODEL_FPU},
+    {"mmu ", 0},
+    {"hdwr", 0},
+    {"kbd ", MODEL_KEYBOARD_EXTENDED_ADB},
+    {"sysv", MODEL_SYSTEM_VERSION},
+    {"os  ", gestaltTempMemSupport | gestaltRealTempMemory | gestaltTempMemTracked},
+    {"vm  ", 0},
+    {"pgsz", MODEL_PAGE_SIZE},
+    {"ram ", LAYOUT_MEM_SIZE},
+    {"lram", LAYOUT_MEM_SIZE},
+    {"rom ", MODEL_ROM_SIZE},
+    {"qd  ", 0x230},
+    {"qdrw", gestaltHasColor | gestaltHasDeepGWorlds | gestaltHasDirectPixMaps | gestaltHasGrayishTextOr},
+    {"clut", 1},
+    {"tmgr", 3},
+    {"te  ", 1},
+    {"font", 0},
+    {"scri", MODEL_SCRIPT_MANAGER_VERSION},
+    {"scr#", 1},
+    {"fs  ", gestaltHasFSSpecCalls},
+    {"fold", gestaltFindFolderPresent},
+    {"stdf", gestaltStandardFile58},
+    {"popu", gestaltPopupPresent},
+    {"rsrc", 0},
+};
+
 int gestalt_query(uint32_t selector, uint32_t *value) {
-    uint32_t v = 0;
-    switch (selector) {
-    case FOURCC('q', 'd', ' ', ' '): v = 0x00000230; break;
-    case FOURCC('q', 'd', 'r', 'w'): v = 0x00000007; break; /* Color, DeepGWorlds, DirectPixMaps */
-    case FOURCC('s', 'y', 's', 'v'): v = 0x00000700; break;
-    case FOURCC('m', 'a', 'c', 'h'): v = 5; break;
-    case FOURCC('p', 'r', 'o', 'c'): v = 2; break;
-    case FOURCC('s', 'n', 'd', ' '): v = 1; break;
-    case FOURCC('t', 'm', 'g', 'r'): v = 3; break;
-    case FOURCC('c', 'l', 'u', 't'): v = 1; break;
-    default:
-        if (value) *value = 0;
-        return -5551; /* gestaltUndefSelectorErr */
+    for (size_t i = 0; i < sizeof gestalt_features / sizeof gestalt_features[0]; i++) {
+        const char *name = gestalt_features[i].selector;
+        if (FOURCC((uint8_t)name[0], (uint8_t)name[1], (uint8_t)name[2], (uint8_t)name[3]) != selector) continue;
+        if (value) *value = gestalt_features[i].value;
+        return 0;
     }
-    if (value) *value = v;
-    return 0;
+    if (value) *value = 0;
+    return gestaltUndefSelectorErr;
 }
 
 static void t_Gestalt(uint32_t op) {
@@ -99,12 +163,13 @@ static void t_FontDispatch(uint32_t op) {
     case 10: preserve_glyph = pop_bool() != 0; break;           /* SetPreserveGlyph */
     case 11: ret_bool(preserve_glyph); break;                   /* GetPreserveGlyph */
     case 12: ret_w(noErr); break;                               /* FlushFonts */
-    default: rt_fatal("unsupported FontDispatch selector %u", D(0) & 0xFFFF);
+    default: rt_fatal("FontDispatch selector %u: the size of its arguments is not known", D(0) & 0xFFFF);
     }
 }
 
 #define PSN_LOW 0x2001u
 #define procNotFound (-600)
+enum { noOutstandingHLE = -608, connectionInvalid = -609, noPortErr = -903 };
 
 static int psn_is_current(uint32_t psn) {
     uint32_t hi = RD32(psn), lo = RD32(psn + 4);
@@ -154,6 +219,31 @@ static void t_OSDispatch(uint32_t op) {
         mm_dispose_handle(pop_l());
         if (a) WR16(a, 0);
         break;
+    case 0x33:
+        for (int i = 0; i < 4; i++) pop_l();
+        ret_w((uint16_t)noOutstandingHLE);
+        break;
+    case 0x34:
+        for (int i = 0; i < 6; i++) pop_l();
+        ret_w((uint16_t)connectionInvalid);
+        break;
+    case 0x35: case 0x46:
+        pop_l();
+        pop_l();
+        ret_w((uint16_t)noPortErr);
+        break;
+    case 0x36:
+        pop_l();
+        pop_l();
+        ret_w((uint16_t)fnfErr);
+        break;
+    case 0x45:
+        a = pop_l();
+        pop_l();
+        pop_l();
+        if (a) WR16(a, (uint16_t)noOutstandingHLE);
+        ret_bool(0);
+        break;
     case 0x39:                                                  /* GetFrontProcess(VAR psn; filler) */
         pop_l();
         __attribute__((fallthrough));
@@ -188,7 +278,7 @@ static void t_OSDispatch(uint32_t op) {
         ret_w(noErr);
         break;
     }
-    default: rt_fatal("unsupported OSDispatch selector %04X", selector);
+    default: rt_fatal("OSDispatch selector %04X: the size of its arguments is not known", selector);
     }
 }
 
@@ -584,13 +674,13 @@ static void scriptutil_styled_line_break(void) {
 
 enum { smVersion = 0, smEnabled = 4, smFontForce = 8, smIntlForce = 10, smVariables = 44 };
 static uint32_t script_manager_vars[smVariables / 2] = {
-    [smVersion / 2] = 0x0710, [smEnabled / 2] = 1, [smFontForce / 2] = 0, [smIntlForce / 2] = 0xFF
+    [smVersion / 2] = MODEL_SCRIPT_MANAGER_VERSION, [smEnabled / 2] = 1, [smFontForce / 2] = 0, [smIntlForce / 2] = 0xFF
 };
 
 static uint32_t script_variable(int script, int verb) {
     if (script != 0 && script != -1 && script != -2) return 0;      /* smRoman, smSystemScript, smCurrentScript */
     switch (verb) {
-    case 0: return 0x0710;                      /* smScriptVersion */
+    case 0: return MODEL_SCRIPT_MANAGER_VERSION;                      /* smScriptVersion */
     case 4: return 1;                           /* smScriptEnabled */
     case 12: return 0;                          /* smScriptSysFond: Chicago */
     case 14: return 3;                          /* smScriptAppFond: Geneva */
@@ -647,10 +737,264 @@ static bool script_manager_dispatch(uint32_t sel) {
     return false;
 }
 
+static bool is_mac_letter(int c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= 0x80 && c <= 0x9F) || c == 0xA7 ||
+           c == 0xAE || c == 0xAF || c == 0xBE || c == 0xBF || (c >= 0xCB && c <= 0xCF) || c == 0xD8 ||
+           c == 0xD9 || (c >= 0xDE && c <= 0xDF) || (c >= 0xE5 && c <= 0xEF) || (c >= 0xF1 && c <= 0xF5);
+}
+
+enum { charPunctuation = 0, charAscii = 1, charEuropean = 7, charNumber = 0x0100, charSymbol = 0x0200,
+       charBlank = 0x0300, charUpper = 0x4000 };
+
+static int mac_char_type(int c) {
+    if (is_mac_letter(c)) return (c < 0x80 ? charAscii : charEuropean) | (lower_mac(c) != c ? charUpper : 0);
+    if (c >= '0' && c <= '9') return charPunctuation | charNumber;
+    if (c <= ' ' || c == 0xCA) return charPunctuation | charBlank;
+    if (c >= 0x80 || strchr("$+<=>^`|~", c)) return charPunctuation | charSymbol;
+    return charPunctuation;
+}
+
+static int count_spaces(uint32_t text, int n) {
+    int spaces = 0;
+    for (int i = 0; i < n; i++) spaces += RD8(text + i) == ' ';
+    return spaces;
+}
+
+static int justified_width(uint32_t text, int n, int slop, int upto) {
+    int spaces = count_spaces(text, n);
+    return port_text_width(qd_port(), mem + (text & ADDR_MASK), upto) +
+           (spaces ? slop * count_spaces(text, upto) / spaces : 0);
+}
+
+static void scriptutil_pixel_to_char(void) {
+    uint32_t leading = pop_l();
+    int pixel = pop_w(), slop = pop_w(), n = pop_w();
+    uint32_t text = pop_l();
+    int at = 0, left = 0, right = 0;
+    for (; at < n; at++, left = right) {
+        right = justified_width(text, n, slop, at + 1);
+        if (pixel < right) break;
+    }
+    bool leading_half = at < n && pixel < (left + right) / 2;
+    if (leading) WR8(leading, pixel < 0 || leading_half);
+    ret_w((uint16_t)(at < n && !leading_half && pixel >= 0 ? at + 1 : at));
+}
+
+static void scriptutil_measure_justified(void) {
+    uint32_t locations = pop_l();
+    int slop = pop_w(), n = pop_w();
+    uint32_t text = pop_l();
+    for (int i = 0; i <= n; i++) WR16(locations + 2 * i, (uint16_t)justified_width(text, n, slop, i));
+}
+
+enum { OFFSET_PAIRS = 3 };
+
+static void write_offsets(uint32_t table, int first, int last) {
+    memset(mem + (table & ADDR_MASK), 0, OFFSET_PAIRS * 4);
+    WR16(table, (uint16_t)first);
+    WR16(table + 2, (uint16_t)last);
+}
+
+static int word_class(int c) {
+    if (is_mac_letter(c) || (c >= '0' && c <= '9') || c == '\'' || c == 0xD5) return 1;
+    return c == ' ' || c == '\t' || c == 0xCA ? 2 : 0;
+}
+
+static void scriptutil_find_word(void) {
+    uint32_t table = pop_l();
+    pop_l();
+    int leading = pop_bool(), at = pop_w(), n = pop_w();
+    uint32_t text = pop_l();
+    if (!leading) at--;
+    if (at < 0 || at >= n) {
+        at = at < 0 ? 0 : n;
+        write_offsets(table, at, at);
+        return;
+    }
+    int kind = word_class(RD8(text + at)), from = at, to = at + 1;
+    if (kind) {
+        while (from > 0 && word_class(RD8(text + from - 1)) == kind) from--;
+        while (to < n && word_class(RD8(text + to)) == kind) to++;
+    }
+    write_offsets(table, from, to);
+}
+
+static void scriptutil_hilite_text(void) {
+    uint32_t table = pop_l();
+    int second = pop_w(), first = pop_w();
+    pop_w();
+    pop_l();
+    write_offsets(table, first < second ? first : second, first < second ? second : first);
+}
+
+enum { DAYS_1904_TO_1970 = 24107, SECONDS_PER_DAY = 86400 };
+
+static int64_t days_since_1904(int64_t year, int month, int day) {
+    year += (month - 1) / 12;
+    month = (month - 1) % 12 + 1;
+    if (month < 1) {
+        month += 12;
+        year--;
+    }
+    year -= month <= 2;
+    int64_t era = (year >= 0 ? year : year - 399) / 400, of_era = year - era * 400;
+    int64_t day_of_year = (153 * (month + (month > 2 ? -3 : 9)) + 2) / 5 + day - 1;
+    return era * 146097 + of_era * 365 + of_era / 4 - of_era / 100 + day_of_year - 719468 + DAYS_1904_TO_1970;
+}
+
+static void write_long_date(uint32_t rec, int64_t seconds) {
+    int64_t days = seconds / SECONDS_PER_DAY, rest = seconds % SECONDS_PER_DAY;
+    if (rest < 0) {
+        rest += SECONDS_PER_DAY;
+        days--;
+    }
+    int64_t year = 1904 + days / 366;
+    if (days < 0) year = 1903 + days / 365;
+    while (days_since_1904(year + 1, 1, 1) <= days) year++;
+    while (days_since_1904(year, 1, 1) > days) year--;
+    int month = 12;
+    while (days_since_1904(year, month, 1) > days) month--;
+    int of_year = (int)(days - days_since_1904(year, 1, 1)) + 1;
+    int weekday = (int)((days % 7 + 7 + 5) % 7) + 1;
+    int64_t fields[] = { year > 0 ? 0 : -1, year > 0 ? year : 1 - year, month,
+                         days - days_since_1904(year, month, 1) + 1, rest / 3600, rest / 60 % 60, rest % 60,
+                         weekday, of_year, (of_year - 1) / 7 + 1, rest >= SECONDS_PER_DAY / 2, 0, 0, 0 };
+    for (int i = 0; i < 14; i++) WR16(rec + 2 * (uint32_t)i, (uint16_t)fields[i]);
+}
+
+static int64_t read_long_date(uint32_t rec) {
+    int field[7];
+    for (int i = 0; i < 7; i++) field[i] = (int16_t)RD16(rec + 2 * (uint32_t)i);
+    int64_t days = days_since_1904(field[0] < 0 ? 1 - field[1] : field[1], field[2], field[3]);
+    return days * SECONDS_PER_DAY + field[4] * 3600LL + field[5] * 60LL + field[6];
+}
+
+enum { fFormatOK = 0, fSpuriousChars = 3, fExtraDecimal = 5 };
+enum { tokPercent = 7, tokPlusSign = 8, tokMinusSign = 9, tokThousands = 10, tokDecPoint = 14,
+       curNumberPartsVersion = 1 };
+
+static int number_part(uint32_t parts, int token) {
+    static const char united_states[] = { [tokPercent] = '%', [tokPlusSign] = '+', [tokMinusSign] = '-',
+                                          [tokThousands] = ',', [tokDecPoint] = '.' };
+    if (!parts || RD16(parts) != curNumberPartsVersion) return united_states[token];
+    return (int)RD16(parts + 2 * (uint32_t)token);
+}
+
+static int exponent_length(const char *text) {
+    int sign = text[1] == '+' || text[1] == '-', n = 1 + sign;
+    if ((text[0] | 0x20) != 'e' || !isdigit((unsigned char)text[n])) return 0;
+    while (isdigit((unsigned char)text[n])) n++;
+    return n;
+}
+
+static void scriptutil_string_to_extended(void) {
+    uint32_t out = pop_l(), parts = pop_l();
+    pop_l();
+    char text[256], number[256];
+    pstr_to_c(pop_l(), text, sizeof text);
+    int n = 0, digits = 0, negative = 0, percent = 0, status = fFormatOK, point = 0, ended = 0;
+    for (int i = 0; text[i]; i++) {
+        int c = (uint8_t)text[i], exponent = digits && !ended ? exponent_length(text + i) : 0;
+        if (exponent) {
+            memcpy(number + n, text + i, (size_t)exponent);
+            n += exponent;
+            i += exponent - 1;
+            ended = 1;
+        } else if (c >= '0' && c <= '9' && !ended) {
+            number[n++] = (char)c;
+            digits++;
+        } else if (c == number_part(parts, tokDecPoint) && !ended) {
+            if (point) status = fExtraDecimal;
+            else number[n++] = '.';
+            point = 1;
+        } else if (c == '(' || c == number_part(parts, tokMinusSign)) negative = 1;
+        else if (c == number_part(parts, tokPercent)) percent = 1;
+        else if (c != number_part(parts, tokThousands) && c != number_part(parts, tokPlusSign) && !strchr(" $)", c) &&
+                 status == fFormatOK) status = fSpuriousChars;
+    }
+    number[n] = 0;
+    long double value = digits ? strtold(number, NULL) / (percent ? 100 : 1) : 0;
+    wr_ext80(out, negative ? -value : value);
+    ret_w((uint16_t)(digits ? status : fSpuriousChars));
+}
+
+static bool script_text_dispatch(uint32_t sel) {
+    uint32_t a, b;
+    int at;
+    switch (sel) {
+    case 0x82060012u:
+        at = pop_w();
+        a = pop_l();
+        ret_w((uint16_t)mac_char_type(RD8(a + at)));
+        return true;
+    case 0x820E0014u: scriptutil_pixel_to_char(); return true;
+    case 0x820C0016u: {
+        pop_w();
+        at = pop_w();
+        int slop = pop_w(), n = pop_w();
+        a = pop_l();
+        ret_w((uint16_t)justified_width(a, n, slop, at < n ? at : n));
+        return true;
+    }
+    case 0x8012001Au: scriptutil_find_word(); return true;
+    case 0x800E001Cu: scriptutil_hilite_text(); return true;
+    case 0x800C0020u: scriptutil_measure_justified(); return true;
+    case 0x82040022u:
+        memset(mem + (pop_l() & ADDR_MASK), 0, 256);
+        ret_bool(1);
+        return true;
+    case 0x84080024u:
+        at = (int)pop_l();
+        a = pop_l();
+        ret_l((uint32_t)count_spaces(a, at) << 16);
+        return true;
+    case 0x820C0026u:
+        a = pop_l();
+        b = pop_l();
+        pop_l();
+        WR32(a, b);
+        ret_w(0);
+        return true;
+    case 0x8008FFF2u: {
+        b = pop_l();
+        int64_t seconds = read_long_date(pop_l());
+        WR32(b, (uint32_t)((uint64_t)seconds >> 32));
+        WR32(b + 4, (uint32_t)seconds);
+        return true;
+    }
+    case 0x8008FFF0u:
+        b = pop_l();
+        a = pop_l();
+        write_long_date(b, (int64_t)((uint64_t)RD32(a) << 32 | RD32(a + 4)));
+        return true;
+    case 0x8210FFE6u: scriptutil_string_to_extended(); return true;
+    }
+    return false;
+}
+
+enum { RESULT_SIZE_MASK = 0x3F, ENDS_WITH_SCRIPT_CODE = 0x40000000 };
+
+static uint32_t without_script_code(uint32_t sel) {
+    if (!(sel & 0x80000000u) || !(sel & ENDS_WITH_SCRIPT_CODE)) return sel;
+    pop_w();
+    return sel & ~(uint32_t)ENDS_WITH_SCRIPT_CODE;
+}
+
+static void script_call_without_handler(uint32_t sel) {
+    if (!(sel & 0x80000000u)) rt_fatal("unimplemented ScriptUtil selector %08X", sel);
+    char key[16];
+    snprintf(key, sizeof key, "su%08X", sel);
+    rt_warn_once(key, "ScriptUtil selector %08X is not implemented", sel);
+    A(7) += (sel >> 16) & 0xFF;
+    int result_bytes = (sel >> 24) & RESULT_SIZE_MASK;
+    if (result_bytes == 2) ret_w((uint16_t)paramErr);
+    else if (result_bytes == 4) ret_l(0);
+}
+
 static void t_TextDispatch(uint32_t op) {
     (void)op;
-    uint32_t sel = pop_l();
-    if (script_manager_dispatch(sel)) return;
+    uint32_t selector = pop_l(), sel = without_script_code(selector);
+    if (script_manager_dispatch(sel) || script_text_dispatch(sel)) return;
     if (sel == 0x820CFFECu) scriptutil_string_to_format_rec();
     else if (sel == 0x8210FFE8u) scriptutil_extended_to_string();
     else if (sel == 0x821CFFFEu) scriptutil_styled_line_break();
@@ -661,7 +1005,7 @@ static void t_TextDispatch(uint32_t op) {
     } else if (sel == 0x8008001Eu) {                            /* DrawJust(textPtr, textLength, slop) */
         int slop = pop_w(), n = pop_w();
         text_draw_justified(pop_l(), n, slop);
-    } else rt_fatal("unimplemented ScriptUtil selector %08X", sel);
+    } else script_call_without_handler(selector);
 }
 
 static void t_AliasDispatch(uint32_t op) {
@@ -677,7 +1021,7 @@ static void t_AliasDispatch(uint32_t op) {
         D(0) = 0;
         return;
     }
-    rt_fatal("AliasDispatch selector %04X not implemented", D(0) & 0xFFFF);
+    alias_dispatch(D(0) & 0xFFFF);
 }
 
 
@@ -740,8 +1084,10 @@ static void t_UnloadScrap(uint32_t op) { (void)op; }
 static void t_Pack1(uint32_t op) {
     (void)op;
     uint16_t sel = pop_uw();
-    rt_fatal("Pack1 selector %04X not implemented", sel);
+    rt_fatal("Pack1 selector %04X: the package has no documented calls", sel);
 }
+
+enum { nsDrvErr = -56 };
 
 static void t_Pack2(uint32_t op) {
     (void)op;
@@ -759,30 +1105,133 @@ static void t_Pack2(uint32_t op) {
     case 0x0006: /* DIFormat(INTEGER dn) -> OSErr */
     case 0x0008: /* DIVerify(INTEGER dn) -> OSErr */
         pop_w();
-        ret_w(0);
+        ret_w((uint16_t)nsDrvErr);
         break;
     case 0x000A: /* DIZero(INTEGER dn, StringPtr vname) -> OSErr */
         pop_l();
         pop_w();
-        ret_w(0);
+        ret_w((uint16_t)nsDrvErr);
+        break;
+    case 0x000C:
+        pop_l();
+        pop_l();
+        pop_w();
+        pop_w();
+        ret_w((uint16_t)nsDrvErr);
+        break;
+    case 0x000E:
+        pop_l();
+        pop_l();
+        pop_w();
+        pop_w();
+        pop_w();
+        pop_l();
+        pop_w();
+        ret_w((uint16_t)nsDrvErr);
+        break;
+    case 0x0010:
+        pop_l();
+        pop_l();
+        pop_w();
+        pop_w();
+        ret_w((uint16_t)nsDrvErr);
         break;
     default:
-        rt_fatal("Pack2 selector %04X not implemented", sel);
+        rt_fatal("Pack2 selector %04X: the size of its arguments is not known", sel);
     }
 }
 
-static void t_Pack5(uint32_t op) {
-    (void)op;
-    uint16_t sel = pop_uw();
-    rt_fatal("Pack5 selector %04X not implemented", sel);
+enum { shortDate = 0, longDate = 1, abbrevDate = 2 };
+
+static int pop_date_form(void) {
+    int word = pop_uw();
+    return word >> 8 ? word >> 8 : word;
+}
+
+static void intl_date_time(int sel, int64_t seconds, int form, uint32_t out) {
+    static const char *const days[] = { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday",
+                                        "Saturday" };
+    static const char *const months[] = { "January", "February", "March", "April", "May", "June", "July",
+                                          "August", "September", "October", "November", "December" };
+    uint8_t saved[28];
+    uint32_t rec = (out + 1) & ~1u;
+    char text[80];
+    memcpy(saved, mem + (rec & ADDR_MASK), sizeof saved);
+    write_long_date(rec, seconds);
+    int year = RD16(rec + 2), month = RD16(rec + 4), day = RD16(rec + 6), hour = RD16(rec + 8);
+    int minute = RD16(rec + 10), second = RD16(rec + 12), weekday = RD16(rec + 14);
+    memcpy(mem + (rec & ADDR_MASK), saved, sizeof saved);
+    if (sel == 0x02 || sel == 0x10 || sel == 0x16) {
+        int shown = (hour + 11) % 12 + 1;
+        char seconds_part[8] = "";
+        if (form) snprintf(seconds_part, sizeof seconds_part, ":%02d", second);
+        snprintf(text, sizeof text, "%d:%02d%s %s", shown, minute, seconds_part, hour < 12 ? "AM" : "PM");
+    } else if (form == shortDate) {
+        snprintf(text, sizeof text, "%d/%d/%02d", month, day, year % 100);
+    } else {
+        int letters = form == abbrevDate ? 3 : 9;
+        snprintf(text, sizeof text, "%.*s, %.*s %d, %d", letters, days[weekday - 1], letters, months[month - 1],
+                 day, year);
+    }
+    c_to_pstr(text, out);
+}
+
+static int intl_compare(uint32_t a, int na, uint32_t b, int nb) {
+    for (int i = 0; i < na && i < nb; i++) {
+        int ca = lower_mac(RD8(a + i)), cb = lower_mac(RD8(b + i));
+        if (ca != cb) return ca < cb ? -1 : 1;
+    }
+    return na < nb ? -1 : na > nb;
 }
 
 static void t_Pack6(uint32_t op) {
     (void)op;
     uint16_t sel = pop_uw();
-    if (sel == 0x0002 || sel == 0x000E || sel == 0x0010) D(0) = 0;
-    else if (sel == 0x0006) A(0) = 0;
-    else D(0) = 0;
+    uint32_t a, b;
+    int form, n;
+    switch (sel) {
+    case 0x0E: case 0x10: case 0x14: case 0x16:
+        pop_l();
+        __attribute__((fallthrough));
+    case 0x00: case 0x02:
+        a = pop_l();
+        form = sel == 0x02 || sel == 0x10 || sel == 0x16 ? pop_bool() : pop_date_form();
+        b = pop_l();
+        intl_date_time(sel, sel >= 0x14 ? (int64_t)((uint64_t)RD32(b) << 32 | RD32(b + 4)) : b, form, a);
+        break;
+    case 0x04: ret_bool(0); break;
+    case 0x06: {
+        static const uint32_t types[] = { FOURCC('i', 't', 'l', '0'), FOURCC('i', 't', 'l', '1'),
+                                          FOURCC('i', 't', 'l', '2') };
+        n = pop_w();
+        ret_l(n >= 0 && n < 3 ? rsrc_get(types[n], 0) : 0);
+        break;
+    }
+    case 0x08:
+        pop_l();
+        pop_w();
+        pop_w();
+        rt_warn_once("IUSetIntl", "IUSetIntl: the international resources were not changed");
+        break;
+    case 0x1A: case 0x1C:
+        pop_l();
+        __attribute__((fallthrough));
+    case 0x0A: case 0x0C:
+        n = pop_w();
+        form = pop_w();
+        b = pop_l();
+        a = pop_l();
+        form = intl_compare(a, form, b, n);
+        ret_w((uint16_t)(sel == 0x0C || sel == 0x1C ? form != 0 : form));
+        break;
+    case 0x18: break;
+    case 0x1E: case 0x20:
+        n = pop_w();
+        form = pop_w();
+        ret_w((uint16_t)(form < n ? -1 : form > n));
+        break;
+    default: rt_fatal("Pack6 selector %04X: the size of its arguments is not known", sel);
+    }
 }
 
 static void t_Pack7(uint32_t op) {
@@ -802,6 +1251,12 @@ static void t_Pack7(uint32_t op) {
             v = v * 10 + c - '0';
         }
         D(0) = (uint32_t)(int32_t)(v * sign);
+    } else if (sel == 2 || sel == 4) {
+        sane_text_to_decimal(sel == 2);
+    } else if (sel == 3) {
+        sane_decimal_to_text();
+    } else {
+        rt_fatal("Pack7 selector %04X: the size of its arguments is not known", sel);
     }
 }
 
@@ -882,7 +1337,6 @@ void extras_register(void) {
     TB(0xA9FA, t_UnloadScrap);
     TB(0xA9E8, t_Pack1);
     TB(0xA9E9, t_Pack2);
-    TB(0xA9EC, t_Pack5);
     TB(0xA9ED, t_Pack6);
     TB(0xA9EE, t_Pack7);
     TB(0xA80B, t_PopUpMenuSelect);

@@ -28,7 +28,7 @@ extern void t_GetResource(uint32_t);
 extern void t_ClosePort(uint32_t);
 extern void t_CloseCPort(uint32_t);
 extern void t_GetDblTime(uint32_t);
-extern void t_GetToolTrapAddress(uint32_t);
+extern void t_GetTrapAddress(uint32_t);
 extern void t_Delay(uint32_t);
 extern void t_FlushEvents(uint32_t);
 extern uint32_t fixmath_x2fix(long double x);
@@ -280,7 +280,6 @@ void ppc_custom_TESetAlignment(void) {
     if (h && deref(h)) WR16(deref(h) + 58, (uint16_t)ppc.r[3]);
 }
 void ppc_custom_TEUseStyleScrap(void) {}
-void ppc_custom_TEStyleInsert(void) {}
 void ppc_custom_TETextBox(void) {
     uint32_t text = ppc.r[3], boxp = ppc.r[5];
     int len = (int32_t)ppc.r[4], just = (int16_t)ppc.r[6];
@@ -404,8 +403,10 @@ void ppc_custom_GetResourceSizeOnDisk(void) {
 }
 void ppc_custom_GetIntlResource(void) { ppc.r[3] = 0; }
 void ppc_custom_GetToolTrapAddress(void) {
-    (void)t_GetToolTrapAddress;
-    ppc.r[3] = 0x00FD0000u;
+    enum { getToolTrapAddress = 0xA746 };
+    D(0) = ppc.r[3];
+    t_GetTrapAddress(getToolTrapAddress);
+    ppc.r[3] = A(0);
 }
 
 void ppc_custom_FSMakeFSSpec(void) {

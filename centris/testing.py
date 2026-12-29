@@ -215,4 +215,4 @@ class PpcRecompilerChecks:
     def test_every_import_is_implemented(self):
         from . import survey
         have = survey.implemented_imports(self.H.game)
-        self.assertEqual(sorted(n for n in self.an.import_names if n not in have), [])
+        self.assertEqual(sorted(s["name"] for s in self.an.pef.symbols if not s["weak"] and s["name"] not in have), [])

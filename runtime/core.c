@@ -264,7 +264,8 @@ static void init_lowmem(void) {
     WR32(LM_HeapEnd, LAYOUT_HEAP_END);
     WR32(LM_MemTop, LAYOUT_MEM_SIZE);
     WR32(LM_Lo3Bytes, 0x00FFFFFF);
-    WR8(LM_CPUFlag, 2);
+    WR8(LM_CPUFlag, MODEL_CPU_FLAG);
+    WR16(LM_SysVersion, MODEL_SYSTEM_VERSION);
     WR16(LM_ROM85, 0x3FFF);
     WR8(LM_MMU32Bit, 0);
     WR16(LM_ScrVRes, 72);
@@ -282,7 +283,7 @@ static void init_lowmem(void) {
     WR32(LM_RndSeed, 1);
     WR16(LM_FSFCBLen, 94);
     WR16(LM_SysEvtMask, 0xFFEF);
-    WR32(LM_ROMBase, 0x00F80000);
+    WR32(LM_ROMBase, ROM_START);
     uint32_t sound = sys_alloc(SOUND_BUFFER_WORDS * 2);
     for (uint32_t i = 0; i < SOUND_BUFFER_WORDS; i++) WR8(sound + 2 * i, 0x80);
     WR32(LM_SoundBase, sound);
@@ -364,6 +365,7 @@ int rt_main(int argc, char **argv) {
     }
     rt_init(headless, scale, script);
     guest_start();
+    guest_finish();
     plat_shutdown();
     return 0;
 }

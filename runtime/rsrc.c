@@ -263,6 +263,11 @@ fail:
     return 0;
 }
 
+static int16_t store_resource_file(const char *path, int16_t ref) {
+    int16_t err = host_volume_lock_error(path);
+    return err != noErr ? err : write_file_entries(path, ref) ? noErr : ioErr;
+}
+
 static int load_resource_file(const char *path, int16_t ref) {
     FILE *f = fopen(path, "rb");
     if (!f) return 0;
@@ -404,7 +409,7 @@ static void app_note_removed(uint32_t type, int16_t id, int removed) {
     app_removed[napp_removed++].id = id;
 }
 
-static int app_save_changes(void) {
+static int16_t app_save_changes(void) {
     char path[RT_PATH_MAX + 64];
     app_overlay_path(path, sizeof path);
     if (napp_removed) {
@@ -422,10 +427,10 @@ static int app_save_changes(void) {
         }
         if (!e->owned) e->len = 0;
     }
-    int ok = write_file_entries(path, 1);
+    int16_t err = store_resource_file(path, 1);
     if (napp_removed) free_entry_data(&entries[--nentries]);
-    if (ok) app_dirty = 0;
-    return ok;
+    if (err == noErr) app_dirty = 0;
+    return err;
 }
 
 void rsrc_keep_app_changes(void) {
@@ -883,7 +888,7 @@ void t_CloseResFile(uint32_t op) {
     ResFile *rf = resfile_of(ref);
     if (!rf) { set_res_err(rfNumErr); return; }
     sync_file_handles(ref);
-    if (rf->dirty && !map_is_read_only(ref)) write_file_entries(rf->path, ref);
+    int16_t err = rf->dirty && !map_is_read_only(ref) ? store_resource_file(rf->path, ref) : noErr;
     for (int i = 0; i < nentries;) {
         RsrcEntry *e = &entries[i];
         if (e->file_ref == ref) {
@@ -901,7 +906,7 @@ void t_CloseResFile(uint32_t op) {
     int16_t prev = rf->prev;
     rf->used = 0;
     if (cur_ref == ref) cur_ref = prev ? prev : 1;
-    set_res_err(noErr);
+    set_res_err(err);
 }
 void t_SetResPurge(uint32_t op) { (void)op; pop_w(); }
 void t_GetResInfo(uint32_t op) {
@@ -1052,6 +1057,8 @@ static void create_resource_file_at(int16_t vref, int32_t dirID, uint32_t pname)
         set_res_err(dupFNErr);
         return;
     }
+    int16_t lock_error = host_volume_lock_error(data);
+    if (lock_error != noErr) { set_res_err(lock_error); return; }
     PlatFsInfo ds;
     if (plat_fs_stat(data, &ds) != noErr) {
         FILE *f = fopen(data, "wb");
@@ -1080,14 +1087,14 @@ void t_UpdateResFile(uint32_t op) {
     int16_t ref = pop_w();
     if ((ref == 1 || resfile_of(ref)) && map_is_read_only(ref)) { set_res_err(resAttrErr); return; }
     if (ref == 1) {
-        set_res_err(!app_dirty || app_save_changes() ? noErr : ioErr);
+        set_res_err(app_dirty ? app_save_changes() : noErr);
         return;
     }
     ResFile *rf = resfile_of(ref);
     if (!rf) { set_res_err(rfNumErr); return; }
-    if (!write_file_entries(rf->path, ref)) { set_res_err(ioErr); return; }
-    rf->dirty = 0;
-    set_res_err(noErr);
+    int16_t err = store_resource_file(rf->path, ref);
+    if (err == noErr) rf->dirty = 0;
+    set_res_err(err);
 }
 
 void t_AddResource(uint32_t op) {
@@ -1191,13 +1198,13 @@ void t_WriteResource(uint32_t op) {
     sync_entry_from_handle(e);
     if ((e->file_ref || e->changed) && map_is_read_only(e->file_ref)) { set_res_err(resAttrErr); return; }
     if (!e->file_ref && e->changed) {
-        set_res_err(app_save_changes() ? noErr : ioErr);
+        set_res_err(app_save_changes());
         return;
     }
     ResFile *rf = resfile_of(e->file_ref);
-    if (rf && !write_file_entries(rf->path, e->file_ref)) { set_res_err(ioErr); return; }
-    if (rf) rf->dirty = 0;
-    set_res_err(noErr);
+    int16_t err = rf ? store_resource_file(rf->path, e->file_ref) : noErr;
+    if (rf && err == noErr) rf->dirty = 0;
+    set_res_err(err);
 }
 
 void rsrc_register(void) {

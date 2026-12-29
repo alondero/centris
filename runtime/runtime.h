@@ -32,6 +32,25 @@ extern const uint8_t rt_rsrc_fork[], rt_rsrc_fork_end[];
 extern const uint32_t rt_toc_base;
 extern const char *const rt_import_names[];
 extern const int rt_import_count;
+typedef struct { int import; uint32_t address; } WeakImportSlot;
+typedef struct { const char *name; uint32_t value; bool in_data; uint8_t symbol_class; } FragmentExport;
+typedef struct {
+    const char *name;
+    const uint8_t *container; uint32_t container_size;
+    const uint8_t *data; uint32_t data_size;
+    const uint32_t *pointers; int pointer_count;
+    uint32_t main_offset, init_offset, term_offset;
+    const WeakImportSlot *weak_slots; int weak_slot_count;
+    const FragmentExport *exports; int export_count;
+} MemoryFragment;
+typedef struct {
+    uint32_t init_vector, term_vector;
+    const WeakImportSlot *weak_slots;
+    int weak_slot_count;
+    const MemoryFragment *memory_fragments;
+    int memory_fragment_count;
+} CodeFragment;
+extern const CodeFragment rt_fragment;
 #else
 extern const uint32_t rt_jump_table_offset, rt_jump_table_size;
 extern const uint32_t rt_below_a5, rt_above_a5;
@@ -94,6 +113,7 @@ void rt_poll_suspend(void);
 void rt_poll_resume(void);
 int rt_poll_suspended(void);
 void guest_start(void);
+void guest_finish(void);
 void guest_init_registers(void);
 
 uint32_t rt_def_code(uint32_t entry);
@@ -107,6 +127,19 @@ uint32_t ppc_call_proc_args(uint32_t proc, uint32_t a0, uint32_t a1, uint32_t a2
 void ppc_import_register(const char *name, void (*fn)(void));
 void ppc_import_bridge(const char *name, void (*trap)(uint32_t), const char *args, char ret);
 int ppc_import_is_bound(const char *name);
+void ppc_clear_absent_weak_imports(const WeakImportSlot *slots, int count, uint32_t base);
+void ppc_close_all_connections(void);
+enum {
+    INIT_BLOCK_SIZE = 36,
+    INIT_BLOCK_CONNECTION = 8,
+    INIT_BLOCK_LOCATOR_KIND = 12,
+    INIT_BLOCK_FILE_SPEC = 16,
+    INIT_BLOCK_MEMORY_ADDRESS = 16,
+    INIT_BLOCK_MEMORY_LENGTH = 20,
+    INIT_BLOCK_FRAGMENT_NAME = 28,
+    MEMORY_LOCATOR = 0,
+    DATA_FORK_LOCATOR = 1,
+};
 #endif
 extern int rt_button_breaks_waits;
 #if RT_CPU_PPC
@@ -182,6 +215,7 @@ int pstr_eq_ci(uint32_t p, const char *s);
 #define LM_ROMBase 0x2AE
 #define LM_Lo3Bytes 0x31A
 #define LM_CPUFlag 0x12F
+#define LM_SysVersion 0x15A
 #define LM_ScrnBase 0x824
 #define LM_MTemp 0x828
 #define LM_RawMouse 0x82C
@@ -209,6 +243,7 @@ int pstr_eq_ci(uint32_t p, const char *s);
 #define LM_DragHook 0x9F6
 #define LM_DeskPattern 0xA3C
 #define LM_TheMenu 0xA26
+#define LM_DragPattern 0xA34
 #define LM_MenuList 0xA1C
 #define LM_MBarHeight 0xBAA
 #define LM_TheGDevice 0xCC8
@@ -236,6 +271,13 @@ int pstr_eq_ci(uint32_t p, const char *s);
 
 /* Gestalt returns 0 and writes *value on success, or gestaltUndefSelectorErr (-5551)
  * and writes 0 when the selector is unknown. Shared by the 68k trap and PPC import. */
+#if RT_CPU_PPC
+enum { MODEL_CPU_FLAG = 4 };
+#else
+enum { MODEL_CPU_FLAG = 3 };
+#endif
+enum { MODEL_SYSTEM_VERSION = 0x0700 };
+#define ROM_START 0x00F80000u
 int gestalt_query(uint32_t selector, uint32_t *value);
 
 enum { noErr = 0, memFullErr = -108, nilHandleErr = -109, memWZErr = -111, resNotFound = -192,
@@ -243,7 +285,9 @@ enum { noErr = 0, memFullErr = -108, nilHandleErr = -109, memWZErr = -111, resNo
        paramErr = -50, rfNumErr = -51, tmfoErr = -42, opWrErr = -49, permErr = -54, posErr = -40,
        nsvErr = -35, bdNamErr = -37, wPrErr = -44, fLckdErr = -45, vLckdErr = -46, fBsyErr = -47,
        fsRnErr = -59, wrPermErr = -61, tmwdoErr = -121, dirNFErr = -120, badMovErr = -122,
-       diffVolErr = -1303, userCanceledErr = -128,
+       diffVolErr = -1303, userCanceledErr = -128, extFSErr = -58,
+       fidNotFoundErr = -1300, fidExists = -1301, notAFileErr = -1302, catChangedErr = -1304,
+       afpDenyConflict = -5006, afpNoMoreLocks = -5015, afpRangeNotLocked = -5020, afpRangeOverlap = -5021,
        rgnTooBigError = -147, pixMapTooDeepErr = -148, cDepthErr = -157,
        rgnTooBigErr = -500, pictInfoVersionErr = -11000, pictInfoIDErr = -11001,
        pictInfoVerbErr = -11002, cantLoadPickMethodErr = -11003, colorsRequestedErr = -11004,
@@ -287,6 +331,11 @@ void rsrc_add_system(uint32_t type, int16_t id, const uint8_t *data, uint32_t le
  * OSError. Create writes an empty resource map at path (the caller's data fork already exists).
  * Shared with the high-level File Manager calls (FSpOpenResFile / FSpCreateResFile). */
 int rsrc_open_path(const char *path);
+int16_t file_spec_location(uint32_t spec, char *mac_path, int max, bool *is_folder);
+void t_CloseResFile(uint32_t op);
+void alias_dispatch(int selector);
+void sane_text_to_decimal(bool pascal_string);
+void sane_decimal_to_text(void);
 int rsrc_create_path(const char *path);
 void rsrc_keep_app_changes(void);
 void rsrc_forget_app_changes(void);
@@ -330,6 +379,7 @@ void plat_post_mouse_down(Point where, uint32_t win, int part, uint32_t result);
 void plat_flush_events(void);
 Point plat_mouse(void);
 uint32_t qd_cursor_handle(void);
+void qd_write_arrow_cursor(uint32_t cursor);
 uint32_t qd_cursor_alloc(void);
 uint32_t qd_cursor_current(void);
 void qd_cursor_set_ccursor(uint32_t h);
@@ -368,6 +418,7 @@ void host_resource_sidecar_path(const char *data_path, char *out, int max);
 int host_mac_path_resolve(int16_t vref, const char *name, char *out, int max, int create_parents);
 int host_mac_path_resolve_dir(int16_t vref, int32_t dirID, const char *name, char *out, int max,
                               int create_parents);
+int16_t host_volume_lock_error(const char *host_path);
 void file_set_volume(int16_t vref);
 int file_add_volume(const char *name, const char *host_dir, int16_t *vref_out);
 int plat_file_dialog(int save, const char *prompt, const char *defname, char *out, int outlen);
@@ -398,6 +449,7 @@ void plat_win_set_fullscreen(int id, int fullscreen);
 void plat_present_fullscreen(uint32_t pixels, int width, int height, int depth, uint32_t ctab);
 void plat_win_show(int id, int show, int activate);
 void plat_win_activate(int id);
+void plat_win_order(const int *front_to_back, int count, int host_raised_front);
 void plat_win_enable(int id, int enable);
 void plat_win_dirty(int id);
 int plat_win_read_pixel(int id, int x, int y, uint32_t *rgb);

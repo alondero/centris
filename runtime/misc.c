@@ -309,7 +309,7 @@ static void curl_write_data(uint32_t p, const uint16_t *data, const uint16_t *ma
     wr_pt(p + 64, hot);
 }
 
-static void curl_arrow_data(uint32_t p) {
+void qd_write_arrow_cursor(uint32_t p) {
     curl_write_data(p, arrow_data, arrow_mask, (Point){1, 1});
 }
 
@@ -317,7 +317,7 @@ static uint32_t curl_builtin_handle(int16_t id) {
     if (id == 128) {
         if (!curl_arrow_handle || !deref(curl_arrow_handle)) {
             curl_arrow_handle = mm_new_handle(68);
-            if (curl_arrow_handle && deref(curl_arrow_handle)) curl_arrow_data(deref(curl_arrow_handle));
+            if (curl_arrow_handle && deref(curl_arrow_handle)) qd_write_arrow_cursor(deref(curl_arrow_handle));
         }
         return curl_arrow_handle;
     }
@@ -337,7 +337,7 @@ static uint32_t curl_builtin_handle(int16_t id) {
 static uint32_t curl_ensure(void) {
     if (!curl_handle || !deref(curl_handle)) {
         curl_handle = mm_new_handle(68);
-        if (curl_handle && deref(curl_handle)) curl_arrow_data(deref(curl_handle));
+        if (curl_handle && deref(curl_handle)) qd_write_arrow_cursor(deref(curl_handle));
     }
     return curl_handle;
 }
@@ -363,7 +363,7 @@ static void curl_refresh(void) {
 void t_InitCursor(uint32_t op) {
     (void)op;
     curl_ensure();
-    if (curl_handle && deref(curl_handle)) curl_arrow_data(deref(curl_handle));
+    if (curl_handle && deref(curl_handle)) qd_write_arrow_cursor(deref(curl_handle));
     curl_level = 0;
     curl_obscured = 0;
     curl_ccursor = 0;
@@ -602,6 +602,7 @@ void t_ReadDateTime(uint32_t op) {
 
 void t_ExitToShell(uint32_t op) {
     (void)op;
+    guest_finish();
     plat_shutdown();
     exit(0);
 }

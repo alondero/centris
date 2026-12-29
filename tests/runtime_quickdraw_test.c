@@ -181,6 +181,7 @@ const char *const rt_import_names[] = {
     "UpdateGWorld", "XorRgn",
 };
 const int rt_import_count = (int)(sizeof rt_import_names / sizeof rt_import_names[0]);
+const CodeFragment rt_fragment = {0};
 #else
 const CodeModule rt_modules[] = {{0}};
 const int rt_module_count = 0;
@@ -2175,6 +2176,16 @@ static void check_std_cursor(uint32_t stdh, uint32_t curh, uint32_t arrow) {
     CHECK(shot.v >= 0 && shot.v < 16 && shot.h >= 0 && shot.h < 16);
 }
 
+static void check_program_arrow(void) {
+    uint32_t arrow = RD32(LAYOUT_A5) - 108;
+    CHECK_EQ(RD16(arrow), 0x0000);
+    CHECK_EQ(RD16(arrow + 2), 0x4000);
+    CHECK_EQ(RD16(arrow + 32), 0xC000);
+    CHECK_EQ(RD16(arrow + 34), 0xE000);
+    CHECK_EQ(RD32(arrow + 64), 0x00010001);
+    for (int i = 0; i < 8; i++) CHECK_EQ(RD8(arrow + 68 + i), i % 2 ? 0xDD : 0x77);
+}
+
 static void test_cursors(void) {
     Point m = plat_mouse();
     CHECK_EQ(m.v, 300);
@@ -2249,6 +2260,14 @@ static void test_cursors(void) {
     CHECK(hot.v == 3 && hot.h == 5);
     r = rd_rect(LM_CrsrRect);
     CHECK(r.top == 297 && r.left == 395 && r.bottom == 313 && r.right == 411);
+
+    uint32_t program_arrow = RD32(LAYOUT_A5) - 108;
+    check_program_arrow();
+    call_trap(0xA851, 'V', "L", program_arrow);
+    r = rd_rect(LM_CrsrRect);
+    CHECK(r.top == 299 && r.left == 399 && r.bottom == 315 && r.right == 415);
+    CHECK(memcmp(mem + deref(RD32(LM_TheCrsr)), mem + deref(arrow), 68) == 0);
+    call_trap(0xA851, 'V', "L", cdata);
 
     uint32_t cc_hot = mm_new_handle(88);
     memset(mem + deref(cc_hot), 0, 88);
@@ -3485,6 +3504,9 @@ static void ppc_test_cursors(void) {
     CHECK_EQ(RD16(cp + 34), 0xE000u);
     Point hot = rd_pt(cp + 64);
     CHECK(hot.v == 1 && hot.h == 1);
+    check_program_arrow();
+    import_call("SetCursor", 'V', "L", RD32(LAYOUT_A5) - 108);
+    CHECK_EQ(RD16(deref(RD32(LM_TheCrsr)) + 32), 0xC000u);
     uint32_t arrow = import_call("GetCursor", 'L', "W", 128);
     CHECK(arrow != 0 && arrow != curh);
     CHECK_EQ(RD16(deref(arrow)), 0x0000u);
@@ -4553,6 +4575,34 @@ static void add_resource(uint32_t type, int id, const uint16_t *words, int n) {
     call_trap(0xA9AB, 'V', "LLWL", h, type, (uint32_t)id, name);
 }
 
+static void test_grayish_text_on_a_bitmap(void) {
+    enum { grayishTextOr = 49, ALTERNATE_PIXELS = 0xAA, INK_KEPT = 0xBA };
+    uint32_t pix = mm_new_ptr(8);
+    memset(mem + pix, 0, 8);
+    DrawCtx c = { .s = { .base = pix, .rowBytes = 1, .depth = 1, .bounds = mkrect(0, 0, 2, 8) }, .fg = 0, .bk = 0xFFFFFF };
+    for (int x = 0; x < 8; x++) ctx_put_bit(&c, x, 0, 1, grayishTextOr);
+    CHECK_EQ(RD8(pix), ALTERNATE_PIXELS);
+    WR8(pix, 0x30);
+    for (int x = 0; x < 8; x++) ctx_put_bit(&c, x, 0, 1, grayishTextOr);
+    CHECK_EQ(RD8(pix), INK_KEPT);
+    for (int x = 0; x < 8; x++) ctx_put_bit(&c, x, 0, 0, grayishTextOr);
+    CHECK_EQ(RD8(pix), INK_KEPT);
+    mm_dispose_ptr(pix);
+}
+
+static void test_grayish_text_in_colour(void) {
+    enum { grayishTextOr = 49, WHITE = 0xFFFFFF, RED = 0xDD0000 };
+    uint32_t pix = mm_new_ptr(16);
+    memset(mem + pix, 0xFF, 16);
+    DrawCtx c = { .s = { .base = pix, .rowBytes = 16, .depth = 32, .bounds = mkrect(0, 0, 1, 4) }, .fg = RED, .bk = WHITE };
+    for (int x = 0; x < 4; x++) ctx_put_bit(&c, x, 0, 1, grayishTextOr);
+    CHECK_EQ(RD32(pix) & WHITE, RED);
+    CHECK_EQ(RD32(pix + 4) & WHITE, WHITE);
+    CHECK_EQ(RD32(pix + 8) & WHITE, RED);
+    CHECK_EQ(RD32(pix + 12) & WHITE, WHITE);
+    mm_dispose_ptr(pix);
+}
+
 static void test_font_without_a_space(void) {
     enum { family = 500, fontID = 900 };
     /* first ' ', last '"', 5 wide, 4 high, ascent 3, one word a row; '!' and the symbol have ink */
@@ -4572,6 +4622,23 @@ static void test_font_without_a_space(void) {
     CHECK_EQ(s->gw['"'], 3);
     CHECK_EQ(s->width[' '], 4);
     CHECK_EQ(s->gw[' '], 0);
+}
+
+static void test_bold_text_looks_for_its_font_only_once(void) {
+    enum { family = 501, fontID = 901, bold = 1 };
+    static const uint8_t text[] = "boldface";
+    static const uint16_t font[] = {0x9000, 32, 32, 5, 0, 0, 5, 4, 10, 3, 1, 0, 1,
+                                    0xF800, 0xF800, 0xF800, 0xF800,
+                                    0, 2, 5,
+                                    0x0003, 0x0104};
+    uint16_t fond[30] = {0, family, 32, 32};
+    fond[27] = 12;
+    fond[29] = fontID;
+    int width = text_width(family, 12, bold, text, 8);
+    add_resource(FOURCC('F', 'O', 'N', 'T'), fontID, font, (int)(sizeof font / sizeof font[0]));
+    add_resource(FOURCC('F', 'O', 'N', 'D'), family, fond, 30);
+    CHECK_EQ(text_width(family, 12, bold, text, 8), width);
+    CHECK_EQ(text_width(family, 14, bold, text, 8), text_width(family, 14, 0, text, 8) + 8);
 }
 
 static void test_system_fonts_have_the_line_height_of_the_mac(void) {
@@ -4627,6 +4694,60 @@ static void test_picture_starts_in_black(void) {
     mm_dispose_ptr(rgb); mm_dispose_ptr(out); mm_dispose_ptr(rp);
 }
 
+typedef enum { NO_LENGTH, WORD_LENGTH, WORD_LENGTH_WITH_ITSELF, LONG_LENGTH } LengthField;
+
+static bool drawing_continues_after(uint32_t port, uint16_t opcode, LengthField length, int data_bytes) {
+    uint8_t store[512];
+    Buf b;
+    Rect frame = mkrect(0, 0, 8, 8);
+    uint32_t at = mm_new_ptr(8);
+    buf_init(&b, store, sizeof store);
+    buf_pict_begin(&b, frame, 1, 0x00480000u, 0x00480000u, frame);
+    buf_op(&b, opcode);
+    if (length == WORD_LENGTH) buf_u16(&b, (uint16_t)data_bytes);
+    if (length == WORD_LENGTH_WITH_ITSELF) buf_u16(&b, (uint16_t)(data_bytes + 2));
+    if (length == LONG_LENGTH) buf_u32(&b, (uint32_t)data_bytes);
+    for (int i = 0; i < data_bytes; i++) buf_u8(&b, i & 1 ? 0xFF : 0);
+    buf_op(&b, 0x0031);
+    buf_rect(&b, mkrect(2, 2, 6, 6));
+    uint32_t pic = buf_finish_pict(&b);
+    fill_port_rgb(port, 0xFFFFFF);
+    call_trap(0xA8F6, 'V', "LL", pic, put_rect(at, frame));
+    call_trap(0xA8F5, 'V', "L", pic);
+    mm_dispose_ptr(at);
+    return get_rgb_pixel(port, 3, 3) == 0;
+}
+
+static void test_reserved_picture_opcodes_are_skipped(void) {
+    static const struct { uint16_t first, last; LengthField length; int data_bytes; } reserved[] = {
+        { 0x0024, 0x0027, WORD_LENGTH, 6 }, { 0x002F, 0x002F, WORD_LENGTH, 6 }, { 0x0035, 0x0037, NO_LENGTH, 8 },
+        { 0x003D, 0x003F, NO_LENGTH, 0 }, { 0x0045, 0x0047, NO_LENGTH, 8 }, { 0x004D, 0x004F, NO_LENGTH, 0 },
+        { 0x0055, 0x0057, NO_LENGTH, 8 }, { 0x005D, 0x005F, NO_LENGTH, 0 }, { 0x0065, 0x0067, NO_LENGTH, 12 },
+        { 0x006D, 0x006F, NO_LENGTH, 4 }, { 0x0075, 0x0077, WORD_LENGTH_WITH_ITSELF, 12 },
+        { 0x007D, 0x007F, NO_LENGTH, 0 }, { 0x0085, 0x0087, WORD_LENGTH_WITH_ITSELF, 8 },
+        { 0x008D, 0x008F, NO_LENGTH, 0 }, { 0x0092, 0x0097, WORD_LENGTH, 6 }, { 0x009C, 0x009F, WORD_LENGTH, 6 },
+        { 0x00A2, 0x00AF, WORD_LENGTH, 6 }, { 0x00B0, 0x00CF, NO_LENGTH, 0 }, { 0x00D0, 0x00FE, LONG_LENGTH, 7 },
+        { 0x0100, 0x01FF, NO_LENGTH, 2 }, { 0x0200, 0x0200, NO_LENGTH, 4 }, { 0x0BFF, 0x0BFF, NO_LENGTH, 22 },
+        { 0x7F00, 0x7FFF, NO_LENGTH, 254 }, { 0x8000, 0x80FF, NO_LENGTH, 0 }, { 0x8100, 0x8100, LONG_LENGTH, 7 },
+        { 0xFFFF, 0xFFFF, LONG_LENGTH, 7 }
+    };
+    uint32_t out = mm_new_ptr(4), bounds = mm_new_ptr(8);
+    CHECK_EQ(new_gworld(out, 32, put_rect(bounds, mkrect(0, 0, 8, 8)), 0, 0, 0), 0);
+    uint32_t port = RD32(out);
+    set_gworld(port, qd_get_device_list());
+    for (size_t i = 0; i < sizeof reserved / sizeof reserved[0]; i++)
+        for (uint32_t opcode = reserved[i].first; opcode <= reserved[i].last; opcode++)
+            if (!drawing_continues_after(port, (uint16_t)opcode, reserved[i].length, reserved[i].data_bytes)) {
+                fprintf(stderr, "FAIL drawing stops at picture opcode %04X\n", opcode);
+                failures++;
+            }
+    for (uint16_t opcode = 0x0017; opcode <= 0x0019; opcode++)
+        CHECK(!drawing_continues_after(port, opcode, NO_LENGTH, 0));
+    dispose_gworld(port);
+    mm_dispose_ptr(bounds);
+    mm_dispose_ptr(out);
+}
+
 int main(void) {
     px_alloc_screen(LAYOUT_HEAP_START - LAYOUT_SCREEN_BASE);
     screen_w = 800;
@@ -4635,7 +4756,10 @@ int main(void) {
     rt_init(true, 1, NULL);
     uint32_t globals = mm_new_ptr(512) + 256;
     call_trap(0xA86E, 'V', "L", globals);
+    test_grayish_text_on_a_bitmap();
+    test_grayish_text_in_colour();
     test_font_without_a_space();
+    test_bold_text_looks_for_its_font_only_once();
     test_system_fonts_have_the_line_height_of_the_mac();
     test_rgb_colours_on_a_basic_port_become_classic_ones();
     test_1bit_transparent();
@@ -4647,6 +4771,7 @@ int main(void) {
     test_pict_indexed_packbits_default();
     test_pict_pixpat_packbits_default();
     test_picture_starts_in_black();
+    test_reserved_picture_opcodes_are_skipped();
     test_seed_bitmaps();
     test_seed_colour();
     test_std_traps();

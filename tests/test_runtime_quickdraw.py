@@ -46,6 +46,7 @@ class RuntimeQuickDrawTest(unittest.TestCase):
         r = subprocess.run([self.exe[cpu]], capture_output=True, text=True, timeout=120)
         self.assertEqual(r.returncode, 0, f"cpu={cpu}\nstdout:\n{r.stdout}\nstderr:\n{r.stderr}")
         self.assertIn("quickdraw tests: ok", r.stdout)
+        self.assertIn("PICT opcode 0017 has no documented size", r.stderr)
 
     def test_68k_quickdraw_runtime(self):
         self._run(0)

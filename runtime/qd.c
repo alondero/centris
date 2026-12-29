@@ -527,8 +527,12 @@ void ctx_put_bit(DrawCtx *c, int x, int y, int bit, int mode) {
     int dither = 0, hilite = 0;
     int m = decode_mode(mode, &dither, &hilite);
     (void)dither;
+    if (m == 49) {
+        if (!bit || ((x + y) & 1)) return;
+        m = 1;
+    }
     if (s->depth <= 1) {
-        if (hilite || m == 49) m = 2;
+        if (hilite) m = 2;
         else if (m >= 32 && m <= 39) m = arith_revert_1bit(m);
         if (m >= 8 && m <= 15) m -= 8;
         switch (m & 7) {
@@ -545,13 +549,6 @@ void ctx_put_bit(DrawCtx *c, int x, int y, int bit, int mode) {
     }
     if (hilite) {
         if (bit) swap_hilite(c, px, py);
-        return;
-    }
-    if (m == 49) {
-        if (bit && (((x + y) & 1) == 0)) {
-            uint32_t d = raw_to_rgb(s, surf_get_raw(s, px, py));
-            put_rgb_raw(c, px, py, source_mode_rgb(c, 1, c->fg, d));
-        }
         return;
     }
     if (m == 36) { if (bit && c->fg != c->bk) put_rgb_raw(c, px, py, c->fg); return; }
@@ -2349,7 +2346,6 @@ void qd_draw_picture(uint32_t pich, Rect dst) {
         }
         case 0x0015: if (p + 2 > end) goto done; p += 2; break; /* PnLocHFrac */
         case 0x0016: if (p + 2 > end) goto done; chExtra = (int16_t)RD16(p); p += 2; break;
-        case 0x0017: case 0x0018: case 0x0019: goto done;
         case 0x001A: if (p + 6 > end) goto done; c.fg = rgb_from_mac(p); p += 6; break;
         case 0x001B: if (p + 6 > end) goto done; c.bk = rgb_from_mac(p); p += 6; break;
         case 0x0020: {
@@ -2686,7 +2682,7 @@ void qd_draw_picture(uint32_t pich, Rect dst) {
                 break;
             }
             if (rt_trace_traps) rt_log("  unsupported PICT opcode %04X at offset %u", op, p - base - (v1 ? 1 : 2));
-            rt_warn_once("pictop", "unsupported PICT opcode %04X", op);
+            rt_warn_once("pictop", "PICT opcode %04X has no documented size: the rest of the picture is not drawn", op);
             goto done;
         }
         if (op == 0x001C) {
@@ -3340,6 +3336,8 @@ void qd_pict_text_word(int op, int value) { if (picrec_active) picrec_word(op, v
 void qd_pict_text_byte(int op, int value) { if (picrec_active) picrec_byte(op, value); }
 void qd_pict_text_long(int op, uint32_t value) { if (picrec_active) picrec_long(op, value); }
 
+#define ARROW_BELOW_THE_PORT 108u
+
 void t_InitGraf(uint32_t op) {
     (void)op;
     uint32_t g = pop_l();
@@ -3354,6 +3352,7 @@ void t_InitGraf(uint32_t op) {
         {0x77, 0xDD, 0x77, 0xDD, 0x77, 0xDD, 0x77, 0xDD}};
     for (int k = 0; k < 5; k++)
         for (int i = 0; i < 8; i++) WR8(g - 8 * (k + 1) + i, pats[k][i]);
+    qd_write_arrow_cursor(g - ARROW_BELOW_THE_PORT);
     qd_init_lowmem_colors();
     if (!(RD16(LM_HiliteRGB) | RD16(LM_HiliteRGB + 2) | RD16(LM_HiliteRGB + 4))) {
         WR16(LM_HiliteRGB, 0xFFFF);
@@ -6448,6 +6447,8 @@ void qd_dispose_screen_buffer(uint32_t pm) {
     }
 }
 
+enum { QD_OFFSCREEN_VERSION = 0x0130 };
+
 void t_QDExtensions(uint32_t op) {
     (void)op;
     int sel = D(0) & 0xFFFF;
@@ -6516,7 +6517,8 @@ void t_QDExtensions(uint32_t op) {
     case 0x13: { pop_l(); ret_bool(1); break; }
     case 0x16: { uint32_t pm = pop_l(); ret_bool(qd_pixmap_32bit(pm)); break; }
     case 0x17: { uint32_t port = pop_l(); ret_l(qd_gworld_pixmap(port)); break; }
-    default: rt_fatal("unsupported QDExtensions selector %X", D(0));
+    case 0x14: ret_l(QD_OFFSCREEN_VERSION); break;
+    default: rt_fatal("QDExtensions selector %08X: the size of its result is not known", D(0));
     }
 }
 
@@ -7470,7 +7472,10 @@ void t_Pack15(uint32_t op) {
         ret_w((uint16_t)qd_dispose_pict_info(id));
         break;
     }
-    default: rt_fatal("unsupported Pack15 selector %X", sel);
+    default:
+        rt_warn_once("Pack15", "Pack15 selector %04X is not implemented", sel);
+        A(7) += (sel >> 8) * 2;
+        ret_w((uint16_t)paramErr);
     }
 }
 
