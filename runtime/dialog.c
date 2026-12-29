@@ -29,6 +29,17 @@ static DlgInfo *dinfo(uint32_t w) {
 
 int dialog_is(uint32_t w) { return dinfo(w) != NULL; }
 
+static uint32_t modal_now;
+
+int dialog_runs_modally(uint32_t w) { return w && w == modal_now; }
+
+static uint32_t set_modal_now(uint32_t d) {
+    uint32_t before = modal_now;
+    modal_now = d;
+    wm_modal_dialog_changed();
+    return before;
+}
+
 static int item_count(uint32_t d) { return (int16_t)RD16(deref(RD32(d + D_ITEMS))) + 1; }
 
 static uint32_t item_at(uint32_t d, int item) {
@@ -87,7 +98,7 @@ static void edit_selection(uint32_t d, int *start, int *end) {
     if (te) te_selection(te, start, end);
 }
 
-void text_box(DrawCtx *c, Rect r, const uint8_t *s, int n, int font, int size, int face) {
+static void text_box(DrawCtx *c, Rect r, const uint8_t *s, int n, int font, int size, int face, int mode) {
     int asc, desc, wid, lead;
     font_info(font, size, face, &asc, &desc, &wid, &lead);
     int lh = asc + desc + lead, y = r.top + asc, w = r.right - r.left;
@@ -95,7 +106,7 @@ void text_box(DrawCtx *c, Rect r, const uint8_t *s, int n, int font, int size, i
     while (i < n && y - asc < r.bottom) {
         int line_end, next;
         text_wrap_line(font, size, face, s, i, n, w, &line_end, &next);
-        ctx_draw_text(c, r.left, y, s + i, line_end - i, font, size, face, 1);
+        ctx_draw_text(c, r.left, y, s + i, line_end - i, font, size, face, mode);
         i = next;
         y += lh;
     }
@@ -144,7 +155,8 @@ static void draw_item(uint32_t d, int i) {
         handle_text(h, raw, sizeof raw);
         param_subst(raw, txt, sizeof txt);
         erase_rect(d, &c, r);
-        text_box(&c, r, (const uint8_t *)txt, (int)strlen(txt), 0, 12, 0);
+        text_box(&c, r, (const uint8_t *)txt, (int)strlen(txt), (int16_t)RD16(d + PORT_TXFONT),
+                 (int16_t)RD16(d + PORT_TXSIZE), RD8(d + PORT_TXFACE), RD16(d + PORT_TXMODE));
         break;
     case editText: {
         int n = handle_text(h, txt, sizeof txt);
@@ -248,11 +260,11 @@ static void set_edit_field(uint32_t d, int item, int sel_all) {
 }
 
 static uint32_t new_dialog(uint32_t storage, Rect bounds, const char *title, int visible, int proc,
-                           uint32_t behind, int goaway, uint32_t refcon, uint32_t items) {
+                           uint32_t behind, int goaway, uint32_t refcon, uint32_t items, int color) {
     if (ndlgs >= MAXDLG) rt_fatal("too many dialogs");
     int owns = !storage;
     if (owns) storage = mm_new_ptr(D_SIZE);
-    uint32_t d = wm_new_window(storage, bounds, title, 0, proc, behind, goaway, refcon, 1);
+    uint32_t d = wm_new_window(storage, bounds, title, 0, proc, behind, goaway, refcon, color);
     WR16(d + W_KIND, 2);
     WR32(d + D_ITEMS, items);
     WR32(d + D_TEXTH, 0);
@@ -329,6 +341,7 @@ static void dispose_dialog(uint32_t d, int free_storage) {
     mm_dispose_handle(RD32(d + D_ITEMS));
     int owns = di->owns_storage;
     *di = dlgs[--ndlgs];
+    if (modal_now == d) modal_now = 0;
     wm_dispose(d, free_storage);
     if (free_storage && owns) mm_dispose_ptr(d);
 }
@@ -480,9 +493,7 @@ static void update_dialog_window(uint32_t w) {
     TRAP(0xA923);
 }
 
-static int modal_dialog(uint32_t filter, uint32_t item_ptr) {
-    uint32_t d = wm_front();
-    if (!dialog_is(d)) rt_fatal("ModalDialog with no front dialog");
+static int wait_for_item(uint32_t d, uint32_t filter, uint32_t item_ptr) {
     if (!ev_rec) ev_rec = sys_alloc(16);
     for (;;) {
         int got = ev_wait(0xFFFF & ~(1 << evKeyUp), ev_rec, 2);
@@ -650,11 +661,12 @@ void t_GetNewDialog(uint32_t op) {
     const uint8_t *di = rsrc_raw(FOURCC('D', 'I', 'T', 'L'), items_id, &ilen);
     if (!di) { ret_l(0); return; }
     uint32_t items = mm_new_handle_from(di, ilen);
-    ret_l(new_dialog(storage, b, t, vis, proc, behind, goaway, refcon, items));
+    uint32_t color_table_len;
+    int color = rsrc_raw(FOURCC('d', 'c', 't', 'b'), id, &color_table_len) != NULL;
+    ret_l(new_dialog(storage, b, t, vis, proc, behind, goaway, refcon, items, color));
 }
 
-void t_NewDialog(uint32_t op) {
-    (void)op;
+static void new_dialog_common(int color) {
     uint32_t items = pop_l(), refcon = pop_l();
     int goaway = pop_bool();
     uint32_t behind = pop_l();
@@ -665,8 +677,10 @@ void t_NewDialog(uint32_t op) {
     uint32_t storage = pop_l();
     char t[256];
     pstr_to_c(title, t, sizeof t);
-    ret_l(new_dialog(storage, b, t, vis, proc, behind, goaway, refcon, items));
+    ret_l(new_dialog(storage, b, t, vis, proc, behind, goaway, refcon, items, color));
 }
+void t_NewDialog(uint32_t op) { (void)op; new_dialog_common(0); }
+void t_NewCDialog(uint32_t op) { (void)op; new_dialog_common(1); }
 
 void t_CloseDialog(uint32_t op) { (void)op; dispose_dialog(pop_l(), 0); }
 void t_DisposeDialog(uint32_t op) { (void)op; dispose_dialog(pop_l(), 1); }
@@ -761,8 +775,11 @@ void t_SelIText(uint32_t op) {
 
 void t_ModalDialog(uint32_t op) {
     (void)op;
-    uint32_t item = pop_l(), filter = pop_l();
-    modal_dialog(filter, item);
+    uint32_t item = pop_l(), filter = pop_l(), d = wm_front();
+    if (!dialog_is(d)) rt_fatal("ModalDialog with no front dialog");
+    uint32_t outer = set_modal_now(d);
+    wait_for_item(d, filter, item);
+    set_modal_now(outer);
 }
 
 void t_DrawDialog(uint32_t op) { (void)op; dialog_draw(pop_l()); }
@@ -902,7 +919,7 @@ void dialog_register(void) {
     TB(0xA97B, t_InitDialogs);
     TB(0xA97C, t_GetNewDialog);
     TB(0xA97D, t_NewDialog);
-    TB(0xAA4B, t_NewDialog);
+    TB(0xAA4B, t_NewCDialog);
     TB(0xA982, t_CloseDialog);
     TB(0xA983, t_DisposeDialog);
     TB(0xA98B, t_ParamText);

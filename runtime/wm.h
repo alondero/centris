@@ -67,6 +67,7 @@ void ctl_draw_all(uint32_t w);
 void ctl_dispose_all(uint32_t w);
 
 int dialog_is(uint32_t w);
+int dialog_runs_modally(uint32_t w);
 void dialog_draw(uint32_t w);
 int dialog_draw_te(uint32_t te);
 uint32_t te_new_shared(uint32_t port, Rect box, uint32_t text);
@@ -80,7 +81,6 @@ int ev_popup_take_mouse_up(void);
 int ev_popup_take_mouse_down(void);
 int ev_popup_take_escape(void);
 
-void text_box(DrawCtx *c, Rect r, const uint8_t *s, int n, int font, int size, int face);
 
 uint32_t menu_load(int16_t id);
 int menu_popup_select(uint32_t m, Rect control, int cur);
@@ -110,6 +110,8 @@ void wm_screen_sync(void);
 void wm_debug_dump(FILE *f);
 void menu_debug_dump(FILE *f);
 
+static inline int wm_modal_frame(int proc) { return proc == 1 || proc == 2 || proc == 3 || proc == 5; }
+
 static inline int wm_borderless_panel(int proc, int go_away, const char *title) {
     return proc == 2 && !go_away && (!title || !title[0]);
 }
@@ -117,3 +119,4 @@ static inline int wm_borderless_panel(int proc, int go_away, const char *title) 
 extern int (*wm_main_rank_hook)(uint32_t w);
 extern int (*wm_fullscreen_hook)(uint32_t w);
 extern int wm_all_dialogs_modal;
+void wm_modal_dialog_changed(void);

@@ -228,6 +228,11 @@ uint32_t classic_color(int32_t c) {
     }
 }
 
+static uint32_t classic_color_by_high_bits(uint32_t rgb) {
+    static const uint16_t by_high_bits[8] = {33, 409, 341, 273, 205, 137, 69, 30};
+    return by_high_bits[(rgb >> 21 & 4) | (rgb >> 14 & 2) | (rgb >> 7 & 1)];
+}
+
 static void qd_init_screen(void);
 
 static uint32_t guest_addr(uint32_t a) {
@@ -3487,12 +3492,14 @@ void t_RGBForeColor(uint32_t op) {
     (void)op;
     uint32_t c = pop_l(), p = cur_port_checked();
     if (port_is_color(p)) memcpy(mem + p + CPORT_RGBFG, mem + c, 6);
+    else WR32(p + PORT_FGCOLOR, classic_color_by_high_bits(rgb_from_mac(c)));
     if (picrec_active && c) { picrec_op(0x001A); for (int i = 0; i < 6; i++) picrec_u8(RD8(c + (uint32_t)i)); }
 }
 void t_RGBBackColor(uint32_t op) {
     (void)op;
     uint32_t c = pop_l(), p = cur_port_checked();
     if (port_is_color(p)) memcpy(mem + p + CPORT_RGBBK, mem + c, 6);
+    else WR32(p + PORT_BKCOLOR, classic_color_by_high_bits(rgb_from_mac(c)));
     if (picrec_active && c) { picrec_op(0x001B); for (int i = 0; i < 6; i++) picrec_u8(RD8(c + (uint32_t)i)); }
 }
 void t_GetForeColor(uint32_t op) { (void)op; rgb_to_mac(port_fg(cur_port_checked()), pop_l()); }

@@ -429,6 +429,8 @@ typedef struct {
     SDL_Texture *caption;
     char caption_title[256];
     int caption_w, caption_active;
+    int frame_pending;
+    uint32_t shown_ms;
 } HostWin;
 
 static HostWin hosts[MAXHOST];   /* id = index + 1 */
@@ -1273,6 +1275,16 @@ static void create_app_icon_surface(void) {
                                                best->width * 4, rmask, gmask, bmask, amask);
 }
 
+static void keep_modal_frame_above_main(HostWin *hw) {
+#if SDL_VERSION_ATLEAST(2, 0, 5)
+    HostWin *mw = host(main_id);
+    if (stage.window || !hw->window || !mw || mw == hw || !wm_modal_frame(hw->proc)) return;
+    SDL_SetWindowModalFor(hw->window, mw->window);
+#else
+    (void)hw;
+#endif
+}
+
 int plat_win_create(uint32_t macw, int proc, int go_away, const char *title) {
     if (plat_headless) return 0;
     int id = 0;
@@ -1302,6 +1314,7 @@ int plat_win_create(uint32_t macw, int proc, int go_away, const char *title) {
     hw->renderer = SDL_CreateRenderer(hw->window, -1, SDL_RENDERER_ACCELERATED);
     if (!hw->renderer) hw->renderer = SDL_CreateRenderer(hw->window, -1, 0);
     if (!hw->renderer) rt_fatal("cannot create an SDL renderer: %s", SDL_GetError());
+    keep_modal_frame_above_main(hw);
     apply_style(hw);
     place(hw);
     return id;
@@ -1374,7 +1387,11 @@ void plat_win_show(int id, int show, int activate) {
     }
     syncing++;
     if (show) {
-        if (!hw->visible) SDL_ShowWindow(hw->window);
+        if (!hw->visible) {
+            SDL_ShowWindow(hw->window);
+            hw->frame_pending = 1;
+            hw->shown_ms = SDL_GetTicks();
+        }
         hw->visible = 1;
         if (activate) {
             SDL_RaiseWindow(hw->window);
@@ -1433,6 +1450,7 @@ void plat_win_set_main(int id) {
     for (int i = 0; i < MAXHOST; i++) {
         HostWin *hw = &hosts[i];
         if (!hw->window) continue;
+        keep_modal_frame_above_main(hw);
         place(hw);
         hw->dirty = 1;
     }
@@ -1634,6 +1652,24 @@ static int soft_keyboard_handles(const SDL_Event *ev) {
     return 0;
 }
 
+static void main_window_moved(HostWin *hw, int client_x, int client_y) {
+    if (host_id(hw) != main_id || hw->fullscreen || syncing || repositioning) return;
+    int x = client_x - hw->content.left * scale;
+    int y = client_y + (main_bar(hw) - hw->content.top) * scale;
+    if (x == screen_x && y == screen_y) return;
+    screen_x = x;
+    screen_y = y;
+    reposition_after_origin_change(hw);
+}
+
+enum { FRAME_SETTLE_MS = 500 };
+
+static void put_back_after_framing(HostWin *hw) {
+    if (host_id(hw) == main_id || !hw->frame_pending || syncing || repositioning) return;
+    hw->frame_pending = 0;
+    if (SDL_GetTicks() - hw->shown_ms < FRAME_SETTLE_MS) place(hw);
+}
+
 static void handle_sdl_event(const SDL_Event *ev) {
     if (stage.window && stage_handles(ev)) return;
     if (soft_keyboard_handles(ev)) return;
@@ -1654,6 +1690,10 @@ static void handle_sdl_event(const SDL_Event *ev) {
             break;
         case SDL_WINDOWEVENT_CLOSE:
             request_close(hw);
+            break;
+        case SDL_WINDOWEVENT_MOVED:
+            main_window_moved(hw, ev->window.data1, ev->window.data2);
+            put_back_after_framing(hw);
             break;
         case SDL_WINDOWEVENT_EXPOSED:
         case SDL_WINDOWEVENT_SHOWN:
@@ -1915,6 +1955,7 @@ void plat_init(bool headless, int sc) {
     }
     if (!headless) {
         SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "0");
+        SDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1");
         if (stage_requested_w > 0) stage_hints();
         if (!SDL_WasInit(SDL_INIT_VIDEO) && SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS) != 0)
             rt_fatal("SDL_Init failed: %s", SDL_GetError());
