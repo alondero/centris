@@ -66,6 +66,8 @@ DATA_SECTION = 1
 NO_SECTION = -1
 CODE_SECTION = 0
 ABSOLUTE_SECTION = -2
+REEXPORTED_IMPORT = -3
+VECTOR_SYMBOL = 2
 SYMBOL_CLASS_MASK = 0xF
 WEAK_LIBRARY = 0x40 << 24
 WEAK_SYMBOL = 0x80
@@ -150,7 +152,7 @@ class PEF:
             word, value, section = struct.unpack_from(">IIh", self.loader_data, symbols_at + 10 * i)
             name_at = self.loader_strings_offset + (word & 0xFFFFFF)
             name = self.loader_data[name_at:name_at + length].decode("latin-1")
-            if section not in (CODE_SECTION, DATA_SECTION, ABSOLUTE_SECTION):
+            if section not in (CODE_SECTION, DATA_SECTION, ABSOLUTE_SECTION, REEXPORTED_IMPORT):
                 raise ValueError(f"the exported symbol {name} is in section {section}, not the code or data section")
             out.append(Export(name, word >> 24 & SYMBOL_CLASS_MASK, section, value))
         return out

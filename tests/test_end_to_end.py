@@ -228,7 +228,7 @@ class PpcMemoryFragmentTest(unittest.TestCase):
 
     def test_termination_runs_once_for_each_connection(self):
         calls = re.findall(r"import \d+ (\w+)", self.ran.stderr)
-        self.assertEqual(calls.count("Button"), 2)
+        self.assertEqual(calls.count("Button"), 3)
         self.assertEqual(calls[-2:], ["ExitToShell", "Button"])
 
     def test_the_log_names_the_missing_configuration(self):

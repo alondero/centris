@@ -5,7 +5,7 @@ import struct
 from dataclasses import dataclass
 
 from ..formats import rsrc
-from ..formats.pef import CODE_SECTION, DATA_SECTION, PEF
+from ..formats.pef import CODE_SECTION, DATA_SECTION, PEF, REEXPORTED_IMPORT
 from ..gen import Writer, c_string, write_common
 from .analyze import Analysis
 from .emit import emit_function, fname
@@ -88,9 +88,13 @@ def _c_bytes(name):
 
 
 def _export_rows(fragment):
-    code_base = fragment.analysis.layout.CODE_BASE
+    an = fragment.analysis
     for e in fragment.exports:
-        value = e.value + (code_base if e.section == CODE_SECTION else 0)
+        value = e.value
+        if e.section == CODE_SECTION:
+            value += an.layout.CODE_BASE
+        elif e.section == REEXPORTED_IMPORT:
+            value = an.layout.IMP_BASE + (an.first_import + e.value) * 8
         in_data = "true" if e.section == DATA_SECTION else "false"
         yield f"    {{ {_c_bytes(e.name)}, 0x{value & 0xFFFFFFFF:08X}u, {in_data}, {e.symbol_class} }},"
 

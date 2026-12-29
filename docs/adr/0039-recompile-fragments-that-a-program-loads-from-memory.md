@@ -14,10 +14,10 @@ A project names the resource type in `[[ppc.fragment]]`. Its containers are reco
 - `_find_toc` (`centris/ppc/analyze.py`): A fragment may have no main and only export symbols, so the TOC pointer comes from the first transition vector that can be reached from outside. The program itself still needs a main.
 - `fragment_loaded_at` (`runtime/ppc_fragments.c`): The whole container must match, unlike a 68k module, whose data the program may change. Bytes after the last section are ignored.
 - `new_data` (`runtime/ppc_fragments.c`): Each new connection gets its own data in the heap, freed when the connection closes.
-- `connect` (`runtime/ppc_fragments.c`): Only a private copy (load flag 4) always makes a new connection. Otherwise an open connection to the same container at the same address is used again and counted; the find flag does not count it.
+- `connect` (`runtime/ppc_fragments.c`): A private copy (load flag 4) always makes a new connection, which no later load or find sees. Otherwise an open shared connection to the same container at the same address is used again and counted; the find flag does not count it.
 - `connect` (`runtime/ppc_fragments.c`): Bytes that match nothing give `cfragFragmentFormatErr` and one warning, not a stop, so that the program can take whatever path it has for a fragment that does not load. An initialisation routine that fails gives `cfragInitFunctionErr` for the same reason.
 - `ppc_close_all_connections` (`runtime/ppc_fragments.c`): When the program ends, the termination routines of open fragments run before the program's own.
-- `PEF.exports` (`centris/formats/pef.py`): Only read for loaded fragments, so an unusual export table cannot stop the build of a program that never needed it.
+- `PEF.exports` (`centris/formats/pef.py`): Only read for loaded fragments, so an export table it cannot read cannot stop the build of a program that never needed it. A re-exported import gives the address of the import itself.
 
 ## Consequences
 

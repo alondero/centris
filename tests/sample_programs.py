@@ -512,6 +512,7 @@ LOADABLE_LIBRARIES = (
 )
 LOADABLE_COUNTER = 100
 LOADABLE_DATA_SYMBOL = 1
+REEXPORTED_IMPORT = -3
 FRAGMENT_TYPE, UNDECLARED_TYPE = b"PFRG", b"OTHR"
 WORKING_FRAGMENT, FAILING_FRAGMENT = 128, 129
 REFERENCE_FRAGMENT, FIND_FRAGMENT, PRIVATE_FRAGMENT = 1, 2, 5
@@ -550,7 +551,8 @@ def loadable_fragment(init_result=0):
     data += struct.pack(">II", counter, LOADABLE_COUNTER)
     relocations = [relocate(RELOCATE_VECTORS, len(vectors)), relocate(RELOCATE_IMPORTS, len(slots)), relocate(RELOCATE_DATA)]
     exports = (ExportedSymbol("WeakAddress", FUNCTION_SYMBOL, TRANSITION_VECTOR_SIZE * vectors.index("exported")),
-               ExportedSymbol("Counter", LOADABLE_DATA_SYMBOL, counter))
+               ExportedSymbol("Counter", LOADABLE_DATA_SYMBOL, counter),
+               ExportedSymbol("Negate", FUNCTION_SYMBOL, slots.index("BitNot"), REEXPORTED_IMPORT))
     init_at, term_at = (TRANSITION_VECTOR_SIZE * vectors.index(name) for name in ("init", "term"))
     return pef(code, data, LOADABLE_LIBRARIES, relocations, 0, init_at, term_at, exports)
 
@@ -627,7 +629,7 @@ class _FragmentLoader:
         return pef(self.c.finish(), bytes(self.data), libraries, relocations)
 
 
-FORMAT_ERROR, NO_LIBRARY_ERROR, NO_SYMBOL_ERROR, CONNECTION_ERROR, INIT_ERROR = -2806, -2804, -2802, -2801, -2820
+FORMAT_ERROR, NO_LIBRARY_ERROR, NO_SYMBOL_ERROR, CONNECTION_ERROR, INIT_ERROR = -2806, -2804, -2802, -2801, -2821
 
 
 def ppc_fragment_loader_program():
@@ -636,7 +638,8 @@ def ppc_fragment_loader_program():
     working, failing = loadable_fragment(), loadable_fragment(init_result=7)
     size = len(working)
     p = _FragmentLoader()
-    first, first_main, second, second_main, again, again_main, message, address, kind = (p.variable() for _ in range(9))
+    first, first_main, second, second_main, shared, shared_main, again, again_main, message, address, kind = (
+        p.variable() for _ in range(11))
 
     p.c.mflr(0)
     p.c.stw(0, 8, 1)
@@ -654,24 +657,36 @@ def ppc_fragment_loader_program():
     p.load(FRAGMENT_TYPE, WORKING_FRAGMENT, size, PRIVATE_FRAGMENT, 0, second, second_main, message)
     p.call_vector(second_main, -1, LOADABLE_COUNTER + 1)
 
+    p.load(FRAGMENT_TYPE, WORKING_FRAGMENT, size, FIND_FRAGMENT, NO_LIBRARY_ERROR, shared, shared_main, message)
+    p.expected.append(size)
+    p.load(FRAGMENT_TYPE, WORKING_FRAGMENT, size, REFERENCE_FRAGMENT, 0, shared, shared_main, message)
+    p.call_vector(shared_main, -2, LOADABLE_COUNTER + 2)
     p.load(FRAGMENT_TYPE, WORKING_FRAGMENT, size, REFERENCE_FRAGMENT, 0, again, again_main, message)
-    p.call_vector(again_main, -5, LOADABLE_COUNTER + 15)
+    p.call_vector(again_main, -2, LOADABLE_COUNTER + 4)
+    p.load(FRAGMENT_TYPE, WORKING_FRAGMENT, size, FIND_FRAGMENT, 0, again, again_main, message)
+    p.call_vector(again_main, -2, LOADABLE_COUNTER + 6)
 
     p.find(first, "Counter", address, kind, 0)
     p.c.lwz(3, address, 2)
     p.c.lwz(3, 0, 3)
-    p.report(LOADABLE_COUNTER + 15)
+    p.report(LOADABLE_COUNTER + 10)
     p.report_variable(kind, LOADABLE_DATA_SYMBOL << 24)
     p.find(first, "WeakAddress", address, kind, 0)
     p.report_variable(kind, FUNCTION_SYMBOL << 24)
     p.call_vector(address, 1, 0)
+    p.find(first, "Negate", address, kind, 0)
+    p.expected.append(7)
+    p.call_vector(address, 7, ~7)
     p.find(first, "counter", address, kind, NO_SYMBOL_ERROR)
 
     p.close(second, 0)
     p.find(second, "Counter", address, kind, CONNECTION_ERROR)
     p.close(second, CONNECTION_ERROR)
-    p.close(again, 0)
-    p.call_vector(first_main, -5, LOADABLE_COUNTER + 20)
+    p.close(shared, 0)
+    p.call_vector(shared_main, -2, LOADABLE_COUNTER + 8)
+    p.close(shared, 0)
+    p.close(shared, CONNECTION_ERROR)
+    p.call_vector(first_main, -5, LOADABLE_COUNTER + 15)
 
     p.expected.append(len(failing))
     p.load(FRAGMENT_TYPE, FAILING_FRAGMENT, len(failing), REFERENCE_FRAGMENT, INIT_ERROR, second, second_main, message)

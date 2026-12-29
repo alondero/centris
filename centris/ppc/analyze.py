@@ -10,7 +10,7 @@ Addresses inside this module are offsets into the code section unless stated oth
 """
 import struct
 
-from ..formats.pef import DATA_SECTION, PEF
+from ..formats.pef import DATA_SECTION, PEF, VECTOR_SYMBOL
 from .decode import decode_section
 
 
@@ -19,6 +19,7 @@ class Analysis:
         """first_import numbers the container's imports among all of the program's. exports are symbols of
         this container that the program may look up."""
         self.pef = pef
+        self.first_import = first_import
         self.layout = layout
         self.code = self._patched(pef.section_bytes(0), patches)
         self.data = bytearray(pef.section_bytes(1))
@@ -70,7 +71,7 @@ class Analysis:
 
     def _find_toc(self, exports):
         """The TOC pointer in the first transition vector that something outside the container can reach."""
-        exported = [e.value for e in exports if e.section == DATA_SECTION]
+        exported = [e.value for e in exports if e.section == DATA_SECTION and e.symbol_class == VECTOR_SYMBOL]
         for vector in (self.pef.main_vector, self.pef.init_vector, self.pef.term_vector, *exported):
             if vector in self.code_reloc_offsets and vector + 4 in self.data_reloc_offsets:
                 return struct.unpack(">I", self.data[vector + 4:vector + 8])[0]

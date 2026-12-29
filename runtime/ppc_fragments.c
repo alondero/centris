@@ -7,7 +7,7 @@ enum {
     cfragNoLibraryErr = -2804,
     cfragFragmentFormatErr = -2806,
     cfragNoClientMemErr = -2810,
-    cfragInitFunctionErr = -2820,
+    cfragInitFunctionErr = -2821,
 };
 
 enum { FIND_EXISTING = 0x2, NEW_PRIVATE_COPY = 0x4 };
@@ -18,6 +18,7 @@ typedef struct {
     const MemoryFragment *fragment;
     uint32_t container, data;
     int references;
+    bool private_copy;
 } Connection;
 
 static Connection *connections;
@@ -37,9 +38,10 @@ static uint32_t new_connection_id(void) {
     return ++connection_count;
 }
 
-static uint32_t existing_connection_id(const MemoryFragment *fragment, uint32_t container) {
+static uint32_t shared_connection_id(const MemoryFragment *fragment, uint32_t container) {
     for (uint32_t i = 0; i < connection_count; i++)
-        if (connections[i].references && connections[i].fragment == fragment && connections[i].container == container)
+        if (connections[i].references && !connections[i].private_copy && connections[i].fragment == fragment &&
+            connections[i].container == container)
             return i + 1;
     return 0;
 }
@@ -67,11 +69,11 @@ static uint32_t new_data(const MemoryFragment *fragment) {
     return data;
 }
 
-static bool initialised(uint32_t id, uint32_t length, uint32_t name) {
+static int initialise(uint32_t id, uint32_t length, uint32_t name) {
     Connection c = connections[id - 1];
-    if (c.fragment->init_offset == NO_OFFSET) return true;
+    if (c.fragment->init_offset == NO_OFFSET) return noErr;
     uint32_t block = mm_new_ptr(INIT_BLOCK_SIZE);
-    if (!block) return false;
+    if (!block) return cfragNoClientMemErr;
     memset(mem + block, 0, INIT_BLOCK_SIZE);
     WR32(block + INIT_BLOCK_CONNECTION, id);
     WR32(block + INIT_BLOCK_LOCATOR_KIND, MEMORY_LOCATOR);
@@ -80,7 +82,7 @@ static bool initialised(uint32_t id, uint32_t length, uint32_t name) {
     WR32(block + INIT_BLOCK_FRAGMENT_NAME, name);
     bool accepted = (int16_t)guest_call(address_in(c.data, c.fragment->init_offset), 'W', "L", block) == noErr;
     mm_dispose_ptr(block);
-    return accepted;
+    return accepted ? noErr : cfragInitFunctionErr;
 }
 
 static int connect(uint32_t address, uint32_t length, uint32_t name, uint32_t flags, uint32_t *id) {
@@ -90,8 +92,9 @@ static int connect(uint32_t address, uint32_t length, uint32_t name, uint32_t fl
                      "resource they come from in a [[ppc.fragment]] of game.toml", length, address);
         return cfragFragmentFormatErr;
     }
-    if (!(flags & NEW_PRIVATE_COPY)) {
-        *id = existing_connection_id(fragment, address);
+    bool private_copy = flags & NEW_PRIVATE_COPY;
+    if (!private_copy) {
+        *id = shared_connection_id(fragment, address);
         if (*id && !(flags & FIND_EXISTING)) connections[*id - 1].references++;
         if (*id) return noErr;
         if (flags & FIND_EXISTING) return cfragNoLibraryErr;
@@ -99,11 +102,12 @@ static int connect(uint32_t address, uint32_t length, uint32_t name, uint32_t fl
     uint32_t data = new_data(fragment);
     if (!data) return cfragNoClientMemErr;
     *id = new_connection_id();
-    connections[*id - 1] = (Connection){ fragment, address, data, 1 };
-    if (initialised(*id, length, name)) return noErr;
+    connections[*id - 1] = (Connection){ fragment, address, data, 1, private_copy };
+    int error = initialise(*id, length, name);
+    if (!error) return noErr;
     connections[*id - 1].references = 0;
     mm_dispose_ptr(data);
-    return cfragInitFunctionErr;
+    return error;
 }
 
 static void terminate(Connection *connection) {

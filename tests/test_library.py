@@ -1335,7 +1335,7 @@ int main(void) {
         imports = len(LOADABLE_LIBRARIES[0].symbols)
         self.assertEqual(sorted(first.analysis.import_slots.values()), list(range(7, 7 + imports)))
         self.assertEqual(sorted(second.analysis.import_slots.values()), list(range(7 + imports, 7 + 2 * imports)))
-        self.assertEqual([(e.name, e.symbol_class) for e in first.exports], [("WeakAddress", 2), ("Counter", 1)])
+        self.assertEqual([(e.name, e.symbol_class) for e in first.exports], [("WeakAddress", 2), ("Counter", 1), ("Negate", 2)])
 
     def test_powerpc_fragment_ids_select_resources(self):
         from tests.sample_programs import loadable_fragment
@@ -1365,6 +1365,21 @@ int main(void) {
         container = loadable_fragment()
         self.assertEqual(PEF(container + b"padding").container, PEF(container).container)
         self.assertLessEqual(len(container) - len(PEF(container).container), 15)
+
+    def test_powerpc_exported_data_is_not_taken_for_a_transition_vector(self):
+        from tests.sample_programs import (
+            FUNCTION_SYMBOL,
+            LOADABLE_DATA_SYMBOL,
+            RELOCATE_VECTORS,
+            ExportedSymbol,
+            pef,
+            relocate,
+        )
+        callback_and_context, draw = struct.pack(">II", 0, 4), struct.pack(">II", 0, 0)
+        container = pef(struct.pack(">I", self.BLR), callback_and_context + draw, (), [relocate(RELOCATE_VECTORS, 2)], main=None,
+                        exports=[ExportedSymbol("Callback", LOADABLE_DATA_SYMBOL, 0), ExportedSymbol("Draw", FUNCTION_SYMBOL, 8)])
+        fragment, = self.load_fragments([(b"PFRG", 1, container)])
+        self.assertEqual(fragment.analysis.toc, 0)
 
     def test_powerpc_fragment_code_moves_the_areas_after_it(self):
         from tests.sample_programs import RELOCATE_VECTORS, pef, relocate
