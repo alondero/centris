@@ -620,6 +620,10 @@ static void test_system_imports(void) {
     uint32_t absent = CALL("NGetTrapAddress", UnimplementedTrap, ToolTrap);
     CHECK(CALL("NGetTrapAddress", WaitNextEventTrap, ToolTrap) != absent);
     CHECK_EQ(CALL("NGetTrapAddress", 0xAAFFu, ToolTrap), absent);
+    CHECK_EQ(CALL("GetToolTrapAddress", WaitNextEventTrap), CALL("GetToolboxTrapAddress", WaitNextEventTrap));
+    CHECK(CALL("GetToolTrapAddress", WaitNextEventTrap) != absent);
+    CHECK_EQ(CALL("GetToolTrapAddress", 0xAAFFu), absent);
+    CHECK_EQ(CALL("GetOSTrapAddress", 0xA0FFu), absent);
 
     CHECK_EQ(CALL("PostEvent", (uint32_t)evKeyDown, 0x1234u), 0);
     CHECK_EQ(CALL("GetOSEvent", 1u << evKeyDown, out), 1);
@@ -719,6 +723,22 @@ static void test_param_block_imports(void) {
     CHECK_EQ(received_words[1], 12);
 }
 #endif
+
+static uint32_t trap_table_address(uint32_t op, uint32_t trap) {
+    cpu.d[0] = trap;
+    TRAP(op);
+    return cpu.a[0];
+}
+
+static void test_absent_traps_share_one_address(void) {
+    enum { NGetToolTrap = 0xA746, NGetOSTrap = 0xA346, UnimplementedTrap = 0xA89F };
+    uint32_t absent = trap_table_address(NGetToolTrap, UnimplementedTrap);
+    CHECK_EQ(trap_table_address(NGetToolTrap, 0xAAFF), absent);
+    CHECK_EQ(trap_table_address(NGetOSTrap, 0xA0FF), absent);
+    CHECK(trap_table_address(NGetOSTrap, 0xA025) != absent);
+    CHECK(trap_table_address(NGetOSTrap, 0xA260) != absent);
+}
+
 static uint32_t new_named_resource(uint32_t type, int id, const char *name) {
     uint32_t h = mm_new_handle(4), pname = mm_new_ptr(64);
     c_to_pstr(name, pname);
@@ -830,6 +850,7 @@ int main(void) {
     test_dequeue_only_element();
     test_dequeue_while_walking();
     test_script_manager();
+    test_absent_traps_share_one_address();
     test_resource_size_reports_an_unknown_handle();
     test_insert_resource_names_into_a_menu();
     test_insert_more_resources_than_enable_flags();

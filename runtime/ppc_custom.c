@@ -28,7 +28,6 @@ extern void t_GetResource(uint32_t);
 extern void t_ClosePort(uint32_t);
 extern void t_CloseCPort(uint32_t);
 extern void t_GetDblTime(uint32_t);
-extern void t_GetToolTrapAddress(uint32_t);
 extern void t_Delay(uint32_t);
 extern void t_FlushEvents(uint32_t);
 extern void t_AddDrive(uint32_t);
@@ -334,6 +333,7 @@ static void trap_address(uint32_t table) {
 void ppc_custom_GetTrapAddress(void) { trap_address(0); }
 void ppc_custom_GetOSTrapAddress(void) { trap_address(TRAP_TABLE_NAMED); }
 void ppc_custom_GetToolboxTrapAddress(void) { trap_address(TRAP_TABLE_NAMED | TOOLBOX_TABLE); }
+void ppc_custom_GetToolTrapAddress(void) { ppc_custom_GetToolboxTrapAddress(); }
 void ppc_custom_NGetTrapAddress(void) {
     trap_address(TRAP_TABLE_NAMED | ((ppc.r[4] & 0xFF) ? TOOLBOX_TABLE : 0));
 }
@@ -685,10 +685,6 @@ void ppc_custom_GetIndPattern(void) {
 }
 void ppc_custom_Get1Resource(void) { ppc_bridge(t_GetResource, "LW", 'L'); }
 void ppc_custom_GetIntlResource(void) { ppc.r[3] = 0; }
-void ppc_custom_GetToolTrapAddress(void) {
-    (void)t_GetToolTrapAddress;
-    ppc.r[3] = 0x00FD0000u;
-}
 
 void ppc_custom_FSMakeFSSpec(void) {
     ppc.r[3] = (uint32_t)(int32_t)ppc_FSMakeFSSpec((int16_t)ppc.r[3], (int32_t)ppc.r[4], ppc.r[5], ppc.r[6]);

@@ -22,6 +22,8 @@ enum { accEvent = 64, accRun = 65, accCursor = 66, accMenu = 67, accUndo = 68 };
 
 #define FAKE_TB_BASE 0xFE0000u
 #define FAKE_OS_BASE 0xFD0000u
+#define HFS_TRAP_BIT 0x0200u
+#define UNIMPLEMENTED_TRAP 0xA89Fu
 
 void t_GetTrapAddress(uint32_t op) {
     uint32_t n = D(0) & 0xFFFF;
@@ -29,7 +31,10 @@ void t_GetTrapAddress(uint32_t op) {
     if (op & 0x0200) tool = (op & 0x0400) != 0;
     else tool = (n & 0x0800) || (n & 0x3FF) >= 0x50;
     uint32_t full = tool ? (0xA800 | (n & 0x3FF)) : (0xA000 | (n & 0xFF));
-    if (tool && !trap_is_registered(full)) full = 0xA89F;
+    if (!trap_is_registered(tool ? full : full | HFS_TRAP_BIT)) {
+        full = UNIMPLEMENTED_TRAP;
+        tool = 1;
+    }
     A(0) = tool ? FAKE_TB_BASE + 2 * (full & 0x3FF) : FAKE_OS_BASE + 2 * (full & 0xFF);
     D(0) = 0;
 }
