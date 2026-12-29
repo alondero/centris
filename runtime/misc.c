@@ -446,6 +446,20 @@ void t_GetCCursor(uint32_t op) {
     if (!d || len < 4) { ret_l(0); return; }
     ret_l(mm_new_handle_from(d, len));
 }
+static struct tm date_of_mac_seconds(uint32_t seconds) {
+    enum { SECONDS_A_DAY = 86400, FRIDAY = 5, FOUR_YEARS = 4 * 365 + 1, LEAP_YEAR = 366 };
+    static const uint8_t month_days[] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+    int days = (int)(seconds / SECONDS_A_DAY), rest = (int)(seconds % SECONDS_A_DAY);
+    int year = 4 + days / FOUR_YEARS * 4, day = days % FOUR_YEARS, leap = day < LEAP_YEAR, month = 0;
+    if (!leap) {
+        year += 1 + (day - LEAP_YEAR) / 365;
+        day = (day - LEAP_YEAR) % 365;
+    }
+    for (int length; day >= (length = month_days[month] + (month == 1 && leap)); month++) day -= length;
+    return (struct tm){ .tm_year = year, .tm_mon = month, .tm_mday = day + 1, .tm_hour = rest / 3600,
+                        .tm_min = rest / 60 % 60, .tm_sec = rest % 60, .tm_wday = (days + FRIDAY) % 7 };
+}
+
 void t_SetCCursor(uint32_t op) { (void)op; qd_cursor_set_ccursor(pop_l()); }
 void t_DisposeCCursor(uint32_t op) { (void)op; qd_cursor_dispose_ccursor(pop_l()); }
 void t_AllocCursor(uint32_t op) { (void)op; qd_cursor_alloc(); }
@@ -453,13 +467,7 @@ void t_DisposCCursor(uint32_t op) { t_DisposeCCursor(op); }
 
 void t_SecondsToDate(uint32_t op) {
     (void)op;
-    time_t t = (time_t)((int64_t)D(0) - 2082844800LL);
-    struct tm tmv;
-#ifdef _WIN32
-    gmtime_s(&tmv, &t);
-#else
-    gmtime_r(&t, &tmv);
-#endif
+    struct tm tmv = date_of_mac_seconds(D(0));
     uint32_t a = A(0);
     WR16(a, (uint16_t)(tmv.tm_year + 1900));
     WR16(a + 2, (uint16_t)(tmv.tm_mon + 1));
