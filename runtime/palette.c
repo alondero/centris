@@ -631,6 +631,45 @@ void t_Palette2CTab(uint32_t op) {
     }
     ctab_bump_seed(ctab);
 }
+enum { PALETTE_MANAGER_VERSION = 0x0202, PM_UPDATES_GIVEN = 0x8000, PM_UPDATES_BYTE_SHIFT = 8 };
+
+static int palette_device_index(int entry) {
+    uint32_t pal = palette_for_window(qd_port()), ct = qd_display_ctab();
+    uint16_t rgb[3];
+    if (pmap.valid && pmap.pal == pal && pmap.ctab == ct && entry >= 0 && entry < pmap.count &&
+        pmap.map[entry] >= 0) return pmap.map[entry];
+    if (!ct || !palette_ptr(ct) || !palette_entry(pal, entry, rgb)) return 0;
+    return ctab_nearest(ct, (int)ctab_entry_count(ct), rgb, 0, NULL);
+}
+
+static void palette_restore_device(void) {
+    uint32_t ct = qd_display_ctab();
+    if (!ct || !map_restore(ct)) return;
+    ctab_bump_seed(ct);
+    wm_palette_changed();
+}
+
+static void palette_resize(uint32_t pal, int entries) {
+    int old = palette_count(pal);
+    if (!palette_ptr(pal) || entries < 0 || entries > PAL_MAX_ENTRIES) return;
+    mm_set_handle_size(pal, (uint32_t)(16 + 16 * entries));
+    if (mm_handle_size(pal) != (uint32_t)(16 + 16 * entries)) return;
+    WR16(palette_ptr(pal), (uint16_t)entries);
+    if (entries > old) memset(mem + palette_entry_ptr(pal, old), 0, (size_t)(16 * (entries - old)));
+}
+
+static void palette_set_updates(uint32_t pal, int updates) {
+    if (!(updates & PM_UPDATES_GIVEN)) updates = PM_FG_UPDATES | (updates >> PM_UPDATES_BYTE_SHIFT ? PM_BK_UPDATES : 0);
+    for (int i = 0; i < n_win_palettes; i++)
+        if (win_palettes[i].palette == pal) win_palettes[i].updates = updates & (PM_BK_UPDATES | PM_FG_UPDATES);
+}
+
+static int palette_get_updates(uint32_t pal) {
+    for (int i = 0; i < n_win_palettes; i++)
+        if (win_palettes[i].palette == pal) return PM_UPDATES_GIVEN | win_palettes[i].updates;
+    return PM_UPDATES_GIVEN | PM_BK_UPDATES | PM_FG_UPDATES;
+}
+
 void t_PaletteDispatch(uint32_t op) {
     (void)op;
     uint32_t sel = D(0);
@@ -652,18 +691,33 @@ void t_PaletteDispatch(uint32_t op) {
         }
         return;
     }
+    switch (short_sel) {
+    case 0x0000: ret_l((uint32_t)palette_device_index(pop_w())); return;
+    case 0x0002: pop_l(); palette_restore_device(); return;
+    case 0x0003: {
+        int entries = pop_w();
+        palette_resize(pop_l(), entries);
+        return;
+    }
+    case 0x0015: ret_w(PALETTE_MANAGER_VERSION); return;
+    case 0x0616: {
+        int updates = pop_uw();
+        palette_set_updates(pop_l(), updates);
+        return;
+    }
+    case 0x0417: ret_w((uint16_t)palette_get_updates(pop_l())); return;
+    case 0x0013: case 0x0014: case 0x0A13: case 0x0A14: break;
+    default: rt_fatal("PaletteDispatch selector %08X: the size of its result is not known", sel);
+    }
     int new_flags = pop_w();
     int which_flags = pop_w();
     int new_depth = pop_w();
     uint32_t gdh = pop_l();
     int is_set = sel == 0x000A0013u || short_sel == 0x0A13u || short_sel == 0x0013u;
-    int is_has = sel == 0x000A0014u || short_sel == 0x0A14u || short_sel == 0x0014u;
     if (is_set)
         ret_w((uint16_t)qd_set_depth(gdh, new_depth, which_flags, new_flags));
-    else if (is_has)
-        ret_w((uint16_t)qd_has_depth(gdh, new_depth, which_flags, new_flags));
     else
-        rt_fatal("unsupported PaletteDispatch selector %08X", sel);
+        ret_w((uint16_t)qd_has_depth(gdh, new_depth, which_flags, new_flags));
 }
 
 void palette_register(void) {

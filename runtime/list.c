@@ -623,7 +623,7 @@ void t_Pack0(uint32_t op) {
     case 0x5C: l_setselect(); break;
     case 0x60: l_size(); break;
     case 0x64: l_update(); break;
-    default: rt_fatal("List Manager selector %04X not implemented", sel);
+    default: rt_fatal("List Manager selector %04X: the size of its arguments is not known", sel);
     }
 }
 

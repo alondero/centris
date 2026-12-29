@@ -4694,6 +4694,60 @@ static void test_picture_starts_in_black(void) {
     mm_dispose_ptr(rgb); mm_dispose_ptr(out); mm_dispose_ptr(rp);
 }
 
+typedef enum { NO_LENGTH, WORD_LENGTH, WORD_LENGTH_WITH_ITSELF, LONG_LENGTH } LengthField;
+
+static bool drawing_continues_after(uint32_t port, uint16_t opcode, LengthField length, int data_bytes) {
+    uint8_t store[512];
+    Buf b;
+    Rect frame = mkrect(0, 0, 8, 8);
+    uint32_t at = mm_new_ptr(8);
+    buf_init(&b, store, sizeof store);
+    buf_pict_begin(&b, frame, 1, 0x00480000u, 0x00480000u, frame);
+    buf_op(&b, opcode);
+    if (length == WORD_LENGTH) buf_u16(&b, (uint16_t)data_bytes);
+    if (length == WORD_LENGTH_WITH_ITSELF) buf_u16(&b, (uint16_t)(data_bytes + 2));
+    if (length == LONG_LENGTH) buf_u32(&b, (uint32_t)data_bytes);
+    for (int i = 0; i < data_bytes; i++) buf_u8(&b, i & 1 ? 0xFF : 0);
+    buf_op(&b, 0x0031);
+    buf_rect(&b, mkrect(2, 2, 6, 6));
+    uint32_t pic = buf_finish_pict(&b);
+    fill_port_rgb(port, 0xFFFFFF);
+    call_trap(0xA8F6, 'V', "LL", pic, put_rect(at, frame));
+    call_trap(0xA8F5, 'V', "L", pic);
+    mm_dispose_ptr(at);
+    return get_rgb_pixel(port, 3, 3) == 0;
+}
+
+static void test_reserved_picture_opcodes_are_skipped(void) {
+    static const struct { uint16_t first, last; LengthField length; int data_bytes; } reserved[] = {
+        { 0x0024, 0x0027, WORD_LENGTH, 6 }, { 0x002F, 0x002F, WORD_LENGTH, 6 }, { 0x0035, 0x0037, NO_LENGTH, 8 },
+        { 0x003D, 0x003F, NO_LENGTH, 0 }, { 0x0045, 0x0047, NO_LENGTH, 8 }, { 0x004D, 0x004F, NO_LENGTH, 0 },
+        { 0x0055, 0x0057, NO_LENGTH, 8 }, { 0x005D, 0x005F, NO_LENGTH, 0 }, { 0x0065, 0x0067, NO_LENGTH, 12 },
+        { 0x006D, 0x006F, NO_LENGTH, 4 }, { 0x0075, 0x0077, WORD_LENGTH_WITH_ITSELF, 12 },
+        { 0x007D, 0x007F, NO_LENGTH, 0 }, { 0x0085, 0x0087, WORD_LENGTH_WITH_ITSELF, 8 },
+        { 0x008D, 0x008F, NO_LENGTH, 0 }, { 0x0092, 0x0097, WORD_LENGTH, 6 }, { 0x009C, 0x009F, WORD_LENGTH, 6 },
+        { 0x00A2, 0x00AF, WORD_LENGTH, 6 }, { 0x00B0, 0x00CF, NO_LENGTH, 0 }, { 0x00D0, 0x00FE, LONG_LENGTH, 7 },
+        { 0x0100, 0x01FF, NO_LENGTH, 2 }, { 0x0200, 0x0200, NO_LENGTH, 4 }, { 0x0BFF, 0x0BFF, NO_LENGTH, 22 },
+        { 0x7F00, 0x7FFF, NO_LENGTH, 254 }, { 0x8000, 0x80FF, NO_LENGTH, 0 }, { 0x8100, 0x8100, LONG_LENGTH, 7 },
+        { 0xFFFF, 0xFFFF, LONG_LENGTH, 7 }
+    };
+    uint32_t out = mm_new_ptr(4), bounds = mm_new_ptr(8);
+    CHECK_EQ(new_gworld(out, 32, put_rect(bounds, mkrect(0, 0, 8, 8)), 0, 0, 0), 0);
+    uint32_t port = RD32(out);
+    set_gworld(port, qd_get_device_list());
+    for (size_t i = 0; i < sizeof reserved / sizeof reserved[0]; i++)
+        for (uint32_t opcode = reserved[i].first; opcode <= reserved[i].last; opcode++)
+            if (!drawing_continues_after(port, (uint16_t)opcode, reserved[i].length, reserved[i].data_bytes)) {
+                fprintf(stderr, "FAIL drawing stops at picture opcode %04X\n", opcode);
+                failures++;
+            }
+    for (uint16_t opcode = 0x0017; opcode <= 0x0019; opcode++)
+        CHECK(!drawing_continues_after(port, opcode, NO_LENGTH, 0));
+    dispose_gworld(port);
+    mm_dispose_ptr(bounds);
+    mm_dispose_ptr(out);
+}
+
 int main(void) {
     px_alloc_screen(LAYOUT_HEAP_START - LAYOUT_SCREEN_BASE);
     screen_w = 800;
@@ -4717,6 +4771,7 @@ int main(void) {
     test_pict_indexed_packbits_default();
     test_pict_pixpat_packbits_default();
     test_picture_starts_in_black();
+    test_reserved_picture_opcodes_are_skipped();
     test_seed_bitmaps();
     test_seed_colour();
     test_std_traps();

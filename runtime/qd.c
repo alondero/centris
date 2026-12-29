@@ -2344,7 +2344,6 @@ void qd_draw_picture(uint32_t pich, Rect dst) {
         }
         case 0x0015: if (p + 2 > end) goto done; p += 2; break; /* PnLocHFrac */
         case 0x0016: if (p + 2 > end) goto done; chExtra = (int16_t)RD16(p); p += 2; break;
-        case 0x0017: case 0x0018: case 0x0019: goto done;
         case 0x001A: if (p + 6 > end) goto done; c.fg = rgb_from_mac(p); p += 6; break;
         case 0x001B: if (p + 6 > end) goto done; c.bk = rgb_from_mac(p); p += 6; break;
         case 0x0020: {
@@ -2681,7 +2680,7 @@ void qd_draw_picture(uint32_t pich, Rect dst) {
                 break;
             }
             if (rt_trace_traps) rt_log("  unsupported PICT opcode %04X at offset %u", op, p - base - (v1 ? 1 : 2));
-            rt_warn_once("pictop", "unsupported PICT opcode %04X", op);
+            rt_warn_once("pictop", "PICT opcode %04X has no documented size: the rest of the picture is not drawn", op);
             goto done;
         }
         if (op == 0x001C) {
@@ -6431,6 +6430,8 @@ void qd_dispose_screen_buffer(uint32_t pm) {
     }
 }
 
+enum { QD_OFFSCREEN_VERSION = 0x0130 };
+
 void t_QDExtensions(uint32_t op) {
     (void)op;
     int sel = D(0) & 0xFFFF;
@@ -6499,7 +6500,8 @@ void t_QDExtensions(uint32_t op) {
     case 0x13: { pop_l(); ret_bool(1); break; }
     case 0x16: { uint32_t pm = pop_l(); ret_bool(qd_pixmap_32bit(pm)); break; }
     case 0x17: { uint32_t port = pop_l(); ret_l(qd_gworld_pixmap(port)); break; }
-    default: rt_fatal("unsupported QDExtensions selector %X", D(0));
+    case 0x14: ret_l(QD_OFFSCREEN_VERSION); break;
+    default: rt_fatal("QDExtensions selector %08X: the size of its result is not known", D(0));
     }
 }
 
@@ -7453,7 +7455,10 @@ void t_Pack15(uint32_t op) {
         ret_w((uint16_t)qd_dispose_pict_info(id));
         break;
     }
-    default: rt_fatal("unsupported Pack15 selector %X", sel);
+    default:
+        rt_warn_once("Pack15", "Pack15 selector %04X is not implemented", sel);
+        A(7) += (sel >> 8) * 2;
+        ret_w((uint16_t)paramErr);
     }
 }
 
