@@ -527,8 +527,12 @@ void ctx_put_bit(DrawCtx *c, int x, int y, int bit, int mode) {
     int dither = 0, hilite = 0;
     int m = decode_mode(mode, &dither, &hilite);
     (void)dither;
+    if (m == 49) {
+        if (!bit || ((x + y) & 1)) return;
+        m = 1;
+    }
     if (s->depth <= 1) {
-        if (hilite || m == 49) m = 2;
+        if (hilite) m = 2;
         else if (m >= 32 && m <= 39) m = arith_revert_1bit(m);
         if (m >= 8 && m <= 15) m -= 8;
         switch (m & 7) {
@@ -545,13 +549,6 @@ void ctx_put_bit(DrawCtx *c, int x, int y, int bit, int mode) {
     }
     if (hilite) {
         if (bit) swap_hilite(c, px, py);
-        return;
-    }
-    if (m == 49) {
-        if (bit && (((x + y) & 1) == 0)) {
-            uint32_t d = raw_to_rgb(s, surf_get_raw(s, px, py));
-            put_rgb_raw(c, px, py, source_mode_rgb(c, 1, c->fg, d));
-        }
         return;
     }
     if (m == 36) { if (bit && c->fg != c->bk) put_rgb_raw(c, px, py, c->fg); return; }
