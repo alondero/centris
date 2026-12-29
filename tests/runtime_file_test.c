@@ -1201,6 +1201,455 @@ static void test_application_file(void) {
     CHECK_EQ(call_pb(0xA011, pb, 0), 0);
 }
 
+enum { opHOpen = 0xA200, opClose = 0xA001, opRead = 0xA002, opWrite = 0xA003, opSetEOF = 0xA012,
+       opHCreate = 0xA208, opHDelete = 0xA209, opHRename = 0xA20B, opHGetVInfo = 0xA207 };
+enum { selCatMove = 0x05, selDirCreate = 0x06, selGetCatInfo = 0x09, selSetCatInfo = 0x0A, selSetVInfo = 0x0B,
+       selLockRange = 0x10, selUnlockRange = 0x11, selCreateFileID = 0x14, selDeleteFileID = 0x15,
+       selResolveFileID = 0x16, selCatSearch = 0x18, selGetVolParms = 0x30, selGetDirAccess = 0x32,
+       selSetDirAccess = 0x33, selVolMountInfoSize = 0x3F, selVolMountInfo = 0x40, selVolumeMount = 0x41 };
+enum { fromMark = 0, fromStart = 1, fromLEOF = 2 };
+enum { fsRdPerm = 1, fsWrPerm = 2, fsRdWrShPerm = 4 };
+enum { matchPartialName = 1, matchFullName = 2, matchAttributes = 4, matchFinderInfo = 8, matchFolderCount = 16,
+       matchDataLength = 32, matchPhysicalLength = 64, matchResourceLength = 128, matchCreationDate = 512,
+       matchParent = 8192, matchNegated = 16384 };
+#define SPEC_BYTES 70u
+
+static uint32_t cleared_pb(void) {
+    static uint32_t pb;
+    if (!pb) pb = new_buf(256);
+    memset(mem + pb, 0, 256);
+    return pb;
+}
+
+static uint32_t named_pb(uint32_t dir_id, const char *name) {
+    static uint32_t text;
+    if (!text) text = new_buf(256);
+    uint32_t pb = cleared_pb();
+    WR32(pb + 18, pstr_at(text, name));
+    WR16(pb + 22, (uint16_t)-1);
+    WR32(pb + 48, dir_id);
+    return pb;
+}
+
+static uint32_t make_folder(uint32_t parent, const char *name) {
+    uint32_t pb = named_pb(parent, name);
+    CHECK_EQ(call_fs(selDirCreate, pb), noErr);
+    return RD32(pb + 48);
+}
+
+static int16_t open_path(uint32_t dir_id, const char *name, int perm) {
+    uint32_t pb = named_pb(dir_id, name);
+    WR8(pb + 27, perm);
+    CHECK_EQ(call_pb(opHOpen, pb, 0), noErr);
+    return (int16_t)RD16(pb + 24);
+}
+
+static void close_path(int16_t ref) {
+    uint32_t pb = cleared_pb();
+    WR16(pb + 24, (uint16_t)ref);
+    CHECK_EQ(call_pb(opClose, pb, 0), noErr);
+}
+
+static uint32_t range_pb(int16_t ref, int mode, int32_t offset, int32_t count) {
+    uint32_t pb = cleared_pb();
+    WR16(pb + 24, (uint16_t)ref);
+    WR32(pb + 36, (uint32_t)count);
+    WR16(pb + 44, (uint16_t)mode);
+    WR32(pb + 46, (uint32_t)offset);
+    return pb;
+}
+
+static int16_t range_call(uint16_t selector, int16_t ref, int mode, int32_t offset, int32_t count) {
+    return call_fs(selector, range_pb(ref, mode, offset, count));
+}
+
+static int16_t transfer(uint32_t op, int16_t ref, int mode, int32_t offset, int32_t count, uint32_t buf,
+                        uint32_t *moved) {
+    uint32_t pb = range_pb(ref, mode, offset, count);
+    WR32(pb + 32, buf);
+    int16_t err = call_pb(op, pb, 0);
+    if (moved) *moved = RD32(pb + 40);
+    return err;
+}
+
+static void make_file(uint32_t dir_id, const char *name, const char *text) {
+    CHECK_EQ(call_pb(opHCreate, named_pb(dir_id, name), 0), noErr);
+    if (!*text) return;
+    uint32_t buf = new_buf(256);
+    int length = (int)strlen(text);
+    memcpy(mem + buf, text, (size_t)length);
+    int16_t ref = open_path(dir_id, name, fsWrPerm);
+    CHECK_EQ(transfer(opWrite, ref, fromStart, 0, length, buf, NULL), noErr);
+    close_path(ref);
+    mm_dispose_ptr(buf);
+}
+
+static void test_range_locks(void) {
+    uint32_t dir_id = make_folder(2, "Locks"), buf = new_buf(64), moved = 0;
+    make_file(dir_id, "Shared", "0123456789abcdefghij");
+    make_file(dir_id, "Other", "0123456789");
+    int16_t mine = open_path(dir_id, "Shared", fsRdWrShPerm);
+    int16_t theirs = open_path(dir_id, "Shared", fsRdWrShPerm);
+    int16_t other = open_path(dir_id, "Other", fsRdWrShPerm);
+
+    CHECK_EQ(range_call(selLockRange, 999, fromStart, 0, 4), rfNumErr);
+    CHECK_EQ(range_call(selLockRange, mine, fromStart, 0, -2), paramErr);
+    CHECK_EQ(range_call(selLockRange, mine, fromStart, 4, 4), noErr);
+    CHECK_EQ(range_call(selLockRange, mine, fromStart, 7, 4), afpRangeOverlap);
+    CHECK_EQ(range_call(selLockRange, theirs, fromStart, 7, 4), fLckdErr);
+    CHECK_EQ(range_call(selLockRange, theirs, fromStart, 8, 4), noErr);
+    CHECK_EQ(range_call(selLockRange, other, fromStart, 4, 4), noErr);
+
+    CHECK_EQ(transfer(opRead, mine, fromStart, 4, 4, buf, &moved), noErr);
+    CHECK_EQ(moved, 4u);
+    CHECK_EQ(transfer(opRead, theirs, fromStart, 0, 4, buf, NULL), noErr);
+    CHECK_EQ(transfer(opRead, theirs, fromStart, 0, 5, buf, &moved), fLckdErr);
+    CHECK_EQ(moved, 0u);
+    memcpy(mem + buf, "WXYZ", 4);
+    CHECK_EQ(transfer(opWrite, theirs, fromStart, 7, 4, buf, &moved), fLckdErr);
+    CHECK_EQ(moved, 0u);
+    CHECK_EQ(transfer(opWrite, mine, fromStart, 4, 4, buf, &moved), noErr);
+    CHECK_EQ(moved, 4u);
+
+    CHECK_EQ(range_call(selUnlockRange, mine, fromStart, 4, 3), afpRangeNotLocked);
+    CHECK_EQ(range_call(selUnlockRange, theirs, fromStart, 4, 4), afpRangeNotLocked);
+    CHECK_EQ(range_call(selUnlockRange, mine, fromStart, 4, 4), noErr);
+    CHECK_EQ(range_call(selUnlockRange, mine, fromStart, 4, 4), afpRangeNotLocked);
+    CHECK_EQ(transfer(opRead, theirs, fromStart, 4, 4, buf, NULL), noErr);
+    CHECK(!memcmp(mem + buf, "WXYZ", 4));
+
+    CHECK_EQ(range_call(selLockRange, mine, fromLEOF, 0, -1), noErr);
+    CHECK_EQ(transfer(opWrite, theirs, fromLEOF, 0, 4, buf, NULL), fLckdErr);
+    uint32_t pb = cleared_pb();
+    WR16(pb + 24, (uint16_t)theirs);
+    WR32(pb + 28, 40);
+    CHECK_EQ(call_pb(opSetEOF, pb, 0), fLckdErr);
+    CHECK_EQ(transfer(opWrite, mine, fromLEOF, 0, 4, buf, NULL), noErr);
+    close_path(mine);
+    CHECK_EQ(transfer(opWrite, theirs, fromLEOF, 0, 4, buf, NULL), noErr);
+
+    CHECK_EQ(transfer(opRead, other, fromStart, 0, 2, buf, NULL), noErr);
+    CHECK_EQ(range_call(selLockRange, other, fromMark, 0, 2), noErr);
+    CHECK_EQ(range_call(selUnlockRange, other, fromStart, 2, 2), noErr);
+    close_path(theirs);
+    close_path(other);
+    mm_dispose_ptr(buf);
+}
+
+static uint32_t file_id_pb(uint32_t id) {
+    uint32_t pb = named_pb(0, "");
+    WR32(pb + 54, id);
+    return pb;
+}
+
+static void check_file_id_target(uint32_t id, const char *name, uint32_t parent) {
+    char found[256];
+    uint32_t pb = file_id_pb(id);
+    CHECK_EQ(call_fs(selResolveFileID, pb), noErr);
+    pstr_to_c(RD32(pb + 18), found, sizeof found);
+    CHECK(!strcmp(found, name));
+    CHECK_EQ(RD32(pb + 48), parent);
+}
+
+static uint32_t folder_id(uint32_t parent, const char *name) {
+    uint32_t pb = named_pb(parent, name);
+    CHECK_EQ(call_fs(selGetCatInfo, pb), noErr);
+    return RD32(pb + 48);
+}
+
+static void test_file_id_references(const char *dir) {
+    uint32_t home = make_folder(2, "Ids"), inner = make_folder(home, "Inner");
+    make_file(home, "Tracked", "x");
+    make_file(home, "Second", "y");
+    uint32_t catalog_id = folder_id(home, "Tracked");
+    CHECK_EQ(call_fs(selResolveFileID, file_id_pb(catalog_id)), fidNotFoundErr);
+    CHECK_EQ(call_fs(selCreateFileID, named_pb(home, "Missing")), fnfErr);
+    CHECK_EQ(call_fs(selCreateFileID, named_pb(home, "Inner")), notAFileErr);
+    CHECK_EQ(call_fs(selResolveFileID, file_id_pb(inner)), notAFileErr);
+
+    uint32_t pb = named_pb(home, "Tracked");
+    CHECK_EQ(call_fs(selCreateFileID, pb), noErr);
+    uint32_t id = RD32(pb + 54);
+    CHECK(id != 0);
+    pb = named_pb(home, "Tracked");
+    CHECK_EQ(call_fs(selCreateFileID, pb), fidExists);
+    CHECK_EQ(RD32(pb + 54), id);
+    CHECK_EQ(folder_id(home, "Tracked"), id);
+    pb = named_pb(home, "Second");
+    CHECK_EQ(call_fs(selCreateFileID, pb), noErr);
+    uint32_t second = RD32(pb + 54);
+    CHECK(second != id);
+    check_file_id_target(id, "Tracked", home);
+
+    uint32_t newname = pstr_at(new_buf(64), "Renamed");
+    pb = named_pb(home, "Tracked");
+    WR32(pb + 28, newname);
+    CHECK_EQ(call_pb(opHRename, pb, 0), noErr);
+    check_file_id_target(id, "Renamed", home);
+    pb = named_pb(home, "Renamed");
+    WR32(pb + 36, inner);
+    CHECK_EQ(call_fs(selCatMove, pb), noErr);
+    check_file_id_target(id, "Renamed", inner);
+
+    char elsewhere[1024];
+    snprintf(elsewhere, sizeof elsewhere, "%s/Elsewhere", dir);
+    CHECK_EQ(plat_fs_mkdir(elsewhere), noErr);
+    plat_set_data_dir(elsewhere);
+    CHECK_EQ(call_fs(selResolveFileID, file_id_pb(id)), fidNotFoundErr);
+    plat_set_data_dir(dir);
+    pb = file_id_pb(id);
+    CHECK_EQ(call_fs(selResolveFileID, pb), noErr);
+    home = folder_id(2, "Ids");
+    inner = folder_id(home, "Inner");
+    check_file_id_target(id, "Renamed", inner);
+
+    CHECK_EQ(call_fs(selDeleteFileID, file_id_pb(id)), noErr);
+    CHECK_EQ(call_fs(selDeleteFileID, file_id_pb(id)), fidNotFoundErr);
+    CHECK_EQ(call_fs(selResolveFileID, file_id_pb(id)), fidNotFoundErr);
+    CHECK_EQ(call_pb(opHDelete, named_pb(home, "Second"), 0), noErr);
+    CHECK_EQ(call_fs(selResolveFileID, file_id_pb(second)), fidNotFoundErr);
+    pb = file_id_pb(id);
+    WR16(pb + 22, (uint16_t)-77);
+    CHECK_EQ(call_fs(selResolveFileID, pb), nsvErr);
+    mm_dispose_ptr(newname);
+}
+
+typedef struct {
+    uint32_t pb, low, high, matches, name;
+} Search;
+
+static Search new_search(uint32_t bits, int32_t limit) {
+    Search s = {new_buf(128), new_buf(128), new_buf(128), new_buf(400 * (int)SPEC_BYTES), new_buf(64)};
+    WR16(s.pb + 22, (uint16_t)-1);
+    WR32(s.pb + 24, s.matches);
+    WR32(s.pb + 28, (uint32_t)limit);
+    WR32(s.pb + 36, bits);
+    WR32(s.pb + 40, s.low);
+    WR32(s.pb + 44, s.high);
+    return s;
+}
+
+static void end_search(Search *s) {
+    mm_dispose_ptr(s->pb); mm_dispose_ptr(s->low); mm_dispose_ptr(s->high);
+    mm_dispose_ptr(s->matches); mm_dispose_ptr(s->name);
+}
+
+static void search_name(Search *s, const char *text) {
+    WR32(s->low + 18, pstr_at(s->name, text));
+}
+
+static void search_range(Search *s, uint32_t field, uint32_t low, uint32_t high) {
+    WR32(s->low + field, low);
+    WR32(s->high + field, high);
+}
+
+static int found_names(const Search *s, const char *expected) {
+    char all[8192] = "", one[256];
+    for (uint32_t i = 0; i < RD32(s->pb + 32); i++) {
+        pstr_to_c(s->matches + i * SPEC_BYTES + 6, one, sizeof one);
+        snprintf(all + strlen(all), sizeof all - strlen(all), "%s,", one);
+    }
+    if (strcmp(all, expected)) fprintf(stderr, "found %s expected %s\n", all, expected);
+    return !strcmp(all, expected);
+}
+
+static void test_catalog_search(void) {
+    uint32_t top = make_folder(2, "Search"), deep = make_folder(top, "SearchDeep");
+    make_file(top, "SearchAlpha", "12345");
+    make_file(deep, "SearchBeta", "1234567890");
+    make_file(deep, "Another", "123");
+    make_file(top, "SearchZero", "");
+    uint32_t pb = named_pb(deep, "SearchBeta");
+    CHECK_EQ(call_fs(selGetCatInfo, pb), noErr);
+    memcpy(mem + pb + 32, "GAMEabcd", 8);
+    WR32(pb + 48, deep);
+    WR32(pb + 72, 1000000u);
+    CHECK_EQ(call_fs(selSetCatInfo, pb), noErr);
+
+    Search s = new_search(matchPartialName, 100);
+    search_name(&s, "sEARCH");
+    CHECK_EQ(call_fs(selCatSearch, s.pb), eofErr);
+    CHECK(found_names(&s, "Search,SearchAlpha,SearchDeep,SearchZero,SearchBeta,"));
+    CHECK_EQ((int16_t)RD16(s.matches), -1);
+    CHECK_EQ(RD32(s.matches + 2), 2u);
+    CHECK_EQ(RD32(s.matches + 4 * SPEC_BYTES + 2), deep);
+
+    WR32(s.pb + 28, 2);
+    WR32(s.pb + 52, 0);
+    CHECK_EQ(call_fs(selCatSearch, s.pb), noErr);
+    CHECK(found_names(&s, "Search,SearchAlpha,"));
+    CHECK(RD32(s.pb + 52) != 0);
+    Search between = new_search(0, 1);
+    CHECK_EQ(call_fs(selCatSearch, between.pb), noErr);
+    CHECK_EQ(RD32(between.matches + 2), 1u);
+    CHECK(found_names(&between, "Macintosh HD,"));
+    end_search(&between);
+    CHECK_EQ(call_fs(selCatSearch, s.pb), noErr);
+    CHECK(found_names(&s, "SearchDeep,SearchZero,"));
+    CHECK_EQ(call_fs(selCatSearch, s.pb), eofErr);
+    CHECK(found_names(&s, "SearchBeta,"));
+    end_search(&s);
+
+    s = new_search(matchFullName, 100);
+    search_name(&s, "searchalpha");
+    CHECK_EQ(call_fs(selCatSearch, s.pb), eofErr);
+    CHECK(found_names(&s, "SearchAlpha,"));
+    end_search(&s);
+
+    s = new_search(matchPartialName, 100);
+    search_name(&s, ".macfinder");
+    CHECK_EQ(call_fs(selCatSearch, s.pb), eofErr);
+    CHECK_EQ(RD32(s.pb + 32), 0u);
+    end_search(&s);
+
+    s = new_search(matchPartialName | matchAttributes, 100);
+    search_name(&s, "Search");
+    WR8(s.low + 30, 0x10);
+    WR8(s.high + 30, 0x10);
+    CHECK_EQ(call_fs(selCatSearch, s.pb), eofErr);
+    CHECK(found_names(&s, "Search,SearchDeep,"));
+    end_search(&s);
+
+    s = new_search(matchPartialName | matchDataLength, 100);
+    search_name(&s, "Search");
+    search_range(&s, 54, 0, 5);
+    CHECK_EQ(call_fs(selCatSearch, s.pb), eofErr);
+    CHECK(found_names(&s, "SearchAlpha,SearchZero,"));
+    end_search(&s);
+
+    s = new_search(matchPartialName | matchPhysicalLength | matchResourceLength, 100);
+    search_name(&s, "Search");
+    search_range(&s, 58, 512, 512);
+    CHECK_EQ(call_fs(selCatSearch, s.pb), eofErr);
+    CHECK(found_names(&s, "SearchAlpha,SearchBeta,"));
+    end_search(&s);
+
+    s = new_search(matchFinderInfo | matchCreationDate, 100);
+    memcpy(mem + s.low + 32, "GAMEzzzz", 8);
+    memset(mem + s.high + 32, 0xFF, 4);
+    search_range(&s, 72, 999999u, 1000001u);
+    CHECK_EQ(call_fs(selCatSearch, s.pb), eofErr);
+    CHECK(found_names(&s, "SearchBeta,"));
+    end_search(&s);
+
+    s = new_search(matchParent, 100);
+    search_range(&s, 100, deep, deep);
+    CHECK_EQ(call_fs(selCatSearch, s.pb), eofErr);
+    CHECK(found_names(&s, "Another,SearchBeta,"));
+    end_search(&s);
+
+    s = new_search(matchPartialName | matchFolderCount, 100);
+    search_name(&s, "Search");
+    WR16(s.low + 52, 2);
+    WR16(s.high + 52, 2);
+    CHECK_EQ(call_fs(selCatSearch, s.pb), eofErr);
+    CHECK(found_names(&s, "SearchDeep,"));
+    end_search(&s);
+
+    s = new_search(0, 400);
+    CHECK_EQ(call_fs(selCatSearch, s.pb), eofErr);
+    uint32_t everything = RD32(s.pb + 32);
+    end_search(&s);
+    s = new_search(matchPartialName | matchNegated, 400);
+    search_name(&s, "Search");
+    CHECK_EQ(call_fs(selCatSearch, s.pb), eofErr);
+    CHECK_EQ(RD32(s.pb + 32), everything - 5);
+    WR16(s.pb + 22, (uint16_t)-77);
+    CHECK_EQ(call_fs(selCatSearch, s.pb), nsvErr);
+    end_search(&s);
+
+    s = new_search(matchPartialName, 100);
+    CHECK_EQ(call_fs(selCatSearch, s.pb), paramErr);
+    end_search(&s);
+}
+
+static void test_catalog_search_of_a_large_folder(const char *dir) {
+    uint32_t big = make_folder(2, "Big");
+    for (int i = 0; i < 300; i++) {
+        char path[1024];
+        snprintf(path, sizeof path, "%s/Big/entry%03d", dir, i);
+        FILE *f = fopen(path, "wb");
+        CHECK(f != NULL);
+        if (f) fclose(f);
+    }
+    Search s = new_search(matchParent, 400);
+    search_range(&s, 100, big, big);
+    CHECK_EQ(call_fs(selCatSearch, s.pb), eofErr);
+    CHECK_EQ(RD32(s.pb + 32), 300u);
+    end_search(&s);
+}
+
+static void test_volume_information(const char *dir) {
+    uint32_t name = new_buf(256), pb = cleared_pb();
+    WR32(pb + 18, name);
+    WR16(pb + 22, (uint16_t)-1);
+    CHECK_EQ(call_pb(opHGetVInfo, pb, 0), noErr);
+    WR32(pb + 30, 111111u);
+    WR32(pb + 34, 222222u);
+    WR16(pb + 38, 0x8000);
+    WR32(pb + 72, 333333u);
+    WR16(pb + 76, 7);
+    WR32(pb + 90, 0x01020304u);
+    WR32(pb + 118, 0x05060708u);
+    pstr_at(name, "Renamed HD");
+    CHECK_EQ(call_fs(selSetVInfo, pb), noErr);
+    pb = cleared_pb();
+    WR32(pb + 18, name);
+    WR16(pb + 22, (uint16_t)-1);
+    WR8(name, 0);
+    CHECK_EQ(call_pb(opHGetVInfo, pb, 0), noErr);
+    char shown[256];
+    pstr_to_c(name, shown, sizeof shown);
+    CHECK(!strcmp(shown, "Renamed HD"));
+    CHECK_EQ(RD32(pb + 30), 111111u);
+    CHECK_EQ(RD32(pb + 34), 222222u);
+    CHECK_EQ(RD16(pb + 38) & 0x8000u, 0x8000u);
+    CHECK_EQ(RD32(pb + 72), 333333u);
+    CHECK_EQ(RD16(pb + 76), 7u);
+    CHECK_EQ(RD32(pb + 90), 0x01020304u);
+    CHECK_EQ(RD32(pb + 118), 0x05060708u);
+
+    int16_t open_before = open_path(2, "PlainOpen", fsRdWrShPerm);
+    CHECK_EQ(transfer(opWrite, open_before, fromStart, 0, 1, name, NULL), vLckdErr);
+    close_path(open_before);
+    CHECK_EQ(call_pb(opHCreate, named_pb(2, "Refused"), 0), vLckdErr);
+    CHECK(!host_exists(dir, "Refused"));
+    CHECK_EQ(call_pb(opHDelete, named_pb(2, "PlainOpen"), 0), vLckdErr);
+    CHECK_EQ(call_fs(selDirCreate, named_pb(2, "Refused")), vLckdErr);
+    CHECK_EQ(call_fs(selSetCatInfo, named_pb(2, "PlainOpen")), vLckdErr);
+    CHECK_EQ(call_fs(selCreateFileID, named_pb(2, "PlainOpen")), vLckdErr);
+
+    pb = cleared_pb();
+    WR16(pb + 22, (uint16_t)-1);
+    WR32(pb + 18, pstr_at(name, "Macintosh HD"));
+    CHECK_EQ(call_fs(selSetVInfo, pb), noErr);
+    CHECK_EQ(call_pb(opHCreate, named_pb(2, "Allowed"), 0), noErr);
+    pb = cleared_pb();
+    WR16(pb + 22, (uint16_t)-77);
+    CHECK_EQ(call_fs(selSetVInfo, pb), nsvErr);
+    mm_dispose_ptr(name);
+}
+
+static void test_calls_a_local_volume_lacks(void) {
+    CHECK_EQ(call_fs(selGetDirAccess, named_pb(2, "")), paramErr);
+    CHECK_EQ(call_fs(selSetDirAccess, named_pb(2, "")), paramErr);
+    CHECK_EQ(call_fs(selGetDirAccess, named_pb(2, "NoSuchFolder")), fnfErr);
+    uint32_t buf = new_buf(64), pb = named_pb(0, "");
+    WR32(pb + 32, buf);
+    CHECK_EQ(call_fs(selVolMountInfoSize, pb), extFSErr);
+    CHECK_EQ(call_fs(selVolMountInfo, pb), extFSErr);
+    CHECK_EQ(call_fs(selVolumeMount, pb), extFSErr);
+    WR16(pb + 22, (uint16_t)-77);
+    CHECK_EQ(call_fs(selVolMountInfo, pb), nsvErr);
+
+    pb = named_pb(0, "");
+    WR32(pb + 32, buf);
+    WR32(pb + 36, 20);
+    CHECK_EQ(call_fs(selGetVolParms, pb), noErr);
+    CHECK_EQ(RD32(buf + 2), (1u << 6) | (1u << 7));
+    mm_dispose_ptr(buf);
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
         fprintf(stderr, "file tests: need a temporary directory\n");
@@ -1215,6 +1664,12 @@ int main(int argc, char **argv) {
     test_save_dialog_name();
     test_hfs_and_fsdispatch(argv[1]);
     test_highlevel_dispatch(argv[1]);
+    test_range_locks();
+    test_file_id_references(argv[1]);
+    test_catalog_search();
+    test_catalog_search_of_a_large_folder(argv[1]);
+    test_volume_information(argv[1]);
+    test_calls_a_local_volume_lacks();
 #if RT_CPU_PPC
     test_ppc_imports(argv[1]);
 #endif

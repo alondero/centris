@@ -76,8 +76,23 @@
 #define APP_REF 1
 #define MAXVOLS 8
 #define MAXWD 32
-#define MAXIDS 512
 #define MAXLIST 256
+#define MAX_RANGE_LOCKS 128
+#define MAX_CATALOG_ENTRIES 65535
+#define FIRST_FILE_ID_REFERENCE 0x01000000u
+#define VOLUME_SOFTWARE_LOCK 0x8000u
+
+enum { PERM_EXCLUSIVE_WRITE = 3, PERM_SHARED_WRITE = 4 };
+enum { IO_SRC_DIR_ID = 48, IO_FILE_ID = 54 };
+enum { CS_MATCHES = 24, CS_WANTED = 28, CS_FOUND = 32, CS_BITS = 36, CS_LOW = 40, CS_HIGH = 44,
+       CS_POSITION_STAMP = 52, CS_POSITION_INDEX = 56 };
+enum { MATCH_PARTIAL_NAME = 1, MATCH_FULL_NAME = 2, MATCH_ATTRIBUTES = 4, MATCH_FINDER_INFO = 8,
+       MATCH_FOLDER_COUNT = 16, MATCH_DATA_LENGTH = 32, MATCH_DATA_PHYSICAL = 64, MATCH_RSRC_LENGTH = 128,
+       MATCH_RSRC_PHYSICAL = 256, MATCH_CREATED = 512, MATCH_MODIFIED = 1024, MATCH_BACKED_UP = 2048,
+       MATCH_EXTENDED_FINDER_INFO = 4096, MATCH_PARENT = 8192, MATCH_NEGATED = 16384 };
+enum { ATTR_LOCKED = 0x01, ATTR_FOLDER = 0x10, SEARCHABLE_ATTRIBUTES = ATTR_LOCKED | ATTR_FOLDER };
+enum { FSSPEC_SIZE = 70, ROOT_PARENT_ID = 1, FOLDER_COUNT_FIELD = 52, FINDER_INFO_SIZE = 16 };
+enum { VOLUME_HAS_FILE_IDS = 1 << 6, VOLUME_HAS_CATSEARCH = 1 << 7 };
 
 typedef struct {
     int used;
@@ -87,6 +102,11 @@ typedef struct {
     char name[64];
     char root[RT_PATH_MAX];
     uint32_t crdate;
+    int software_locked;
+    uint32_t set_modified, host_modified_when_set;
+    uint32_t backed_up;
+    uint16_t sequence;
+    uint32_t finder_info[8];
 } Volume;
 
 typedef struct {
@@ -131,11 +151,35 @@ typedef struct {
     uint32_t cr, md;
     int has_cr, has_md;
     int locked;
+    uint32_t file_id_reference;
 } FileMeta;
+
+typedef struct {
+    int used;
+    int16_t ref;
+    int64_t start, end;
+} RangeLock;
+
+typedef struct {
+    char *path;
+    int is_dir;
+} CatalogEntry;
+
+typedef struct {
+    int volume;
+    uint32_t stamp;
+    int count, capacity;
+    CatalogEntry *entries;
+} Catalog;
 
 static Volume volumes[MAXVOLS];
 static WorkDir wds[MAXWD];
-static IdRec ids[MAXIDS];
+static IdRec *ids;
+static int id_capacity;
+static RangeLock range_locks[MAX_RANGE_LOCKS];
+static Catalog search_catalog;
+static uint32_t last_catalog_stamp;
+static uint32_t last_file_id_reference;
 static HostFile files[MAXFILES];
 static int env_ready;
 static char active_data_dir[RT_PATH_MAX];
@@ -249,6 +293,14 @@ static void put32p(uint8_t *p, uint32_t v) {
     p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v;
 }
 
+static int read_meta(const char *data_path, FileMeta *m);
+
+static void catalog_free(Catalog *c) {
+    for (int i = 0; i < c->count; i++) free(c->entries[i].path);
+    free(c->entries);
+    memset(c, 0, sizeof *c);
+}
+
 static void init_default_volume(void) {
     memset(volumes, 0, sizeof volumes);
     volumes[0].used = 1;
@@ -279,7 +331,10 @@ static void sync_env(void) {
                 files[i].used = 0;
             }
         memset(wds, 0, sizeof wds);
-        memset(ids, 0, sizeof ids);
+        if (ids) memset(ids, 0, sizeof *ids * (size_t)id_capacity);
+        memset(range_locks, 0, sizeof range_locks);
+        catalog_free(&search_catalog);
+        last_file_id_reference = 0;
         next_id = 16;
         init_default_volume();
         default_vref = -1;
@@ -340,22 +395,46 @@ static int resolve_vol_base(int16_t vref, int *vol_out, const char **base_out, u
     return noErr;
 }
 
+static IdRec *unused_id_record(void) {
+    for (int i = 0; i < id_capacity; i++)
+        if (!ids[i].used) return &ids[i];
+    int grown = id_capacity ? id_capacity * 2 : 64;
+    IdRec *bigger = (IdRec *)realloc(ids, sizeof *ids * (size_t)grown);
+    if (!bigger) return NULL;
+    memset(bigger + id_capacity, 0, sizeof *ids * (size_t)(grown - id_capacity));
+    ids = bigger;
+    IdRec *first_new = &ids[id_capacity];
+    id_capacity = grown;
+    return first_new;
+}
+
+static int id_in_use(int vol, uint32_t id) {
+    for (int i = 0; i < id_capacity; i++)
+        if (ids[i].used && ids[i].vol == vol && ids[i].id == id) return 1;
+    return 0;
+}
+
+static uint32_t stored_file_id(int vol, const char *path) {
+    FileMeta m;
+    read_meta(path, &m);
+    return m.file_id_reference && !id_in_use(vol, m.file_id_reference) ? m.file_id_reference : 0;
+}
+
 static uint32_t id_for_path(int vol, const char *path, int is_dir, int create) {
     const char *root = volume_root_path(vol);
     if (root && path_eq(path, root)) return 2;
-    for (int i = 0; i < MAXIDS; i++)
+    for (int i = 0; i < id_capacity; i++)
         if (ids[i].used && ids[i].vol == vol && path_eq(ids[i].path, path)) return ids[i].id;
     if (!create) return 0;
-    for (int i = 0; i < MAXIDS; i++) {
-        if (ids[i].used) continue;
-        ids[i].used = 1;
-        ids[i].vol = vol;
-        ids[i].id = next_id++;
-        ids[i].is_dir = is_dir;
-        snprintf(ids[i].path, sizeof ids[i].path, "%s", path);
-        return ids[i].id;
-    }
-    return 0;
+    uint32_t stored = is_dir ? 0 : stored_file_id(vol, path);
+    IdRec *rec = unused_id_record();
+    if (!rec) return 0;
+    rec->used = 1;
+    rec->vol = vol;
+    rec->id = stored ? stored : next_id++;
+    rec->is_dir = is_dir;
+    snprintf(rec->path, sizeof rec->path, "%s", path);
+    return rec->id;
 }
 
 static int path_for_id(int vol, uint32_t id, char *out, int max, int *is_dir) {
@@ -369,7 +448,7 @@ static int path_for_id(int vol, uint32_t id, char *out, int max, int *is_dir) {
         if (is_dir) *is_dir = 1;
         return 1;
     }
-    for (int i = 0; i < MAXIDS; i++) {
+    for (int i = 0; i < id_capacity; i++) {
         if (!ids[i].used || ids[i].vol != vol || ids[i].id != id) continue;
         PlatFsInfo st;
         if (plat_fs_stat(ids[i].path, &st) != noErr) return 0;
@@ -382,7 +461,7 @@ static int path_for_id(int vol, uint32_t id, char *out, int max, int *is_dir) {
 
 static void id_rename_prefix(int vol, const char *oldp, const char *newp) {
     size_t oldn = strlen(oldp);
-    for (int i = 0; i < MAXIDS; i++) {
+    for (int i = 0; i < id_capacity; i++) {
         if (!ids[i].used || ids[i].vol != vol) continue;
         if (path_has_prefix(ids[i].path, oldp)) {
             char tail[RT_PATH_MAX];
@@ -394,7 +473,7 @@ static void id_rename_prefix(int vol, const char *oldp, const char *newp) {
 }
 
 static void id_remove_prefix(int vol, const char *path) {
-    for (int i = 0; i < MAXIDS; i++) {
+    for (int i = 0; i < id_capacity; i++) {
         if (!ids[i].used || ids[i].vol != vol) continue;
         if (path_has_prefix(ids[i].path, path)) ids[i].used = 0;
     }
@@ -734,6 +813,7 @@ static int read_meta(const char *data_path, FileMeta *m) {
         m->has_md = m->md != 0;
     }
     if (got >= 25) m->locked = buf[24] != 0;
+    if (got >= 32) m->file_id_reference = be32p(buf + 28);
     return 1;
 }
 
@@ -746,10 +826,19 @@ static void write_meta(const char *data_path, const FileMeta *m) {
     put32p(buf + 16, m->has_cr ? m->cr : 0);
     put32p(buf + 20, m->has_md ? m->md : 0);
     buf[24] = m->locked ? 1 : 0;
+    put32p(buf + 28, m->file_id_reference);
     FILE *f = fopen(side, "wb");
     if (!f) return;
     fwrite(buf, 1, sizeof buf, f);
     fclose(f);
+}
+
+static int16_t volume_lock_error(int vol) { return volumes[vol].software_locked ? vLckdErr : noErr; }
+
+static int16_t store_meta(const char *data_path, const FileMeta *m) {
+    int16_t err = volume_lock_error(volume_for_host_dir(data_path));
+    if (err == noErr) write_meta(data_path, m);
+    return err;
 }
 
 static int get_meta(const char *path, FileMeta *m, PlatFsInfo *st_out) {
@@ -846,7 +935,9 @@ static HostFile *open_fork(int16_t vref, int32_t dirID, const char *name, int pe
     if (m.locked && writable) { if (err_out) *err_out = permErr; return NULL; }
     for (int i = 0; i < MAXFILES; i++) {
         if (!files[i].used || !path_eq(files[i].data_path, full) || files[i].is_rsrc != is_rsrc) continue;
-        if (perm == 3 || ((perm == 2 || perm == 4) && files[i].writable)) {
+        int both_shared = perm == PERM_SHARED_WRITE && files[i].perm == PERM_SHARED_WRITE;
+        if (perm == PERM_EXCLUSIVE_WRITE ||
+            ((perm == 2 || perm == PERM_SHARED_WRITE) && files[i].writable && !both_shared)) {
             if (ref_out) *ref_out = files[i].ref;
             if (err_out) *err_out = opWrErr;
             return NULL;
@@ -878,6 +969,7 @@ static HostFile *open_fork(int16_t vref, int32_t dirID, const char *name, int pe
         if (err_out) *err_out = tmfoErr;
         return NULL;
     }
+    if (fp && perm == PERM_SHARED_WRITE) setvbuf(fp, NULL, _IONBF, 0);
     HostFile *f = &files[slot];
     memset(f, 0, sizeof *f);
     f->used = 1;
@@ -898,8 +990,40 @@ static HostFile *open_fork(int16_t vref, int32_t dirID, const char *name, int pe
     return f;
 }
 
+static int shares_fork(const HostFile *f, int16_t ref) {
+    const HostFile *other = file_of(ref);
+    return other && !f->image && !other->image && other->is_rsrc == f->is_rsrc &&
+           path_eq(other->data_path, f->data_path);
+}
+
+static const RangeLock *overlapping_lock(const HostFile *f, int64_t start, int64_t end, int own) {
+    for (int i = 0; i < MAX_RANGE_LOCKS; i++) {
+        const RangeLock *l = &range_locks[i];
+        if (!l->used || start >= l->end || end <= l->start) continue;
+        if (own ? l->ref == f->ref : l->ref != f->ref && shares_fork(f, l->ref)) return l;
+    }
+    return NULL;
+}
+
+static int locked_by_another_path(const HostFile *f, int64_t start, int64_t length) {
+    return length > 0 && overlapping_lock(f, start, start + length, 0) != NULL;
+}
+
+static void release_range_locks(int16_t ref) {
+    for (int i = 0; i < MAX_RANGE_LOCKS; i++)
+        if (range_locks[i].ref == ref) range_locks[i].used = 0;
+}
+
+static void open_resource_sidecar_for_writing(HostFile *f) {
+    if (f->fp || !f->is_rsrc) return;
+    f->fp = fopen(f->rsrc_path, "r+b");
+    if (!f->fp) f->fp = fopen(f->rsrc_path, "w+b");
+    if (f->fp && f->perm == PERM_SHARED_WRITE) setvbuf(f->fp, NULL, _IONBF, 0);
+}
+
 static void close_fork(HostFile *f) {
     if (!f || f->image) return;
+    release_range_locks(f->ref);
     if (f->fp) fclose(f->fp);
     f->fp = NULL;
     f->used = 0;
@@ -958,6 +1082,8 @@ static long do_tell(HostFile *f) {
 
 static int16_t do_read(HostFile *f, uint32_t want, uint32_t buf, uint16_t mode, uint32_t *got_out) {
     if (!f) return rfNumErr;
+    *got_out = 0;
+    if (locked_by_another_path(f, do_tell(f), want)) return fLckdErr;
     stream_direction(f, 0);
     buf &= ADDR_MASK;
     uint32_t got = 0;
@@ -998,8 +1124,10 @@ static int16_t do_write(HostFile *f, uint32_t want, uint32_t buf, uint32_t *put_
     *put_out = 0;
     if (!f) return rfNumErr;
     if (!f->writable) return wrPermErr;
+    if (volume_lock_error(f->vol) != noErr) return vLckdErr;
+    if (locked_by_another_path(f, do_tell(f), want)) return fLckdErr;
     if (!f->fp && f->is_rsrc) {
-        f->fp = fopen(f->rsrc_path, "w+b");
+        open_resource_sidecar_for_writing(f);
         if (f->fp && f->pos) fseek(f->fp, f->pos, SEEK_SET);
     }
     if (!f->fp) return wrPermErr;
@@ -1028,10 +1156,11 @@ static int16_t do_set_eof(HostFile *f, int32_t size) {
     if (!f) return rfNumErr;
     if (!f->writable) return wrPermErr;
     if (size < 0) return paramErr;
-    if (!f->fp && f->is_rsrc) {
-        f->fp = fopen(f->rsrc_path, "w+b");
-        if (!f->fp) return ioErr;
-    }
+    if (volume_lock_error(f->vol) != noErr) return vLckdErr;
+    int32_t eof = 0;
+    if (do_get_eof(f, &eof) != noErr) return ioErr;
+    if (locked_by_another_path(f, size < eof ? size : eof, llabs((long long)size - eof))) return fLckdErr;
+    open_resource_sidecar_for_writing(f);
     if (!f->fp) return ioErr;
     long cur = ftell(f->fp);
     int err = plat_fs_chsize(f->fp, (uint64_t)size);
@@ -1043,6 +1172,105 @@ static int16_t do_get_fpos(HostFile *f, int32_t *posp) {
     if (!f) return rfNumErr;
     *posp = (int32_t)do_tell(f);
     return noErr;
+}
+
+static int16_t range_from_pb(HostFile *f, uint32_t pb, int64_t *start, int64_t *end) {
+    int32_t offset = (int32_t)RD32(pb + IO_POSOFFSET), count = (int32_t)RD32(pb + IO_REQCOUNT), eof = 0;
+    if (count == 0 || count < -1) return paramErr;
+    switch (RD16(pb + IO_POSMODE) & 3) {
+    case 0: *start = do_tell(f); break;
+    case 1: *start = offset; break;
+    case 2:
+        if (do_get_eof(f, &eof) != noErr) return ioErr;
+        *start = (int64_t)eof + offset;
+        break;
+    default: *start = (int64_t)do_tell(f) + offset; break;
+    }
+    if (*start < 0) return posErr;
+    *end = count == -1 ? (int64_t)INT32_MAX + 1 : *start + count;
+    return noErr;
+}
+
+static int16_t do_lock_range(uint32_t pb) {
+    HostFile *f = file_of((int16_t)RD16(pb + IO_REFNUM));
+    if (!f) return rfNumErr;
+    int64_t start = 0, end = 0;
+    int16_t err = range_from_pb(f, pb, &start, &end);
+    if (err != noErr) return err;
+    if (overlapping_lock(f, start, end, 0)) return fLckdErr;
+    if (overlapping_lock(f, start, end, 1)) return afpRangeOverlap;
+    for (int i = 0; i < MAX_RANGE_LOCKS; i++) {
+        if (range_locks[i].used) continue;
+        range_locks[i] = (RangeLock){1, f->ref, start, end};
+        return noErr;
+    }
+    return afpNoMoreLocks;
+}
+
+static int16_t do_unlock_range(uint32_t pb) {
+    HostFile *f = file_of((int16_t)RD16(pb + IO_REFNUM));
+    if (!f) return rfNumErr;
+    int64_t start = 0, end = 0;
+    int16_t err = range_from_pb(f, pb, &start, &end);
+    if (err != noErr) return err;
+    for (int i = 0; i < MAX_RANGE_LOCKS; i++) {
+        RangeLock *l = &range_locks[i];
+        if (!l->used || l->ref != f->ref || l->start != start || l->end != end) continue;
+        l->used = 0;
+        return noErr;
+    }
+    return afpRangeNotLocked;
+}
+
+static int catalog_append(Catalog *c, const char *path, int is_dir) {
+    if (c->count >= MAX_CATALOG_ENTRIES) return 0;
+    if (c->count == c->capacity) {
+        int grown = c->capacity ? c->capacity * 2 : 256;
+        CatalogEntry *bigger = (CatalogEntry *)realloc(c->entries, sizeof *bigger * (size_t)grown);
+        if (!bigger) return 0;
+        c->entries = bigger;
+        c->capacity = grown;
+    }
+    size_t size = strlen(path) + 1;
+    char *copy = (char *)malloc(size);
+    if (!copy) return 0;
+    memcpy(copy, path, size);
+    c->entries[c->count++] = (CatalogEntry){copy, is_dir};
+    return 1;
+}
+
+typedef struct {
+    Catalog *catalog;
+    const char *folder;
+} CatalogFolder;
+
+static int catalog_cb(const char *name, int is_dir, void *ctxv) {
+    CatalogFolder *ctx = (CatalogFolder *)ctxv;
+    if (is_sidecar_name(name) || strlen(ctx->folder) + strlen(name) + 2 > RT_PATH_MAX) return 0;
+    char path[RT_PATH_MAX];
+    path_join(ctx->folder, name, path, sizeof path);
+    return !catalog_append(ctx->catalog, path, is_dir);
+}
+
+static int compare_catalog_names(const void *a, const void *b) {
+    const char *x = rt_path_base(((const CatalogEntry *)a)->path);
+    const char *y = rt_path_base(((const CatalogEntry *)b)->path);
+    int c = rt_stricmp(x, y);
+    return c ? c : strcmp(x, y);
+}
+
+static void catalog_build(Catalog *c, int vol) {
+    catalog_free(c);
+    c->volume = vol;
+    const char *root = volume_root_path(vol);
+    if (!root || !catalog_append(c, root, 1)) return;
+    for (int i = 0; i < c->count; i++) {
+        if (!c->entries[i].is_dir) continue;
+        int first = c->count;
+        CatalogFolder ctx = {c, c->entries[i].path};
+        plat_fs_read_dir(ctx.folder, catalog_cb, &ctx);
+        qsort(c->entries + first, (size_t)(c->count - first), sizeof *c->entries, compare_catalog_names);
+    }
 }
 
 typedef struct {
@@ -1218,6 +1446,7 @@ static int16_t do_create_file(int16_t vref, int32_t dirID, const char *name, con
                             leaf, sizeof leaf, &exists, &vol, NULL);
     if (err != noErr) return (int16_t)err;
     if (exists) return dupFNErr;
+    if (volume_lock_error(vol) != noErr) return vLckdErr;
     FILE *f = fopen(full, "wb");
     if (!f) return (int16_t)err_from_errno(errno);
     fclose(f);
@@ -1251,6 +1480,7 @@ static int16_t do_create_dir(int16_t vref, int32_t dirID, const char *name, uint
                             leaf, sizeof leaf, &exists, &vol, NULL);
     if (err != noErr) return (int16_t)err;
     if (exists) return dupFNErr;
+    if (volume_lock_error(vol) != noErr) return vLckdErr;
     int merr = plat_fs_mkdir(full);
     if (merr != noErr) return (int16_t)merr;
     FileMeta m;
@@ -1277,6 +1507,7 @@ static int16_t do_delete(int16_t vref, int32_t dirID, const char *name) {
                             leaf, sizeof leaf, &exists, &vol, NULL);
     if (err != noErr) return (int16_t)err;
     if (!exists) return fnfErr;
+    if (volume_lock_error(vol) != noErr) return vLckdErr;
     PlatFsInfo st;
     if (plat_fs_stat(full, &st) != noErr) return fnfErr;
     FileMeta m;
@@ -1386,6 +1617,7 @@ static int16_t do_rename(int16_t vref, int32_t dirID, const char *oldname, const
         snprintf(volumes[vi].name, sizeof volumes[vi].name, "%.63s", newleaf);
         return noErr;
     }
+    if (volume_lock_error(vol) != noErr) return vLckdErr;
     PlatFsInfo st;
     if (plat_fs_stat(full, &st) != noErr) return fnfErr;
     FileMeta m;
@@ -1430,6 +1662,7 @@ static int16_t do_catmove(int16_t vref, int32_t dirID, const char *oldname, int3
     clean_component(newleaf, newleaf, sizeof newleaf);
     if (!newleaf[0]) return bdNamErr;
     if (path_eq(parent, newparent)) return do_rename(vref, dirID, oldname, newleaf);
+    if (volume_lock_error(vol) != noErr) return vLckdErr;
     PlatFsInfo st;
     if (plat_fs_stat(full, &st) != noErr) return fnfErr;
     FileMeta m;
@@ -1460,6 +1693,7 @@ static int16_t do_exchange_files(int16_t vref, int32_t dirID1, const char *n1,
     if (err2) return (int16_t)err2;
     if (!x1 || !x2) return fnfErr;
     if (v1 != v2) return -1303; /* diffVolErr */
+    if (volume_lock_error(v1) != noErr) return vLckdErr;
     if (path_eq(a, b)) return noErr;
     if (any_open(a, NULL, NULL, NULL) || any_open(b, NULL, NULL, NULL)) return fBsyErr;
     char tmp[RT_PATH_MAX], rs1[RT_PATH_MAX + 64], rs2[RT_PATH_MAX + 64];
@@ -1500,8 +1734,9 @@ static void fill_volume_info(uint32_t pb, int hfs, int vi) {
         if (volumes[i].used && volumes[i].mounted) volindex++;
     WR16(pb + IO_VOLINDEX, (uint16_t)volindex);
     WR32(pb + IO_VOLCRDATE, volumes[vi].crdate ? volumes[vi].crdate : st.crdate);
-    WR32(pb + IO_VOLLSMOD, st.mddate);
-    uint16_t atrb = 0;
+    const Volume *v = &volumes[vi];
+    WR32(pb + IO_VOLLSMOD, v->set_modified && v->host_modified_when_set == st.mddate ? v->set_modified : st.mddate);
+    uint16_t atrb = v->software_locked ? VOLUME_SOFTWARE_LOCK : 0;
     if (volumes[vi].ref == default_vref || (default_vref == -1 && volumes[vi].is_default)) atrb |= 0x20;
     for (int i = 0; i < MAXFILES; i++)
         if (files[i].used && files[i].vol == vi) { atrb |= 0x40; break; }
@@ -1520,12 +1755,12 @@ static void fill_volume_info(uint32_t pb, int hfs, int vi) {
         WR16(pb + IO_VOLDRVINFO, 0);
         WR16(pb + IO_VOLDREFNUM, 0);
         WR16(pb + IO_VOLFSID, 0);
-        WR32(pb + IO_VOLBKUP, 0);
-        WR16(pb + IO_VOLSEQNUM, 0);
+        WR32(pb + IO_VOLBKUP, v->backed_up);
+        WR16(pb + IO_VOLSEQNUM, v->sequence);
         WR32(pb + IO_VOLWRCNT, 0);
         WR32(pb + IO_VOLFILCNT, 0);
         WR32(pb + IO_VOLDIRCNT, 0);
-        for (int i = 0; i < 8; i++) WR32(pb + IO_VOLFNDRINFO + (uint32_t)i * 4, 0);
+        for (int i = 0; i < 8; i++) WR32(pb + IO_VOLFNDRINFO + (uint32_t)i * 4, v->finder_info[i]);
     }
 }
 
@@ -1722,8 +1957,7 @@ static int16_t set_meta_info_for(const char *full, const uint8_t info[16], int s
         if (cr) { m.cr = cr; m.has_cr = 1; }
         if (md) { m.md = md; m.has_md = 1; }
     }
-    write_meta(full, &m);
-    return noErr;
+    return store_meta(full, &m);
 }
 
 void t_SetFileInfo(uint32_t op) {
@@ -2016,8 +2250,7 @@ void t_SetFilLock(uint32_t op) {
     FileMeta m;
     get_meta(full, &m, NULL);
     m.locked = 1;
-    write_meta(full, &m);
-    finish_pb(pb, noErr);
+    finish_pb(pb, store_meta(full, &m));
 }
 
 void t_RstFilLock(uint32_t op) {
@@ -2035,8 +2268,7 @@ void t_RstFilLock(uint32_t op) {
     FileMeta m;
     get_meta(full, &m, NULL);
     m.locked = 0;
-    write_meta(full, &m);
-    finish_pb(pb, noErr);
+    finish_pb(pb, store_meta(full, &m));
 }
 
 void t_SetFilType(uint32_t op) {
@@ -2055,8 +2287,7 @@ void t_SetFilType(uint32_t op) {
     get_meta(full, &m, NULL);
     uint32_t type = RD32(pb + IO_MISC);
     if (type) put32p(m.info, type);
-    write_meta(full, &m);
-    finish_pb(pb, noErr);
+    finish_pb(pb, store_meta(full, &m));
 }
 
 static void hfs_common_open(uint32_t pb, int fork) {
@@ -2178,8 +2409,7 @@ static void set_flock_common(uint32_t pb, int locked) {
     FileMeta m;
     get_meta(full, &m, NULL);
     m.locked = locked;
-    write_meta(full, &m);
-    finish_pb(pb, noErr);
+    finish_pb(pb, store_meta(full, &m));
 }
 
 void t_HSetFLock(uint32_t op) { (void)op; sync_env(); set_flock_common(A(0), 1); }
@@ -2536,8 +2766,7 @@ static void pb_set_cat_info(uint32_t pb) {
     uint32_t cr = RD32(pb + IO_FLCRDAT), md = RD32(pb + IO_FLMDDAT);
     if (cr) { m.cr = cr; m.has_cr = 1; }
     if (md) { m.md = md; m.has_md = 1; }
-    write_meta(full, &m);
-    finish_pb(pb, noErr);
+    finish_pb(pb, store_meta(full, &m));
 }
 
 static void pb_dir_create(uint32_t pb) {
@@ -2564,7 +2793,7 @@ static void pb_get_vol_parms(uint32_t pb) {
     uint32_t req = RD32(pb + IO_REQCOUNT);
     if (!buf || req < 6) { finish_pb(pb, paramErr); return; }
     WR16(buf, 1);
-    WR32(buf + 2, 0);
+    WR32(buf + 2, VOLUME_HAS_FILE_IDS | VOLUME_HAS_CATSEARCH);
     if (req >= 20) {
         WR32(buf + 6, 0);
         WR32(buf + 10, 0);
@@ -2576,6 +2805,257 @@ static void pb_get_vol_parms(uint32_t pb) {
         WR32(pb + IO_ACTCOUNT, req);
     }
     finish_pb(pb, noErr);
+}
+
+static void set_volume_info(uint32_t pb) {
+    int vi = 0;
+    int err = resolve_vol_base((int16_t)RD16(pb + IO_VREFNUM), &vi, NULL, NULL);
+    if (err != noErr) { finish_pb(pb, (int16_t)err); return; }
+    char name[256];
+    pstr_to_c(RD32(pb + IO_NAMEPTR), name, sizeof name);
+    size_t length = strlen(name);
+    if (length && name[length - 1] == ':') name[--length] = 0;
+    if (strchr(name, ':')) { finish_pb(pb, bdNamErr); return; }
+    int same_name = volume_find_name(name);
+    if (same_name >= 0 && same_name != vi) { finish_pb(pb, dupFNErr); return; }
+    Volume *v = &volumes[vi];
+    if (name[0]) snprintf(v->name, sizeof v->name, "%.63s", name);
+    PlatFsInfo st;
+    memset(&st, 0, sizeof st);
+    const char *root = volume_root_path(vi);
+    if (root) plat_fs_stat(root, &st);
+    v->crdate = RD32(pb + IO_VOLCRDATE);
+    v->set_modified = RD32(pb + IO_VOLLSMOD);
+    v->host_modified_when_set = st.mddate;
+    v->software_locked = (RD16(pb + IO_VOLATRB) & VOLUME_SOFTWARE_LOCK) != 0;
+    v->backed_up = RD32(pb + IO_VOLBKUP);
+    v->sequence = (uint16_t)RD16(pb + IO_VOLSEQNUM);
+    for (uint32_t i = 0; i < 8; i++) v->finder_info[i] = RD32(pb + IO_VOLFNDRINFO + i * 4);
+    finish_pb(pb, noErr);
+}
+
+static uint32_t new_file_id_reference(int vol) {
+    uint32_t highest = last_file_id_reference;
+    Catalog c = {0};
+    catalog_build(&c, vol);
+    for (int i = 0; i < c.count; i++) {
+        FileMeta m;
+        if (!c.entries[i].is_dir && read_meta(c.entries[i].path, &m) && m.file_id_reference > highest)
+            highest = m.file_id_reference;
+    }
+    catalog_free(&c);
+    last_file_id_reference = highest < FIRST_FILE_ID_REFERENCE ? FIRST_FILE_ID_REFERENCE : highest + 1;
+    return last_file_id_reference;
+}
+
+static void assign_file_id(int vol, const char *path, uint32_t id) {
+    id_for_path(vol, path, 0, 1);
+    for (int i = 0; i < id_capacity; i++)
+        if (ids[i].used && ids[i].vol == vol && path_eq(ids[i].path, path)) ids[i].id = id;
+    for (int i = 0; i < MAXFILES; i++)
+        if (files[i].used && path_eq(files[i].data_path, path)) files[i].file_id = id;
+}
+
+static int16_t create_file_id_reference(uint32_t pb) {
+    char name[256], full[RT_PATH_MAX], parent[RT_PATH_MAX], leaf[256];
+    pstr_to_c(RD32(pb + IO_NAMEPTR), name, sizeof name);
+    int vol = 0, exists = 0;
+    int err = build_path_ex((int16_t)RD16(pb + IO_VREFNUM), (int32_t)RD32(pb + IO_SRC_DIR_ID), name, 0, full,
+                            sizeof full, parent, sizeof parent, leaf, sizeof leaf, &exists, &vol, NULL);
+    if (err != noErr) return (int16_t)err;
+    PlatFsInfo st;
+    if (!exists || plat_fs_stat(full, &st) != noErr) return fnfErr;
+    if (st.is_dir) return notAFileErr;
+    FileMeta m;
+    read_meta(full, &m);
+    if (m.file_id_reference && id_for_path(vol, full, 0, 1) == m.file_id_reference) {
+        WR32(pb + IO_FILE_ID, m.file_id_reference);
+        return fidExists;
+    }
+    if (volume_lock_error(vol) != noErr) return vLckdErr;
+    uint32_t id = new_file_id_reference(vol);
+    m.file_id_reference = id;
+    write_meta(full, &m);
+    if (!read_meta(full, &m) || m.file_id_reference != id) return wPrErr;
+    assign_file_id(vol, full, id);
+    WR32(pb + IO_FILE_ID, id);
+    return noErr;
+}
+
+static int16_t find_file_id_reference(int vol, uint32_t id, char *path, int max) {
+    int is_dir = 0;
+    FileMeta m;
+    if (path_for_id(vol, id, path, max, &is_dir)) {
+        if (is_dir) return notAFileErr;
+        return read_meta(path, &m) && m.file_id_reference == id ? noErr : fidNotFoundErr;
+    }
+    if (id < FIRST_FILE_ID_REFERENCE) return fidNotFoundErr;
+    int16_t err = fidNotFoundErr;
+    Catalog c = {0};
+    catalog_build(&c, vol);
+    for (int i = 0; i < c.count && err != noErr; i++) {
+        const CatalogEntry *e = &c.entries[i];
+        if (e->is_dir || !read_meta(e->path, &m) || m.file_id_reference != id) continue;
+        assign_file_id(vol, e->path, id);
+        snprintf(path, (size_t)max, "%s", e->path);
+        err = noErr;
+    }
+    catalog_free(&c);
+    return err;
+}
+
+static int16_t resolve_file_id_reference(uint32_t pb) {
+    int vol = volume_from_pb(pb, NULL);
+    if (vol < 0) return nsvErr;
+    char path[RT_PATH_MAX], parent[RT_PATH_MAX], leaf[256];
+    int16_t err = find_file_id_reference(vol, RD32(pb + IO_FILE_ID), path, sizeof path);
+    if (err != noErr) return err;
+    path_parent_leaf(path, parent, sizeof parent, leaf, sizeof leaf);
+    if (RD32(pb + IO_NAMEPTR)) c_to_pstr(leaf, RD32(pb + IO_NAMEPTR));
+    WR32(pb + IO_SRC_DIR_ID, id_for_path(vol, parent, 1, 1));
+    return noErr;
+}
+
+static int16_t delete_file_id_reference(uint32_t pb) {
+    int vol = volume_from_pb(pb, NULL);
+    if (vol < 0) return nsvErr;
+    char path[RT_PATH_MAX];
+    int16_t err = find_file_id_reference(vol, RD32(pb + IO_FILE_ID), path, sizeof path);
+    if (err != noErr) return err;
+    FileMeta m;
+    read_meta(path, &m);
+    m.file_id_reference = 0;
+    return store_meta(path, &m);
+}
+
+typedef struct {
+    uint32_t bits, low, high;
+    char name[256];
+} SearchCriteria;
+
+static int in_range(const SearchCriteria *c, uint32_t field, uint32_t value) {
+    return value >= RD32(c->low + field) && value <= RD32(c->high + field);
+}
+
+static int masked_info_matches(const SearchCriteria *c, uint32_t field, const uint8_t *info) {
+    for (uint32_t i = 0; i < FINDER_INFO_SIZE; i++)
+        if ((info[i] ^ RD8(c->low + field + i)) & RD8(c->high + field + i)) return 0;
+    return 1;
+}
+
+static int contains_ignoring_case(const char *text, const char *part) {
+    size_t length = strlen(part);
+    for (; strlen(text) >= length; text++) {
+        char candidate[256];
+        snprintf(candidate, sizeof candidate, "%.*s", (int)length, text);
+        if (!rt_stricmp(candidate, part)) return 1;
+        if (!*text) break;
+    }
+    return 0;
+}
+
+static int lengths_match(const SearchCriteria *c, uint32_t bits, uint32_t logical_bit, uint32_t physical_bit,
+                         uint32_t logical_field, uint32_t physical_field, uint32_t length) {
+    return (!(bits & logical_bit) || in_range(c, logical_field, length)) &&
+           (!(bits & physical_bit) || in_range(c, physical_field, (length + 511u) & ~511u));
+}
+
+static int entry_matches(const SearchCriteria *c, int is_dir, const char *path, const char *name, uint32_t parent,
+                         const FileMeta *m, uint32_t data_length) {
+    static const uint8_t no_info[FINDER_INFO_SIZE];
+    uint32_t bits = c->bits;
+    if ((bits & MATCH_PARTIAL_NAME) && !contains_ignoring_case(name, c->name)) return 0;
+    if ((bits & MATCH_FULL_NAME) && rt_stricmp(name, c->name)) return 0;
+    if (bits & MATCH_ATTRIBUTES) {
+        uint32_t attributes = (m->locked ? ATTR_LOCKED : 0) | (is_dir ? ATTR_FOLDER : 0);
+        uint32_t mask = RD8(c->high + IO_FLATTRIB) & SEARCHABLE_ATTRIBUTES;
+        if ((attributes ^ RD8(c->low + IO_FLATTRIB)) & mask) return 0;
+    }
+    if ((bits & MATCH_FINDER_INFO) && !masked_info_matches(c, IO_FLFNDRINFO, m->info)) return 0;
+    if ((bits & MATCH_EXTENDED_FINDER_INFO) && !masked_info_matches(c, IO_FLXFNDRINFO, no_info)) return 0;
+    if ((bits & MATCH_CREATED) && !in_range(c, IO_FLCRDAT, m->cr)) return 0;
+    if ((bits & MATCH_MODIFIED) && !in_range(c, IO_FLMDDAT, m->md)) return 0;
+    if ((bits & MATCH_BACKED_UP) && !in_range(c, IO_FLBKDAT, 0)) return 0;
+    if ((bits & MATCH_PARENT) && !in_range(c, IO_FLPARID, parent)) return 0;
+    if (bits & MATCH_FOLDER_COUNT) {
+        DirList dl;
+        if (!is_dir || list_dir(path, 1, &dl) != noErr) return 0;
+        if (dl.n < (int)RD16(c->low + FOLDER_COUNT_FIELD) || dl.n > (int)RD16(c->high + FOLDER_COUNT_FIELD)) return 0;
+    }
+    uint32_t file_only = MATCH_DATA_LENGTH | MATCH_DATA_PHYSICAL | MATCH_RSRC_LENGTH | MATCH_RSRC_PHYSICAL;
+    if (!(bits & file_only)) return 1;
+    if (is_dir) return 0;
+    char rsrc[RT_PATH_MAX + 64];
+    PlatFsInfo st;
+    host_resource_sidecar_path(path, rsrc, sizeof rsrc);
+    uint32_t rsrc_length = plat_fs_stat(rsrc, &st) == noErr ? (uint32_t)st.size : 0;
+    return lengths_match(c, bits, MATCH_DATA_LENGTH, MATCH_DATA_PHYSICAL, IO_FLLGLEN, IO_FLPYLEN, data_length) &&
+           lengths_match(c, bits, MATCH_RSRC_LENGTH, MATCH_RSRC_PHYSICAL, IO_FLRLGLEN, IO_FLRPYLEN, rsrc_length);
+}
+
+static int add_match(int vol, const CatalogEntry *e, int is_root, const SearchCriteria *c, uint32_t spec) {
+    FileMeta m;
+    PlatFsInfo st;
+    if (get_meta(e->path, &m, &st) != noErr) return 0;
+    char parent[RT_PATH_MAX], leaf[256];
+    uint32_t parent_id = ROOT_PARENT_ID;
+    if (is_root) {
+        snprintf(leaf, sizeof leaf, "%s", volumes[vol].name);
+    } else {
+        path_parent_leaf(e->path, parent, sizeof parent, leaf, sizeof leaf);
+        parent_id = id_for_path(vol, parent, 1, 1);
+    }
+    int negated = (c->bits & MATCH_NEGATED) != 0;
+    if (entry_matches(c, st.is_dir, e->path, leaf, parent_id, &m, (uint32_t)st.size) == negated) return 0;
+    leaf[63] = 0;
+    memset(mem + (spec & ADDR_MASK), 0, FSSPEC_SIZE);
+    WR16(spec, (uint16_t)volumes[vol].ref);
+    WR32(spec + 2, parent_id);
+    c_to_pstr(leaf, spec + 6);
+    return 1;
+}
+
+static int16_t search_catalog_from_pb(uint32_t pb) {
+    WR32(pb + CS_FOUND, 0);
+    int vol = volume_from_pb(pb, NULL);
+    if (vol < 0) return nsvErr;
+    uint32_t matches = RD32(pb + CS_MATCHES);
+    int32_t wanted = (int32_t)RD32(pb + CS_WANTED), found = 0;
+    SearchCriteria c = {.bits = RD32(pb + CS_BITS), .low = RD32(pb + CS_LOW), .high = RD32(pb + CS_HIGH)};
+    if (!matches || wanted <= 0) return paramErr;
+    if ((c.bits & ~(uint32_t)MATCH_NEGATED) && (!c.low || !c.high)) return paramErr;
+    if (c.bits & (MATCH_PARTIAL_NAME | MATCH_FULL_NAME)) {
+        if (!RD32(c.low + IO_NAMEPTR)) return paramErr;
+        pstr_to_c(RD32(c.low + IO_NAMEPTR), c.name, sizeof c.name);
+    }
+    uint32_t stamp = RD32(pb + CS_POSITION_STAMP);
+    uint32_t index = stamp ? RD32(pb + CS_POSITION_INDEX) : 0;
+    Catalog *catalog = &search_catalog;
+    if (!stamp || stamp != catalog->stamp || vol != catalog->volume) {
+        catalog_build(catalog, vol);
+        catalog->stamp = ++last_catalog_stamp;
+    }
+    while (index < (uint32_t)catalog->count && found < wanted) {
+        const CatalogEntry *e = &catalog->entries[index];
+        found += add_match(vol, e, index == 0, &c, matches + (uint32_t)found * FSSPEC_SIZE);
+        index++;
+    }
+    WR32(pb + CS_FOUND, (uint32_t)found);
+    WR32(pb + CS_POSITION_STAMP, catalog->stamp);
+    WR32(pb + CS_POSITION_INDEX, index);
+    if (index < (uint32_t)catalog->count) return noErr;
+    catalog_free(catalog);
+    return eofErr;
+}
+
+static int16_t directory_access_error(uint32_t pb) {
+    char name[256], full[RT_PATH_MAX], parent[RT_PATH_MAX], leaf[256];
+    pstr_to_c(RD32(pb + IO_NAMEPTR), name, sizeof name);
+    int exists = 0;
+    int err = build_path_ex((int16_t)RD16(pb + IO_VREFNUM), (int32_t)RD32(pb + IO_DIRID), name, 0, full, sizeof full,
+                            parent, sizeof parent, leaf, sizeof leaf, &exists, NULL, NULL);
+    if (err != noErr) return (int16_t)err;
+    return exists ? paramErr : fnfErr;
 }
 
 void t_FSDispatch(uint32_t op) {
@@ -2612,18 +3092,12 @@ void t_FSDispatch(uint32_t op) {
     case 0x08: pb_get_fcb_info(pb); break;
     case 0x09: pb_get_cat_info(pb); break;
     case 0x0A: pb_set_cat_info(pb); break;
-    case 0x0B: {
-        int vi = volume_from_pb(pb, NULL);
-        finish_pb(pb, vi >= 0 ? noErr : nsvErr);
-        break;
-    }
-    case 0x10:
-    case 0x11: finish_pb(pb, noErr); break;
-    case 0x14:
-    case 0x15:
-    case 0x16:
-        finish_pb(pb, noErr);
-        break;
+    case 0x0B: set_volume_info(pb); break;
+    case 0x10: finish_pb(pb, do_lock_range(pb)); break;
+    case 0x11: finish_pb(pb, do_unlock_range(pb)); break;
+    case 0x14: finish_pb(pb, create_file_id_reference(pb)); break;
+    case 0x15: finish_pb(pb, delete_file_id_reference(pb)); break;
+    case 0x16: finish_pb(pb, resolve_file_id_reference(pb)); break;
     case 0x17: {
         char n1[256], n2[256];
         pstr_to_c(RD32(pb + IO_NAMEPTR), n1, sizeof n1);
@@ -2634,10 +3108,7 @@ void t_FSDispatch(uint32_t op) {
                                         (int16_t)RD16(pb + IO_VREFNUM), destDir, n2));
         break;
     }
-    case 0x18:
-        WR32(pb + 32, 0);
-        finish_pb(pb, noErr);
-        break;
+    case 0x18: finish_pb(pb, search_catalog_from_pb(pb)); break;
     case 0x1A: {
         char name[256];
         pstr_to_c(RD32(pb + IO_NAMEPTR), name, sizeof name);
@@ -2654,7 +3125,7 @@ void t_FSDispatch(uint32_t op) {
         break;
     case 0x32: /* PBHGetDirAccess */
     case 0x33: /* PBHSetDirAccess */
-        finish_pb(pb, noErr);
+        finish_pb(pb, directory_access_error(pb));
         break;
     case 0x34: /* PBHMapID */
     case 0x35: /* PBHMapName */
@@ -2673,11 +3144,8 @@ void t_FSDispatch(uint32_t op) {
         break;
     }
     case 0x3F:
-        if (RD32(pb + IO_BUFFER)) WR32(RD32(pb + IO_BUFFER), 0);
-        WR32(pb + IO_ACTCOUNT, 0);
-        finish_pb(pb, noErr);
-        break;
-    case 0x40: case 0x41: finish_pb(pb, noErr); break;
+    case 0x40: finish_pb(pb, volume_from_pb(pb, NULL) < 0 ? nsvErr : extFSErr); break;
+    case 0x41: finish_pb(pb, extFSErr); break;
     case 0x42: /* PBShare */
     case 0x43: /* PBUnshare */
         finish_pb(pb, paramErr);
@@ -3169,8 +3637,7 @@ static int16_t fsp_lock(uint32_t spec, int locked) {
     FileMeta m;
     if (get_meta(full, &m, NULL) != noErr) return fnfErr;
     m.locked = locked;
-    write_meta(full, &m);
-    return noErr;
+    return store_meta(full, &m);
 }
 
 int16_t ppc_FSpSetFLock(uint32_t spec) { sync_env(); return fsp_lock(spec, 1); }
@@ -3298,6 +3765,10 @@ int16_t ppc_FSpCreateResFile(uint32_t spec, uint32_t creator, uint32_t ftype, in
             return fLckdErr;
         }
     } else {
+        if (volume_lock_error(vol) != noErr) {
+            WR16(LM_ResErr, (uint16_t)vLckdErr);
+            return vLckdErr;
+        }
         FILE *f = fopen(data, "wb");
         if (!f) {
             int e = err_from_errno(errno);
@@ -3422,8 +3893,7 @@ static int16_t h_lock(int16_t vref, int32_t dirID, uint32_t pname, int locked) {
     FileMeta m;
     get_meta(full, &m, NULL);
     m.locked = locked;
-    write_meta(full, &m);
-    return noErr;
+    return store_meta(full, &m);
 }
 
 int16_t ppc_HSetFLock(int16_t vref, int32_t dirID, uint32_t pname) {
@@ -3639,8 +4109,7 @@ int16_t ppc_SetFLock(int16_t vref, uint32_t pname) {
     FileMeta m;
     get_meta(full, &m, NULL);
     m.locked = 1;
-    write_meta(full, &m);
-    return noErr;
+    return store_meta(full, &m);
 }
 
 int16_t ppc_RstFLock(int16_t vref, uint32_t pname) {
@@ -3656,8 +4125,7 @@ int16_t ppc_RstFLock(int16_t vref, uint32_t pname) {
     FileMeta m;
     get_meta(full, &m, NULL);
     m.locked = 0;
-    write_meta(full, &m);
-    return noErr;
+    return store_meta(full, &m);
 }
 
 int16_t ppc_FSRead(int16_t ref, uint32_t countp, uint32_t buf) {

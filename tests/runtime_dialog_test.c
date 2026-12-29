@@ -499,7 +499,7 @@ static void test_standard_traps(void) {
     CHECK_EQ((int16_t)RD16(vpb + 16), 0);
     CHECK_EQ(RD32(vpb + 40), 20u);
     CHECK_EQ(RD16(vbuf), 1);
-    CHECK_EQ(RD32(vbuf + 2), 0u);
+    CHECK_EQ(RD32(vbuf + 2), (1u << 6) | (1u << 7));
     mm_dispose_ptr(vpb);
     mm_dispose_ptr(vbuf);
 
