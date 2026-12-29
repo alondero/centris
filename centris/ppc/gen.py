@@ -6,18 +6,28 @@ from .emit import emit_function, fname
 
 PRELUDE = '#include "runtime.h"\n#include "gen.h"\n\n'
 CHUNKS = 16
+GAPS_SHOWN = 8
 
 
 def load(pef_bytes, layout, cfg):
     return Analysis(PEF(pef_bytes), layout, cfg.patches)
 
 
+def gap_report(an):
+    """One line on the parts of the code section that were not recompiled."""
+    base = an.layout.CODE_BASE
+    shown = [f"{base + start:06X}-{base + end:06X}" for start, end in an.gaps[:GAPS_SHOWN]]
+    if len(an.gaps) > GAPS_SHOWN:
+        shown.append("...")
+    size = sum(end - start for start, end in an.gaps)
+    return f"left out {len(an.gaps)} ranges ({size} bytes) that are no code the program can reach, at {', '.join(shown)}"
+
+
 def generate(game, pef_bytes, rsrc_path, out_dir, layout):
     an = load(pef_bytes, layout, game.ppc)
+    if an.gaps:
+        print(gap_report(an))
     w = Writer(out_dir)
-
-    if len(set(an.import_names)) != len(an.import_names):
-        raise ValueError("the program imports the same symbol name from two libraries")
 
     protos = ["#pragma once"] + [f"void {fname(an, f['entry'])}(void);" for f in an.functions]
     w.write("gen.h", "\n".join(protos) + "\n")
@@ -44,6 +54,19 @@ def generate(game, pef_bytes, rsrc_path, out_dir, layout):
     img += [f"    {c_string(name)}," for name in an.import_names]
     img.append("};")
     img.append(f"const int rt_import_count = {len(an.import_names)};")
+    if an.weak_import_slots:
+        img.append("static const WeakImportSlot weak_import_slots[] = {")
+        img += [f"    {{ {index}, 0x{slot:08X}u }}," for index, slot in an.weak_import_slots]
+        img.append("};")
+    init, term = (0 if at is None else layout.DATA_BASE + at for at in (an.pef.init_vector, an.pef.term_vector))
+    img += [
+        "const CodeFragment rt_fragment = {",
+        f"    .init_vector = 0x{init:08X}u,",
+        f"    .term_vector = 0x{term:08X}u,",
+        f"    .weak_slots = {'weak_import_slots' if an.weak_import_slots else 'NULL'},",
+        f"    .weak_slot_count = {len(an.weak_import_slots)},",
+        "};",
+    ]
     img.append("const MdefEntry rt_mdefs[] = {{ 0, 0 }};")
     img.append("const int rt_mdef_count = 0;")
     w.write("image.c", "\n".join(img) + "\n")

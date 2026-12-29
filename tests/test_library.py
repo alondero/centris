@@ -20,6 +20,7 @@ if ROOT not in sys.path:
 
 from centris import build, config, extract, gen, scaffold, survey, traps
 from centris.formats import archive, rsrc
+from centris.formats.pef import PEF
 from centris.layout import Layout
 from centris.m68k import decode as m68k
 from centris.m68k import gen as m68k_gen
@@ -521,6 +522,36 @@ class FormatTest(unittest.TestCase):
             self.assertEqual(os.path.getsize(os.path.join(files, "art")), 0)
             with open(os.path.join(files, ".art.rsrc"), "rb") as f:
                 self.assertEqual(f.read(), bytes(art.rsrc))
+
+
+class PefRelocationTest(unittest.TestCase):
+    CODE, DATA = 0, 1
+    ONE_CODE_WORD, ONE_DATA_WORD, SKIP_ONE_WORD = 0x4000, 0x4200, 0x8003
+
+    def pointers(self, *instructions):
+        pointers, _ = PEF.decode_relocations(None, struct.pack(f">{len(instructions)}H", *instructions))
+        return pointers
+
+    def test_routine_descriptors_with_a_spare_word(self):
+        self.assertEqual(self.pointers(0x4401, self.ONE_DATA_WORD),
+                         [(0, self.CODE), (4, self.DATA), (12, self.CODE), (16, self.DATA), (24, self.DATA)])
+
+    def test_small_repeat_runs_the_block_again(self):
+        repeat_two_chunks_three_times = 0x9000 | (2 - 1) << 8 | (3 - 1)
+        self.assertEqual(self.pointers(self.ONE_DATA_WORD, self.SKIP_ONE_WORD, repeat_two_chunks_three_times,
+                                       self.ONE_CODE_WORD),
+                         [(0, self.DATA), (8, self.DATA), (16, self.DATA), (24, self.DATA), (32, self.CODE)])
+
+    def test_large_repeat_runs_the_block_again(self):
+        repeat_two_chunks = 0xB000 | (2 - 1) << 6
+        self.assertEqual(self.pointers(self.ONE_CODE_WORD, self.ONE_DATA_WORD, self.SKIP_ONE_WORD, repeat_two_chunks, 2,
+                                       self.ONE_CODE_WORD),
+                         [(0, self.CODE), (4, self.DATA), (12, self.DATA), (20, self.DATA), (28, self.CODE)])
+
+    def test_repeats_nest(self):
+        repeat_one_chunk_once, repeat_two_chunks_once = 0x9000, 0x9100
+        self.assertEqual(self.pointers(self.ONE_DATA_WORD, repeat_one_chunk_once, repeat_two_chunks_once),
+                         [(at, self.DATA) for at in range(0, 16, 4)])
 
 
 class LayoutTest(unittest.TestCase):
@@ -1187,6 +1218,7 @@ int main(void) {
 
             class PefStub:
                 main_offset = 0
+                init_vector = term_vector = None
                 symbols = ()
                 loader_data = b""
                 reloc_instr_offset = 0
@@ -1221,6 +1253,111 @@ int main(void) {
         an = run_analysis(words, low)
         self.assertEqual(an.entry_set, {0, 16})
         self.assertEqual([f["entry"] for f in an.functions], [0, 16])
+
+    @staticmethod
+    def analyse_pef(words, cases=(), libraries=(), relocations=(), init=None, **options):
+        """An analysis of the words, with r2 at main's transition vector and the switch table after it."""
+        from centris.formats.pef import PEF
+        from centris.ppc.analyze import Analysis
+        from tests.sample_programs import RELOCATE_CODE, RELOCATE_VECTORS, pef, relocate
+
+        data = struct.pack(">II", options.pop("main_code", 0), 0) + struct.pack(f">{len(cases)}I", *cases) + bytes(16)
+        relocs = [relocate(RELOCATE_VECTORS)] + ([relocate(RELOCATE_CODE, len(cases))] if cases else []) + list(relocations)
+        return Analysis(PEF(pef(struct.pack(f">{len(words)}I", *words), data, libraries, relocs, init=init)), Layout())
+
+    BLR, BCTR, NOP = 0x4E800020, 0x4E800420, 0x60000000
+    LOAD_CASE, TABLE_TO_CTR = 0x7C84182E, 0x7C8903A6
+    TABLE_AT_R4 = 0x38820008
+
+    def test_powerpc_switch_without_a_bound_takes_the_cases_inside_its_function(self):
+        call_next_function = 0x48000011
+        words = [call_next_function, self.TABLE_AT_R4, self.LOAD_CASE, self.TABLE_TO_CTR, self.BCTR, self.NOP, self.BLR]
+        words[0] = 0x48000001 | 4 * len(words)
+        next_function = 4 * len(words)
+        an = self.analyse_pef([*words, self.BLR], cases=(20, 24, next_function))
+        self.assertEqual(an.switches, {16: [20, 24]})
+
+    def test_powerpc_switch_without_a_bound_may_have_a_case_at_the_function_entry(self):
+        words = [self.TABLE_AT_R4, self.LOAD_CASE, self.TABLE_TO_CTR, self.BCTR, self.NOP, self.BLR]
+        outside = 0x7000
+        an = self.analyse_pef(words, cases=(16, 0, 20, outside))
+        self.assertEqual(an.switches, {12: [16, 0, 20]})
+        self.assertIn('default: rt_fatal("bad switch target', ppc_emit_function(an, an.functions[0]))
+
+    def test_powerpc_jump_through_ctr_without_a_table_is_no_switch(self):
+        an = self.analyse_pef([self.TABLE_AT_R4, self.TABLE_TO_CTR, self.BCTR, self.NOP, self.BLR], cases=(12, 16))
+        self.assertEqual(an.switches, {})
+
+    def test_powerpc_code_before_the_first_known_function_is_kept_as_a_function(self):
+        an = self.analyse_pef([self.NOP, self.BLR, self.BLR], main_code=8)
+        self.assertEqual([(f["entry"], f["end"]) for f in an.functions], [(0, 8), (8, an.code_end)])
+
+    CALL_12_AHEAD, CALL_16_AHEAD, BRANCH_FAR_BACK, NO_OPCODE = 0x4800000D, 0x48000011, 0x4BFF0000, 0x00000000
+    TRACEBACK_TABLE = (NO_OPCODE, 0x00092041, 0x80010000, 0x00000010, 0x00044A4B, 0x4C4D4142)
+
+    def test_powerpc_words_between_functions_that_are_no_instructions_are_left_out(self):
+        an = self.analyse_pef([self.CALL_12_AHEAD, self.BLR, self.NO_OPCODE, self.BLR, self.NO_OPCODE])
+        self.assertEqual([(f["entry"], [i.addr for i in f["insns"]]) for f in an.functions], [(0, [0, 4]), (12, [12])])
+        self.assertEqual(an.gaps[0], (8, 12))
+        self.assertEqual(an.gaps[1][0], 16)
+
+    def test_powerpc_unused_function_between_traceback_tables_is_left_out_with_them(self):
+        unused = (self.CALL_12_AHEAD, self.BRANCH_FAR_BACK, self.BLR)
+        words = [0, self.BLR, *self.TRACEBACK_TABLE, *unused, *self.TRACEBACK_TABLE, self.BLR, self.NOP]
+        last = 4 * (len(words) - 2)
+        words[0] = 0x48000001 | last
+        an = self.analyse_pef(words)
+        self.assertEqual(an.entry_set, {0, last})
+        self.assertEqual(an.gaps, [(8, last)])
+
+    def test_powerpc_unused_code_that_branches_nowhere_is_left_out(self):
+        an = self.analyse_pef([self.CALL_12_AHEAD, self.BLR, self.BRANCH_FAR_BACK, self.BLR, self.NOP, self.BLR])
+        self.assertEqual([f["entry"] for f in an.functions], [0, 12])
+        self.assertEqual(an.gaps, [(8, 12)])
+
+    def test_powerpc_section_may_begin_with_words_that_are_no_instructions(self):
+        an = self.analyse_pef([self.NO_OPCODE, self.BLR, self.BLR], main_code=8)
+        self.assertEqual([f["entry"] for f in an.functions], [8])
+        self.assertEqual(an.gaps, [(0, 8)])
+
+    def test_powerpc_unknown_instruction_that_can_be_reached_is_an_error(self):
+        for words in ([self.NOP, self.NO_OPCODE], [self.CALL_12_AHEAD, self.BLR, self.BLR, self.NO_OPCODE],
+                      [0x41820008, self.BLR, self.NO_OPCODE]):
+            with self.subTest(words=words), self.assertRaisesRegex(ValueError, "unknown opcode 0 at"):
+                self.analyse_pef(words)
+
+    def test_powerpc_unknown_instruction_in_a_switch_case_is_an_error(self):
+        words = [self.TABLE_AT_R4, self.LOAD_CASE, self.TABLE_TO_CTR, self.BCTR, self.BLR, self.NOP, self.NO_OPCODE]
+        bounded = [0x28030001, *words]
+        for name, code, cases in (("unbounded", words, (16, 20)), ("bounded", bounded, (20, 24))):
+            with self.subTest(name), self.assertRaisesRegex(ValueError, "switch.*unknown opcode 0 at"):
+                self.analyse_pef(code, cases=cases)
+
+    def test_pef_weak_imports_by_symbol_and_by_library(self):
+        from tests.sample_programs import (
+            RELOCATE_IMPORTS,
+            ImportLibrary,
+            ImportSymbol,
+            relocate,
+        )
+        function, weak_function, weak_library_options_byte = 0x02, 0x82, 0x40000000
+        initialise_first_options_byte = 0x80000000
+        libraries = (ImportLibrary("One", (ImportSymbol("Same", function), ImportSymbol("Perhaps", weak_function)),
+                                   initialise_first_options_byte),
+                     ImportLibrary("Two", (ImportSymbol("Same", function),), weak_library_options_byte))
+        an = self.analyse_pef([self.BLR], libraries=libraries, relocations=[relocate(RELOCATE_IMPORTS, 3)])
+        self.assertEqual([(s["library"], s["name"], s["weak"]) for s in an.pef.symbols],
+                         [("One", "Same", False), ("One", "Perhaps", True), ("Two", "Same", True)])
+        self.assertEqual(an.weak_import_slots, [(1, Layout().DATA_BASE + 12), (2, Layout().DATA_BASE + 16)])
+
+    def test_powerpc_routines_outside_the_data_section_are_refused(self):
+        from centris.formats.pef import PEF
+        from tests.sample_programs import RELOCATE_VECTORS, pef, relocate
+        container = bytearray(pef(struct.pack(">I", self.BLR), bytes(16), (), [relocate(RELOCATE_VECTORS)], init=8))
+        loader_at = PEF(bytes(container)).loader_section["container_off"]
+        struct.pack_into(">i", container, loader_at + 8, 0)
+        with self.assertRaisesRegex(ValueError, "initialisation"):
+            PEF(bytes(container))
 
     def test_powerpc_float_emit_executes(self):
         A = self.A

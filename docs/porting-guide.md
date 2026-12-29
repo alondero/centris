@@ -48,7 +48,8 @@ anything extracted from it.
 
 This recompiles nothing; it reads the code and reports which Toolbox calls the game uses and
 which of them the runtime does not implement. A short `MISSING` list is the amount of runtime work
-ahead. An empty one means the game will at least link and start.
+ahead. An empty one means the game will at least link and start. A `weak` line is a PowerPC import that
+the program itself says may be absent: it finds a null address there and goes without the call.
 
 Two further lists point at trouble that otherwise shows up only while playing: calls whose handler
 exists but does nothing, and computed jumps the 68k analysis cannot follow, which stop the game when

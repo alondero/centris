@@ -365,6 +365,7 @@ int rt_main(int argc, char **argv) {
     }
     rt_init(headless, scale, script);
     guest_start();
+    guest_finish();
     plat_shutdown();
     return 0;
 }
