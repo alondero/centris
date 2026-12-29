@@ -34,7 +34,7 @@ const uint8_t rt_rsrc_fork_end[] = {0};
 const uint32_t rt_toc_base = 0;
 const char *const rt_import_names[] = {
     "BitShift", "LongMul", "FixDiv", "FixRound", "Fix2X", "X2Fix",
-    "Frac2X", "X2Frac", "PackBits", "UnpackBits",
+    "Frac2X", "X2Frac", "PackBits", "UnpackBits", "GetToolTrapAddress",
 };
 const int rt_import_count = (int)(sizeof rt_import_names / sizeof rt_import_names[0]);
 #else
@@ -436,6 +436,44 @@ static void test_dequeue_while_walking(void) {
     mm_dispose_ptr(queue);
 }
 
+enum {
+    cmpString = 0xA03C,
+    ignoreMarks = 0x0200,
+    caseSensitive = 0x0400,
+    getToolTrapAddress = 0xA746,
+    waitNextEvent = 0xA860,
+    newWindow = 0xA913,
+    unimplemented = 0xA89F,
+    noSuchToolTrap = 0xABFE,
+};
+
+static uint32_t compare_strings(uint32_t op, const char *a, const char *b) {
+    uint32_t pa = mm_new_ptr(64), pb = mm_new_ptr(64);
+    memcpy(mem + pa, a, strlen(a));
+    memcpy(mem + pb, b, strlen(b));
+    cpu.a[0] = pa;
+    cpu.a[1] = pb;
+    cpu.d[0] = (uint32_t)strlen(a) << 16 | (uint32_t)strlen(b);
+    TRAP(op);
+    mm_dispose_ptr(pa);
+    mm_dispose_ptr(pb);
+    return cpu.d[0];
+}
+
+static void test_compare_strings(void) {
+    static const uint32_t marks[] = {0, ignoreMarks};
+    for (int i = 0; i < 2; i++) {
+        uint32_t loose = cmpString | marks[i], strict = loose | caseSensitive;
+        CHECK_EQ(compare_strings(loose, "Hello", "hELLO"), 0);
+        CHECK_EQ(compare_strings(strict, "Hello", "hELLO"), 1);
+        CHECK_EQ(compare_strings(strict, "Hello", "Hello"), 0);
+        CHECK_EQ(compare_strings(loose, "abc", "abd"), 1);
+        CHECK_EQ(compare_strings(loose, "abd", "abc"), 1);
+        CHECK_EQ(compare_strings(loose, "abc", "abcd"), 1);
+        CHECK_EQ(compare_strings(loose, "", ""), 0);
+    }
+}
+
 #if RT_CPU_PPC
 static int import_index(const char *name) {
     for (int i = 0; i < rt_import_count; i++)
@@ -512,6 +550,28 @@ static void test_ppc_imports(void) {
 }
 #endif
 
+#if RT_CPU_PPC
+static uint32_t imported_tool_trap_address(uint32_t trap) {
+    ppc.r[3] = trap;
+    ppc_call_import((unsigned)import_index("GetToolTrapAddress"));
+    return ppc.r[3];
+}
+
+static uint32_t tool_trap_address(uint32_t trap) {
+    cpu.d[0] = trap;
+    TRAP(getToolTrapAddress);
+    return cpu.a[0];
+}
+
+static void test_tool_trap_addresses(void) {
+    uint32_t absent = imported_tool_trap_address(unimplemented);
+    CHECK_EQ(imported_tool_trap_address(noSuchToolTrap), absent);
+    CHECK(imported_tool_trap_address(waitNextEvent) != absent);
+    CHECK(imported_tool_trap_address(newWindow) != imported_tool_trap_address(waitNextEvent));
+    CHECK_EQ(imported_tool_trap_address(newWindow), tool_trap_address(newWindow));
+}
+#endif
+
 static void test_script_manager(void) {
     CHECK_EQ(call_trap(0xA8B5, 'W', "L", 0x82000000u), 0);                    /* FontScript */
     CHECK_EQ(call_trap(0xA8B5, 'W', "WL", 3u, 0x82020006u), 0);               /* Font2Script */
@@ -539,7 +599,9 @@ int main(void) {
     test_dequeue_only_element();
     test_dequeue_while_walking();
     test_script_manager();
+    test_compare_strings();
 #if RT_CPU_PPC
+    test_tool_trap_addresses();
     test_ppc_imports();
 #endif
     if (failures)
