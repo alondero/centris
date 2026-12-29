@@ -431,6 +431,8 @@ typedef struct {
     int caption_w, caption_active;
     int frame_pending;
     uint32_t shown_ms;
+    int transient_for, restacked;
+    uint32_t restacked_ms;
 } HostWin;
 
 static HostWin hosts[MAXHOST];   /* id = index + 1 */
@@ -438,6 +440,7 @@ static HostWin stage;
 static int main_id;
 static int active_id;
 static int syncing;
+enum { RESTACK_SETTLE_MS = 500 };
 
 static HostWin *host(int id) { return id > 0 && id <= MAXHOST && hosts[id - 1].window ? &hosts[id - 1] : NULL; }
 static int host_id(const HostWin *hw) { return (int)(hw - hosts) + 1; }
@@ -899,6 +902,22 @@ static void apply_title(HostWin *hw) {
     SDL_SetWindowTitle(hw->window, utf8);
 }
 
+static int stacked[MAXHOST], nstacked;
+
+static void leave_stack(int id) {
+    int kept = 0;
+    for (int i = 0; i < nstacked; i++)
+        if (stacked[i] != id) stacked[kept++] = stacked[i];
+    nstacked = kept;
+}
+
+static void top_of_stack(int id) {
+    leave_stack(id);
+    memmove(&stacked[1], &stacked[0], sizeof stacked[0] * (size_t)nstacked);
+    stacked[0] = id;
+    nstacked++;
+}
+
 static void apply_style(HostWin *hw) {
     int borderless = panel_window(hw);
     if (!stage.window && hw->borderless != borderless) {
@@ -907,6 +926,7 @@ static void apply_style(HostWin *hw) {
         syncing++;
         SDL_SetWindowBordered(hw->window, borderless ? SDL_FALSE : SDL_TRUE);
         syncing--;
+        if (hw->visible) top_of_stack(host_id(hw));
 #endif
     }
     apply_title(hw);
@@ -1276,13 +1296,53 @@ static void create_app_icon_surface(void) {
 }
 
 static void keep_modal_frame_above_main(HostWin *hw) {
+    if (hw->transient_for == main_id || !wm_modal_frame(hw->proc)) return;
+    hw->transient_for = main_id;
 #if SDL_VERSION_ATLEAST(2, 0, 5)
-    HostWin *mw = host(main_id);
-    if (stage.window || !hw->window || !mw || mw == hw || !wm_modal_frame(hw->proc)) return;
-    SDL_SetWindowModalFor(hw->window, mw->window);
-#else
-    (void)hw;
+    SDL_SetWindowModalFor(hw->window, host(main_id)->window);
 #endif
+}
+
+static int windows_to_raise(const int *wanted, int count) {
+    int below = nstacked;
+    while (count > 0) {
+        int at = below - 1;
+        while (at >= 0 && stacked[at] != wanted[count - 1]) at--;
+        if (at < 0) break;
+        below = at;
+        count--;
+    }
+    return count;
+}
+
+static void raise_in_place(int id, int front) {
+    HostWin *hw = host(id);
+    hw->restacked = !front;
+    hw->restacked_ms = SDL_GetTicks();
+    syncing++;
+    SDL_RaiseWindow(hw->window);
+    syncing--;
+    top_of_stack(id);
+}
+
+void plat_win_order(const int *front_to_back, int count, int host_raised_front) {
+    if (stage.window) return;
+    int visible[MAXHOST], nvisible = 0, above = main_id != 0;
+    for (int i = 0; i < count; i++) {
+        HostWin *hw = host(front_to_back[i]);
+        if (!hw) continue;
+        if (front_to_back[i] == main_id) above = 0;
+        if (above) keep_modal_frame_above_main(hw);
+        if (hw->visible) visible[nvisible++] = front_to_back[i];
+    }
+    if (host_raised_front && nvisible) top_of_stack(visible[0]);
+    for (int i = windows_to_raise(visible, nvisible) - 1; i >= 0; i--) raise_in_place(visible[i], i == 0);
+}
+
+static int focus_follows_restacking(HostWin *hw) {
+    int follows = hw->restacked && SDL_GetTicks() - hw->restacked_ms < RESTACK_SETTLE_MS;
+    hw->restacked = 0;
+    return follows;
 }
 
 int plat_win_create(uint32_t macw, int proc, int go_away, const char *title) {
@@ -1314,7 +1374,6 @@ int plat_win_create(uint32_t macw, int proc, int go_away, const char *title) {
     hw->renderer = SDL_CreateRenderer(hw->window, -1, SDL_RENDERER_ACCELERATED);
     if (!hw->renderer) hw->renderer = SDL_CreateRenderer(hw->window, -1, 0);
     if (!hw->renderer) rt_fatal("cannot create an SDL renderer: %s", SDL_GetError());
-    keep_modal_frame_above_main(hw);
     apply_style(hw);
     place(hw);
     return id;
@@ -1324,6 +1383,7 @@ void plat_win_destroy(int id) {
     HostWin *hw = host(id);
     if (!hw) return;
     if (id == main_id) plat_win_set_main(0);
+    leave_stack(id);
     syncing++;
     drop_window_textures(hw);
     if (stage.window) {
@@ -1388,13 +1448,20 @@ void plat_win_show(int id, int show, int activate) {
     syncing++;
     if (show) {
         if (!hw->visible) {
+#ifdef SDL_HINT_WINDOW_NO_ACTIVATION_WHEN_SHOWN
+            SDL_SetHint(SDL_HINT_WINDOW_NO_ACTIVATION_WHEN_SHOWN, activate ? "0" : "1");
+#endif
             SDL_ShowWindow(hw->window);
+            top_of_stack(id);
+            hw->restacked = !activate;
+            hw->restacked_ms = SDL_GetTicks();
             hw->frame_pending = 1;
             hw->shown_ms = SDL_GetTicks();
         }
         hw->visible = 1;
         if (activate) {
             SDL_RaiseWindow(hw->window);
+            top_of_stack(id);
             active_id = id;
 #if SDL_VERSION_ATLEAST(2, 0, 5)
             if (hw->enabled) SDL_SetWindowInputFocus(hw->window);
@@ -1402,6 +1469,7 @@ void plat_win_show(int id, int show, int activate) {
         }
     } else {
         if (hw->visible) SDL_HideWindow(hw->window);
+        leave_stack(id);
         hw->visible = 0;
     }
     syncing--;
@@ -1419,6 +1487,8 @@ void plat_win_activate(int id) {
     }
     syncing++;
     SDL_RaiseWindow(hw->window);
+    top_of_stack(id);
+    hw->restacked = 0;
 #if SDL_VERSION_ATLEAST(2, 0, 5)
     if (hw->enabled) SDL_SetWindowInputFocus(hw->window);
 #endif
@@ -1450,7 +1520,7 @@ void plat_win_set_main(int id) {
     for (int i = 0; i < MAXHOST; i++) {
         HostWin *hw = &hosts[i];
         if (!hw->window) continue;
-        keep_modal_frame_above_main(hw);
+        hw->transient_for = 0;
         place(hw);
         hw->dirty = 1;
     }
@@ -1685,6 +1755,7 @@ static void handle_sdl_event(const SDL_Event *ev) {
         if (!hw) break;
         switch (ev->window.event) {
         case SDL_WINDOWEVENT_FOCUS_GAINED:
+            if (focus_follows_restacking(hw)) break;
             active_id = host_id(hw);
             if (!syncing && hw->visible && hw->enabled) wm_host_activated(hw->macw);
             break;

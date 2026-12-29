@@ -390,6 +390,7 @@ void plat_win_set_fullscreen(int id, int fullscreen);
 void plat_present_fullscreen(uint32_t pixels, int width, int height, int depth, uint32_t ctab);
 void plat_win_show(int id, int show, int activate);
 void plat_win_activate(int id);
+void plat_win_order(const int *front_to_back, int count, int host_raised_front);
 void plat_win_enable(int id, int enable);
 void plat_win_dirty(int id);
 int plat_win_read_pixel(int id, int x, int y, uint32_t *rgb);

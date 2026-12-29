@@ -15,7 +15,7 @@ Every window owns a pixel buffer, except the front full-screen window, which sha
 - `surface_from_bits` (`runtime/qd.c`): A window's port bitmap record is a copy of the screen's; drawing reaches the window's own pixels through wm_window_surface(), which also knows its depth and colour table.
 - `port_origin` (`runtime/qd.c`): The origin comes from the Mac bitmap's own bounds. A window's surface is its private pixels, but local and global coordinates still relate through the screen-shaped bounds the Mac sees.
 - `wm_window_surface` (`runtime/qd.h`): A window's bitmap draws into that window's own pixels (wm.c)
-- `plat_win_create` (`runtime/runtime.h`): Native windows: one per Mac window, each showing that window's own pixels. Ids are 0 when headless. The main window carries the menu bar and owns the others.
+- `plat_win_create` (`runtime/runtime.h`): Native windows: one per Mac window, each showing that window's own pixels. Ids are 0 when headless. The main window carries the menu bar and, on Win32, owns those in front of it.
 - `runtime/wm.c`: Each Mac window is a native window with a native frame, so the Mac frames, the desktop and window dragging are left to the host system. Native actions reach the game as clicks.
 - `alloc_pixels` (`runtime/wm.c`): (Re)size a window's pixels, keeping what overlaps (converted by RGB) and making the rest white.
 - `wm_screen_pixel_raw` (`runtime/wm.c`): A full-screen window is shown as the whole page, over every window behind it.
