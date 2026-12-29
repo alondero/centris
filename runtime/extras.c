@@ -1,3 +1,4 @@
+#include <ctype.h>
 #include <math.h>
 #include "wm.h"
 #include "qd.h"
@@ -805,26 +806,53 @@ static int64_t read_long_date(uint32_t rec) {
     return days * SECONDS_PER_DAY + field[4] * 3600LL + field[5] * 60LL + field[6];
 }
 
-enum { fFormatOK = 0, fSpuriousChars = 3 };
+enum { fFormatOK = 0, fSpuriousChars = 3, fExtraDecimal = 5 };
+enum { tokPercent = 7, tokPlusSign = 8, tokMinusSign = 9, tokThousands = 10, tokDecPoint = 14,
+       curNumberPartsVersion = 1 };
+
+static int number_part(uint32_t parts, int token) {
+    static const char united_states[] = { [tokPercent] = '%', [tokPlusSign] = '+', [tokMinusSign] = '-',
+                                          [tokThousands] = ',', [tokDecPoint] = '.' };
+    if (!parts || RD16(parts) != curNumberPartsVersion) return united_states[token];
+    return (int)RD16(parts + 2 * (uint32_t)token);
+}
+
+static int exponent_length(const char *text) {
+    int sign = text[1] == '+' || text[1] == '-', n = 1 + sign;
+    if ((text[0] | 0x20) != 'e' || !isdigit((unsigned char)text[n])) return 0;
+    while (isdigit((unsigned char)text[n])) n++;
+    return n;
+}
 
 static void scriptutil_string_to_extended(void) {
-    uint32_t out = pop_l();
+    uint32_t out = pop_l(), parts = pop_l();
     pop_l();
-    pop_l();
-    uint32_t text = pop_l();
-    char number[256];
-    int n = 0, negative = 0, digits = 0;
-    for (int i = 1; i <= (int)RD8(text); i++) {
-        int c = RD8(text + (uint32_t)i);
-        if (c == '(' || c == '-') negative = 1;
-        else if ((c >= '0' && c <= '9') || c == '.') {
+    char text[256], number[256];
+    pstr_to_c(pop_l(), text, sizeof text);
+    int n = 0, digits = 0, negative = 0, percent = 0, status = fFormatOK, point = 0, ended = 0;
+    for (int i = 0; text[i]; i++) {
+        int c = (uint8_t)text[i], exponent = digits && !ended ? exponent_length(text + i) : 0;
+        if (exponent) {
+            memcpy(number + n, text + i, (size_t)exponent);
+            n += exponent;
+            i += exponent - 1;
+            ended = 1;
+        } else if (c >= '0' && c <= '9' && !ended) {
             number[n++] = (char)c;
-            digits += c != '.';
-        } else if (!strchr(" ,$)+", c)) digits = -256;
+            digits++;
+        } else if (c == number_part(parts, tokDecPoint) && !ended) {
+            if (point) status = fExtraDecimal;
+            else number[n++] = '.';
+            point = 1;
+        } else if (c == '(' || c == number_part(parts, tokMinusSign)) negative = 1;
+        else if (c == number_part(parts, tokPercent)) percent = 1;
+        else if (c != number_part(parts, tokThousands) && c != number_part(parts, tokPlusSign) && !strchr(" $)", c) &&
+                 status == fFormatOK) status = fSpuriousChars;
     }
     number[n] = 0;
-    if (digits > 0) wr_ext80(out, negative ? -strtold(number, NULL) : strtold(number, NULL));
-    ret_w(digits > 0 ? fFormatOK : fSpuriousChars);
+    long double value = digits ? strtold(number, NULL) / (percent ? 100 : 1) : 0;
+    wr_ext80(out, negative ? -value : value);
+    ret_w((uint16_t)(digits ? status : fSpuriousChars));
 }
 
 static bool script_text_dispatch(uint32_t sel) {

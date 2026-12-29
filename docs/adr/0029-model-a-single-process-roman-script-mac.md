@@ -30,6 +30,7 @@ The runtime reports one process and one script, and keeps the parts of each reco
 - `is_fixed_style` (`runtime/sane.c`): Pascal and C store the style of a decimal format in the high byte of its word, assembly programs in the whole word. Both are accepted.
 - `t_FP68K` (`runtime/sane.c`): Copy-sign and next-after change their source operand, unlike the other operations with two operands.
 - `sane_text_to_decimal` (`runtime/sane.c`): The scanner accepts what the numeric scanner in PowerPC Numerics accepts. The text may be the start of a number that is still being typed: `12E-` and `IN` are valid prefixes, and the index moves only past what was read. The valid flag is one byte for both kinds of string: the trap is taken to answer with a Boolean, as the Pascal string call does. The C library declares a `short` for its own `str2dec`; no document was found that says how it calls the trap. Digits are kept as written, trailing zeros included, since no document asks for a shortest form.
+- `scriptutil_string_to_extended` (`runtime/extras.c`): StringToExtended reads the number with the separators of the number parts table, or those of the United States when the table is not a version 1 table, because the runtime has no `itl4` to take one from. It does not compare the text with the format, so a number in another layout than the format asks for still answers `fFormatOK`.
 
 ## Consequences
 

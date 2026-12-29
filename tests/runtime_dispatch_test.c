@@ -337,6 +337,36 @@ static uint32_t script(uint32_t selector, char ret, const char *sig, uint32_t a,
     return call_trap(0xA8B5, ret, full, v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
 }
 
+static uint32_t french_number_parts(void) {
+    enum { VERSION = 1, THOUSANDS = 10, DECIMAL_POINT = 14, MINUS_SIGN = 9, PARTS_BYTES = 172 };
+    uint32_t parts = mm_new_ptr(PARTS_BYTES);
+    memset(mem + parts, 0, PARTS_BYTES);
+    WR16(parts, VERSION);
+    WR16(parts + 2 * MINUS_SIGN, '-');
+    WR16(parts + 2 * THOUSANDS, '.');
+    WR16(parts + 2 * DECIMAL_POINT, ',');
+    return parts;
+}
+
+static void test_string_to_extended(void) {
+    enum { fFormatOK = 0, fSpuriousChars = 3, fExtraDecimal = 5 };
+    static const struct { const char *text; bool french; int status; double value; } cases[] = {
+        { "($1,234.5)", false, fFormatOK, -1234.5 }, { "1.234,5", true, fFormatOK, 1234.5 },
+        { "-7", true, fFormatOK, -7 }, { "12.5%", false, fFormatOK, 0.125 },
+        { "1.5E-3", false, fFormatOK, 0.0015 }, { "12 each", false, fSpuriousChars, 12 },
+        { "1.2.5", false, fExtraDecimal, 1.25 }, { "none", false, fSpuriousChars, 0 }, { "", false, fSpuriousChars, 0 }
+    };
+    uint32_t parts = french_number_parts();
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        int before = failures;
+        set_real(real_a, 99);
+        CHECK_EQ(script(0x8210FFE6, 'W', "LLLL", pstring(cases[i].text), 0, cases[i].french ? parts : 0, real_a, 0, 0),
+                 cases[i].status);
+        CHECK_NEAR(real(real_a), cases[i].value);
+        if (failures != before) fprintf(stderr, "  reading \"%s\"\n", cases[i].text);
+    }
+}
+
 static void test_script_text(void) {
     uint32_t text = pstring("It's 12 o'clock") + 1, out = mm_new_ptr(64);
     script(0x8012001A, 'V', "LWWBLL", text, 15, 1, 1, 0, out);
@@ -369,7 +399,7 @@ static void test_script_text(void) {
     CHECK_EQ(RD32(out), 15);
     script(0x8210FFE6, 'W', "LLLL", pstring("($1,234.5)"), 0, 0, real_a, 0, 0);
     CHECK_NEAR(real(real_a), -1234.5);
-    CHECK_EQ(script(0x8210FFE6, 'W', "LLLL", pstring("none"), 0, 0, real_a, 0, 0), 3);
+    test_string_to_extended();
 
     uint32_t when = mm_new_ptr(8), back = mm_new_ptr(8);
     static const struct { int64_t seconds; int year, month, day, hour, weekday; } dates[] = {
