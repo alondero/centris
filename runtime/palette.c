@@ -1,3 +1,4 @@
+#include <math.h>
 #include "palette.h"
 #include "wm.h"
 
@@ -614,6 +615,21 @@ void t_CTab2Palette(uint32_t op) {
         memset(mem + e + 10, 0, 6);
     }
 }
+void t_CopyPalette(uint32_t op) {
+    (void)op;
+    int count = pop_w(), to = pop_w(), from = pop_w();
+    uint32_t dst = pop_l(), src = pop_l();
+    if (!palette_ptr(src) || !palette_ptr(dst) || from < 0 || to < 0 || count <= 0) return;
+    if (count > palette_count(src) - from) count = palette_count(src) - from;
+    if (count <= 0) return;
+    if (to + count > palette_count(dst)) {
+        uint32_t old_size = mm_handle_size(dst), size = (uint32_t)(16 + 16 * (to + count));
+        if (mm_set_handle_size(dst, size) != noErr) return;
+        if (size > old_size) memset(mem + palette_ptr(dst) + old_size, 0, size - old_size);
+        WR16(palette_ptr(dst), (uint16_t)(to + count));
+    }
+    memmove(mem + palette_entry_ptr(dst, to), mem + palette_entry_ptr(src, from), (size_t)count * 16);
+}
 void t_Palette2CTab(uint32_t op) {
     (void)op;
     uint32_t ctab = pop_l(), pal = pop_l();
@@ -631,6 +647,45 @@ void t_Palette2CTab(uint32_t op) {
     }
     ctab_bump_seed(ctab);
 }
+enum { PALETTE_MANAGER_VERSION = 0x0202, PM_UPDATES_GIVEN = 0x8000, PM_UPDATES_BYTE_SHIFT = 8 };
+
+static int palette_device_index(int entry) {
+    uint32_t pal = palette_for_window(qd_port()), ct = qd_display_ctab();
+    uint16_t rgb[3];
+    if (pmap.valid && pmap.pal == pal && pmap.ctab == ct && entry >= 0 && entry < pmap.count &&
+        pmap.map[entry] >= 0) return pmap.map[entry];
+    if (!ct || !palette_ptr(ct) || !palette_entry(pal, entry, rgb)) return 0;
+    return ctab_nearest(ct, (int)ctab_entry_count(ct), rgb, 0, NULL);
+}
+
+static void palette_restore_device(void) {
+    uint32_t ct = qd_display_ctab();
+    if (!ct || !map_restore(ct)) return;
+    ctab_bump_seed(ct);
+    wm_palette_changed();
+}
+
+static void palette_resize(uint32_t pal, int entries) {
+    int old = palette_count(pal);
+    if (!palette_ptr(pal) || entries < 0 || entries > PAL_MAX_ENTRIES) return;
+    mm_set_handle_size(pal, (uint32_t)(16 + 16 * entries));
+    if (mm_handle_size(pal) != (uint32_t)(16 + 16 * entries)) return;
+    WR16(palette_ptr(pal), (uint16_t)entries);
+    if (entries > old) memset(mem + palette_entry_ptr(pal, old), 0, (size_t)(16 * (entries - old)));
+}
+
+static void palette_set_updates(uint32_t pal, int updates) {
+    if (!(updates & PM_UPDATES_GIVEN)) updates = PM_FG_UPDATES | (updates >> PM_UPDATES_BYTE_SHIFT ? PM_BK_UPDATES : 0);
+    for (int i = 0; i < n_win_palettes; i++)
+        if (win_palettes[i].palette == pal) win_palettes[i].updates = updates & (PM_BK_UPDATES | PM_FG_UPDATES);
+}
+
+static int palette_get_updates(uint32_t pal) {
+    for (int i = 0; i < n_win_palettes; i++)
+        if (win_palettes[i].palette == pal) return PM_UPDATES_GIVEN | win_palettes[i].updates;
+    return PM_UPDATES_GIVEN | PM_BK_UPDATES | PM_FG_UPDATES;
+}
+
 void t_PaletteDispatch(uint32_t op) {
     (void)op;
     uint32_t sel = D(0);
@@ -652,21 +707,145 @@ void t_PaletteDispatch(uint32_t op) {
         }
         return;
     }
+    switch (short_sel) {
+    case 0x0000: ret_l((uint32_t)palette_device_index(pop_w())); return;
+    case 0x0002: pop_l(); palette_restore_device(); return;
+    case 0x0003: {
+        int entries = pop_w();
+        palette_resize(pop_l(), entries);
+        return;
+    }
+    case 0x0015: ret_w(PALETTE_MANAGER_VERSION); return;
+    case 0x0616: {
+        int updates = pop_uw();
+        palette_set_updates(pop_l(), updates);
+        return;
+    }
+    case 0x0417: ret_w((uint16_t)palette_get_updates(pop_l())); return;
+    case 0x0013: case 0x0014: case 0x0A13: case 0x0A14: break;
+    default: rt_fatal("PaletteDispatch selector %08X: the size of its result is not known", sel);
+    }
     int new_flags = pop_w();
     int which_flags = pop_w();
     int new_depth = pop_w();
     uint32_t gdh = pop_l();
     int is_set = sel == 0x000A0013u || short_sel == 0x0A13u || short_sel == 0x0013u;
-    int is_has = sel == 0x000A0014u || short_sel == 0x0A14u || short_sel == 0x0014u;
     if (is_set)
         ret_w((uint16_t)qd_set_depth(gdh, new_depth, which_flags, new_flags));
-    else if (is_has)
-        ret_w((uint16_t)qd_has_depth(gdh, new_depth, which_flags, new_flags));
     else
-        rt_fatal("unsupported PaletteDispatch selector %08X", sel);
+        ret_w((uint16_t)qd_has_depth(gdh, new_depth, which_flags, new_flags));
+}
+
+enum { MAX_SMALL_FRACT = 0xFFFF, WHOLE_TURN = 0x10000 };
+typedef struct { double a, b, c; } ColorParts;
+
+static ColorParts read_color(uint32_t p) {
+    return (ColorParts){ RD16(p) / (double)MAX_SMALL_FRACT, RD16(p + 2) / (double)MAX_SMALL_FRACT,
+                         RD16(p + 4) / (double)MAX_SMALL_FRACT };
+}
+static void write_fract(uint32_t p, double v) { WR16(p, (uint16_t)(v * MAX_SMALL_FRACT + 0.5)); }
+static void write_color(uint32_t p, double a, double b, double c) {
+    write_fract(p, a);
+    write_fract(p + 2, b);
+    write_fract(p + 4, c);
+}
+static double read_hue(uint32_t p) { return RD16(p) / (double)WHOLE_TURN; }
+static void write_hue(uint32_t p, double turn) { WR16(p, (uint16_t)(uint32_t)(turn * WHOLE_TURN)); }
+
+static double hue_of(ColorParts rgb, double most, double spread) {
+    if (spread <= 0) return 0;
+    double sixths = most == rgb.a   ? (rgb.b - rgb.c) / spread
+                    : most == rgb.b ? 2 + (rgb.c - rgb.a) / spread
+                                    : 4 + (rgb.a - rgb.b) / spread;
+    return (sixths < 0 ? sixths + 6 : sixths) / 6;
+}
+
+static double part_at_hue(double turn, double least, double most) {
+    if (turn < 0) turn += 1;
+    if (turn >= 1) turn -= 1;
+    double sixths = turn * 6;
+    if (sixths < 1) return least + (most - least) * sixths;
+    if (sixths < 3) return most;
+    if (sixths < 4) return least + (most - least) * (4 - sixths);
+    return least;
+}
+static void write_rgb_at_hue(uint32_t p, double turn, double least, double most) {
+    write_color(p, part_at_hue(turn + 1.0 / 3, least, most), part_at_hue(turn, least, most),
+                part_at_hue(turn - 1.0 / 3, least, most));
+}
+
+static uint32_t complement_of_color(void) {
+    uint32_t to = pop_l(), from = pop_l();
+    for (uint32_t i = 0; i < 6; i += 2) WR16(to + i, (uint16_t)~RD16(from + i));
+    return to;
+}
+void t_CMY2RGB(uint32_t op) { (void)op; complement_of_color(); }
+void t_RGB2CMY(uint32_t op) { (void)op; complement_of_color(); }
+
+void t_HSL2RGB(uint32_t op) {
+    (void)op;
+    uint32_t to = pop_l(), from = pop_l();
+    ColorParts hsl = read_color(from);
+    double half = hsl.b * (hsl.c < 0.5 ? hsl.c : 1 - hsl.c);
+    write_rgb_at_hue(to, read_hue(from), hsl.c - half, hsl.c + half);
+}
+
+void t_RGB2HSL(uint32_t op) {
+    (void)op;
+    uint32_t to = pop_l();
+    ColorParts rgb = read_color(pop_l());
+    double most = fmax(rgb.a, fmax(rgb.b, rgb.c)), least = fmin(rgb.a, fmin(rgb.b, rgb.c)), sum = most + least;
+    double spread = most - least, room = sum < 1 ? sum : 2 - sum;
+    write_color(to, 0, spread > 0 ? spread / room : 0, sum / 2);
+    write_hue(to, hue_of(rgb, most, spread));
+}
+
+void t_HSV2RGB(uint32_t op) {
+    (void)op;
+    uint32_t to = pop_l(), from = pop_l();
+    ColorParts hsv = read_color(from);
+    write_rgb_at_hue(to, read_hue(from), hsv.c * (1 - hsv.b), hsv.c);
+}
+
+void t_RGB2HSV(uint32_t op) {
+    (void)op;
+    uint32_t to = pop_l();
+    ColorParts rgb = read_color(pop_l());
+    double most = fmax(rgb.a, fmax(rgb.b, rgb.c)), spread = most - fmin(rgb.a, fmin(rgb.b, rgb.c));
+    write_color(to, 0, most > 0 ? spread / most : 0, most);
+    write_hue(to, hue_of(rgb, most, spread));
+}
+
+uint16_t fix_to_small_fract(uint32_t fixed) { return fixed > MAX_SMALL_FRACT ? MAX_SMALL_FRACT : (uint16_t)fixed; }
+
+void t_GetColor(uint32_t op) {
+    (void)op;
+    uint32_t out = pop_l(), in = pop_l();
+    pop_l();
+    pop_l();
+    rt_warn_once("GetColor", "there is no colour picker; GetColor answers as if it had been cancelled");
+    memmove(mem + out, mem + in, 6);
+    ret_bool(0);
+}
+
+void t_Pack12(uint32_t op) {
+    int selector = pop_w();
+    switch (selector) {
+    case 1: ret_w(fix_to_small_fract(pop_l())); break;
+    case 2: ret_l(pop_uw()); break;
+    case 3: t_CMY2RGB(op); break;
+    case 4: t_RGB2CMY(op); break;
+    case 5: t_HSL2RGB(op); break;
+    case 6: t_RGB2HSL(op); break;
+    case 7: t_HSV2RGB(op); break;
+    case 8: t_RGB2HSV(op); break;
+    case 9: t_GetColor(op); break;
+    default: rt_fatal("Pack12 selector %d: the size of its arguments is not known", selector);
+    }
 }
 
 void palette_register(void) {
+    TB(0xA82E, t_Pack12);
     TB(0xAA90, t_InitPalettes);
     TB(0xAA91, t_NewPalette);
     TB(0xAA92, t_GetNewPalette);
@@ -684,5 +863,6 @@ void palette_register(void) {
     TB(0xAA9E, t_SetEntryUsage);
     TB(0xAA9F, t_CTab2Palette);
     TB(0xAAA0, t_Palette2CTab);
+    TB(0xAAA1, t_CopyPalette);
     TB(0xAAA2, t_PaletteDispatch);
 }

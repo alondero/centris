@@ -310,7 +310,7 @@ Not the focus of this review, but they will stop titles once graphics/networking
   unregistered; centris/traps.py is also incomplete for AppleTalk/network/QuickTime names,
   which limits survey diagnostics.
 - **File Manager breadth.** Only data forks and host-directory-backed files exist. FSDispatch
-  only handles a small selector set (runtime/file.c:358-368); high-level SetFPos/GetFPos,
+  covers range locks, file IDs and PBCatSearch, but not the server calls; high-level SetFPos/GetFPos,
   Rename, OpenRF, HOpen/HCreate/HDelete (missing on 68k), volume mounting/unmounting, and
   resource-fork writes are absent or partial.
 - **Sound Manager breadth.** Sampled 'snd ' playback, `bufferCmd` and `SndPlayDoubleBuffer` (mixed

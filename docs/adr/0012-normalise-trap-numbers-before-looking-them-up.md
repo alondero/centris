@@ -21,8 +21,14 @@ The dispatcher, the survey and the name tables use the same rules, given below.
 - `test_trap_numbers_are_normalised_like_the_dispatcher` (`tests/test_library.py`): The auto-pop flag of a Toolbox trap is ignored.
 - `test_trap_numbers_are_normalised_like_the_dispatcher` (`tests/test_library.py`): Flags above the low 8 bits of an OS trap are ignored, apart from the HFS bit of the traps that have an HFS form.
 - `test_trap_numbers_are_normalised_like_the_dispatcher` (`tests/test_library.py`): InsXTime shares the InsTime dispatch slot.
+- `TRAPS_WITHOUT_A_HANDLER` (`tests/test_trap_coverage.py`): Every named trap without a handler is listed with the reason. A trap that is missing from both fails the test, so the gap can shrink but not grow unnoticed.
+- `t_LwrString` (`runtime/misc.c`): One trap number serves LowerText, StripText, UpperText and StripUpperText; the flag bits of the trap word choose between them.
 - `NON_TRAP` (`tests/test_quickdraw_coverage.py`): Routines in the reference that are not Toolbox traps: application callback routines (the My methods) and Cursor Utilities helpers that live in a library rather than a QuickDraw trap.
 - `PPC_ONLY` (`tests/test_quickdraw_coverage.py`): GetIndPattern is supplied as a PowerPC import only; the 68k trap is the one documented exception to the 68k trap table.
+- `script_call_without_handler` (`runtime/extras.c`): A selector without a handler is answered with an error, not a stop, wherever the call says how much to take off the stack: ScriptUtil selectors hold the size of the arguments and the result (bit 30 adds a script code of two bytes, which is not in that size), `Pack15` selectors the size of the arguments, and File Manager calls have none. Elsewhere the runtime stops and says that the size is not known, because going on would leave the stack wrong. These calls still stop, on purpose:
+  - Undocumented selectors of `t_HighLevelFSDispatch`, Standard File, the List Manager and the other dispatchers with a selector on the stack or in D0 that does not give the size. Every selector that Inside Macintosh documents for the List Manager has a handler.
+  - `t_Unimplemented` (A89F): the trap that stands for a missing one. Its arguments are those of the missing call, and a Mac stops there with a system error too.
+  - SANE operand formats 3 and 7, which do not exist: there is no value to read and no size to write.
 
 ## Consequences
 

@@ -4,6 +4,8 @@
 
 void t_Delay(uint32_t op);
 void t_TickCount(uint32_t op);
+void t_NMInstall(uint32_t op);
+void t_NMRemove(uint32_t op);
 int ev_wait(uint16_t mask, uint32_t ev, uint32_t sleep_ticks);
 
 CPU cpu;
@@ -58,6 +60,21 @@ uint32_t qd_port(void) { return 0; }
 Point port_origin(uint32_t port) { (void)port; Point p = {0, 0}; return p; }
 void rt_lag(const char *fmt, ...) { (void)fmt; }
 int rt_poll_suspended(void) { return 0; }
+static int beeps, alerts;
+static char alert_text[256];
+void plat_beep(void) { beeps++; }
+void pstr_to_c(uint32_t p, char *out, int max) {
+    int length = mem[p] < max ? mem[p] : max - 1;
+    memcpy(out, mem + p + 1, (size_t)length);
+    out[length] = 0;
+}
+int plat_alert(int type, const char *title, const char *text, const char *const *buttons, int nbuttons,
+               int default_button) {
+    (void)type; (void)title; (void)buttons; (void)nbuttons; (void)default_button;
+    alerts++;
+    snprintf(alert_text, sizeof alert_text, "%s", text);
+    return 1;
+}
 void wm_screen_sync(void) {}
 uint32_t mm_new_ptr(uint32_t size) { (void)size; return 0x300000u; }
 
@@ -86,6 +103,12 @@ uint32_t mm_new_ptr(uint32_t size) { (void)size; return 0x300000u; }
 #define IO_PB 0x200200u
 #define IO_PROC 0x421236u
 #define EV_REC 0x200300u
+#define NM_REQUEST 0x200400u
+#define NM_TEXT 0x200440u
+#define NM_PROC 0x421245u
+enum { NM_TYPE = 4, NM_SOUND = 20, NM_STRING = 24, NM_RESPONSE = 28, NOTIFICATION_TYPE = 8 };
+#define NM_REMOVE_WHEN_DONE 0xFFFFFFFFu
+#define NM_WRONG_TYPE (-299)
 
 struct GuestState {
     CPU cpu;
@@ -723,6 +746,47 @@ static int test_windowed_polling_presents_each_frame(void) {
     return failures;
 }
 
+static int16_t call_notification_trap(void (*trap)(uint32_t), uint32_t request) {
+    cpu.a[0] = request;
+    trap(0);
+    return (int16_t)cpu.d[0];
+}
+
+static void prepare_notification(uint32_t response) {
+    memset(mem + NM_REQUEST, 0, 36);
+    WR16(NM_REQUEST + NM_TYPE, NOTIFICATION_TYPE);
+    WR32(NM_REQUEST + NM_SOUND, 0xFFFFFFFFu);
+    WR32(NM_REQUEST + NM_STRING, NM_TEXT);
+    WR32(NM_REQUEST + NM_RESPONSE, response);
+    memcpy(mem + NM_TEXT, "\005Hello", 6);
+    beeps = alerts = ncallbacks = 0;
+}
+
+static int test_notification_is_given_once_until_removed(void) {
+    prepare_notification(NM_PROC);
+    CHECK(call_notification_trap(t_NMInstall, NM_REQUEST) == 0, "NMInstall failed");
+    CHECK(alerts == 0, "a notification was given inside NMInstall");
+    tasks_pump();
+    tasks_pump();
+    CHECK(alerts == 1 && beeps == 1, "a notification was not given exactly once");
+    CHECK(!strcmp(alert_text, "Hello"), "a notification showed the wrong text");
+    CHECK(ncallbacks == 1 && callback_log[0] == NM_PROC, "the response procedure was not called once");
+    CHECK(call_notification_trap(t_NMRemove, NM_REQUEST) == 0, "NMRemove did not find the request");
+    CHECK(call_notification_trap(t_NMRemove, NM_REQUEST) != 0, "NMRemove removed a request twice");
+    return failures;
+}
+
+static int test_notification_removes_itself_when_asked(void) {
+    prepare_notification(NM_REMOVE_WHEN_DONE);
+    CHECK(call_notification_trap(t_NMInstall, NM_REQUEST) == 0, "NMInstall failed");
+    tasks_pump();
+    CHECK(alerts == 1 && ncallbacks == 0, "a notification without a response procedure was not just given");
+    CHECK(call_notification_trap(t_NMRemove, NM_REQUEST) != 0, "a finished notification stayed installed");
+    WR16(NM_REQUEST + NM_TYPE, 0);
+    CHECK(call_notification_trap(t_NMInstall, NM_REQUEST) == NM_WRONG_TYPE, "NMInstall took a wrong queue type");
+    return failures;
+}
+
 int main(void) {
     mem = (uint8_t *)calloc(LAYOUT_MEM_SIZE, 1);
     if (!mem) return 2;
@@ -744,6 +808,8 @@ int main(void) {
     test_extended_time_manager_prime_after_reinstall_waits();
     test_vbl_callback_removing_next_task_is_safe();
     test_windowed_polling_presents_each_frame();
+    test_notification_is_given_once_until_removed();
+    test_notification_removes_itself_when_asked();
     free(mem);
     if (!failures) printf("ok\n");
     return failures ? 1 : 0;

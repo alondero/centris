@@ -17,6 +17,8 @@ They run from the runtime's ordinary polling points, with the interrupted regist
 - `vbl_advance_one_tick` (`runtime/tasks.c`): Decrement one VBL entry across a single tick boundary. Returns the procedure when the guest count has just reached zero; the count has already been written back so a repeating task can reset it from its callback.
 - `vbl_dispatch_due` (`runtime/tasks.c`): The task stays in the queue only if its callback reloaded vblCount.
 - `tasks_pump` (`runtime/tasks.c`): Run callbacks whose time has arrived. This is a deferred callback context, not a hardware interrupt: the interrupted guest register state is saved and restored around every callback.
+- `nm_dispatch` (`runtime/tasks.c`): Notifications are given from the same polling points: the sound as a beep, the string as a host alert, then the response procedure. There is no process menu to mark, and a request stays queued until it is removed.
+- `t_VInstall` (`runtime/tasks.c`): SlotVInstall is the same call, because all screens share one retrace.
 
 ## Consequences
 

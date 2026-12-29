@@ -66,7 +66,8 @@ const char *const rt_import_names[] = {
     "GetCurrentProcess", "PBControlSync", "PBControlAsync", "Control", "c2pstr", "p2cstr", "UpperString",
     "NGetTrapAddress", "CallUniversalProc", "GetTime", "GetResourceSizeOnDisk",
     "GetToolboxTrapAddress", "GetToolTrapAddress", "GetOSTrapAddress", "GetTrapAddress", "Status", "InsertResMenu",
-    "Gestalt",
+    "Gestalt", "LowercaseText", "UppercaseText", "StripDiacritics", "UppercaseStripDiacritics", "LaunchApplication",
+    "DateString", "TimeString", "NewAliasMinimalFromFullPath", "GetAliasInfo",
 };
 const int rt_import_count = (int)(sizeof rt_import_names / sizeof rt_import_names[0]);
 const CodeFragment rt_fragment = {0};
@@ -673,6 +674,38 @@ static void test_system_imports(void) {
     CHECK_EQ(CALL("GetOSEvent", 1u << evKeyDown, out), 0);
 }
 
+static void test_text_case_imports(void) {
+    static const char *const names[] = {"LowercaseText", "UppercaseText", "StripDiacritics", "UppercaseStripDiacritics"};
+    static const char *const expected[] = {"a\x8E" "b", "A\x83" "B", "aEB", "AEB"};
+    uint32_t text = mm_new_ptr(8);
+    for (int i = 0; i < 4; i++) {
+        memcpy(mem + text, "a\x83" "B", 3);
+        CALL(names[i], text, 3u, 0u);
+        CHECK(!memcmp(mem + text, expected[i], 3));
+    }
+}
+
+static void test_launch_import(void) {
+    enum { launchBlockID = 6, launchControlFlags = 14, extendedBlock = 0x4C43, launchContinue = 0x4000 };
+    uint32_t block = mm_new_ptr(64);
+    memset(mem + block, 0, 64);
+    WR16(block + launchBlockID, extendedBlock);
+    WR16(block + launchControlFlags, launchContinue);
+    CHECK_EQ((int32_t)CALL("LaunchApplication", block), -43);
+}
+
+static void test_date_and_alias_imports(void) {
+    enum { asiVolumeName = -1, longDate = 1 };
+    uint32_t out = mm_new_ptr(256), alias = mm_new_ptr(4);
+    CALL("DateString", 0u, (uint32_t)longDate, out, 0u);
+    CHECK_EQ(memcmp(mem + out, "\x17" "Friday, January 1, 1904", 24), 0);
+    CALL("TimeString", 0u, 0u, out, 0u);
+    CHECK_EQ(memcmp(mem + out, "\x08" "12:00 AM", 9), 0);
+    CHECK_EQ(CALL("NewAliasMinimalFromFullPath", 14u, new_pstring("Elsewhere:file") + 1, 0u, 0u, alias), 0);
+    CHECK_EQ(CALL("GetAliasInfo", RD32(alias), (uint32_t)asiVolumeName, out), 0);
+    CHECK_EQ(memcmp(mem + out, "\x09" "Elsewhere", 10), 0);
+}
+
 static void test_window_and_menu_imports(void) {
     enum { documentProc = 0, FRONT = -1 };
     uint32_t bounds = mm_new_ptr(8), title = new_pstring("bridge"), out = mm_new_ptr(256);
@@ -1070,6 +1103,9 @@ int main(void) {
     test_ppc_imports();
     test_memory_imports();
     test_system_imports();
+    test_text_case_imports();
+    test_launch_import();
+    test_date_and_alias_imports();
     test_window_and_menu_imports();
     test_selector_imports();
     test_param_block_imports();

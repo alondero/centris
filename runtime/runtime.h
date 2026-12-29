@@ -266,6 +266,9 @@ int pstr_eq_ci(uint32_t p, const char *s);
 #define LM_HiliteRGB 0xDA0
 #define LM_TheCrsr 0x844
 #define LM_JIODone 0x8FC
+#define LM_FractEnable 0xBF4
+#define LM_MenuDisable 0xB54
+#define LM_MenuFlash 0xA24
 #define LM_FinderName 0x2E0
 
 /* Gestalt returns 0 and writes *value on success, or gestaltUndefSelectorErr (-5551)
@@ -284,7 +287,9 @@ enum { noErr = 0, memFullErr = -108, nilHandleErr = -109, memWZErr = -111, resNo
        paramErr = -50, rfNumErr = -51, tmfoErr = -42, opWrErr = -49, permErr = -54, posErr = -40,
        nsvErr = -35, bdNamErr = -37, wPrErr = -44, fLckdErr = -45, vLckdErr = -46, fBsyErr = -47,
        fsRnErr = -59, wrPermErr = -61, tmwdoErr = -121, dirNFErr = -120, badMovErr = -122,
-       diffVolErr = -1303, userCanceledErr = -128, afpDenyConflict = -5006,
+       diffVolErr = -1303, userCanceledErr = -128, extFSErr = -58,
+       fidNotFoundErr = -1300, fidExists = -1301, notAFileErr = -1302, catChangedErr = -1304,
+       afpDenyConflict = -5006, afpNoMoreLocks = -5015, afpRangeNotLocked = -5020, afpRangeOverlap = -5021,
        rgnTooBigError = -147, pixMapTooDeepErr = -148, cDepthErr = -157,
        rgnTooBigErr = -500, pictInfoVersionErr = -11000, pictInfoIDErr = -11001,
        pictInfoVerbErr = -11002, cantLoadPickMethodErr = -11003, colorsRequestedErr = -11004,
@@ -320,12 +325,20 @@ const uint8_t *rsrc_raw(uint32_t type, int16_t id, uint32_t *len);
 uint32_t rsrc_loaded_data(uint32_t type, int16_t id);  /* its address in memory, 0 if not loaded */
 int rsrc_release(uint32_t h);
 const char *rsrc_name_at(uint32_t type, int index);
+int16_t rsrc_read_partial(uint32_t h, uint32_t offset, uint32_t buffer, uint32_t count);
+int16_t rsrc_write_partial(uint32_t h, uint32_t offset, uint32_t buffer, uint32_t count);
+int16_t rsrc_set_size(uint32_t h, uint32_t size);
 int rsrc_info_by_handle(uint32_t h, uint32_t *type, int16_t *id);
 void rsrc_add_system(uint32_t type, int16_t id, const uint8_t *data, uint32_t len);
 /* Open a resource file at a host path, returning its resource reference number (> 0) or an
  * OSError. Create writes an empty resource map at path (the caller's data fork already exists).
  * Shared with the high-level File Manager calls (FSpOpenResFile / FSpCreateResFile). */
 int rsrc_open_path(const char *path);
+int16_t file_spec_location(uint32_t spec, char *mac_path, int max, bool *is_folder);
+void t_CloseResFile(uint32_t op);
+void alias_dispatch(int selector);
+void sane_text_to_decimal(bool pascal_string);
+void sane_decimal_to_text(void);
 int rsrc_create_path(const char *path);
 void rsrc_keep_app_changes(void);
 void rsrc_forget_app_changes(void);
@@ -408,6 +421,7 @@ void host_resource_sidecar_path(const char *data_path, char *out, int max);
 int host_mac_path_resolve(int16_t vref, const char *name, char *out, int max, int create_parents);
 int host_mac_path_resolve_dir(int16_t vref, int32_t dirID, const char *name, char *out, int max,
                               int create_parents);
+int16_t host_volume_lock_error(const char *host_path);
 void file_set_volume(int16_t vref);
 int file_add_volume(const char *name, const char *host_dir, int16_t *vref_out);
 int plat_file_dialog(int save, const char *prompt, const char *defname, char *out, int outlen);
@@ -419,6 +433,9 @@ int plat_alert(int type, const char *title, const char *text,
 void plat_sleep_ms(int ms);
 uint64_t plat_microseconds(void);
 uint32_t rt_mactime(void);
+uint32_t rt_date_to_seconds(uint32_t rec);
+void rt_text_case(uint32_t text, int length, int upper, int strip_marks);
+void rt_shut_down(int restart);
 void plat_clipboard_set(const char *mac_text, int n);
 int plat_clipboard_get(char **mac_text);
 void plat_screenshot(const char *path);
@@ -503,6 +520,8 @@ void tm_prime(uint32_t task, int32_t count);
 void tm_remove(uint32_t task);
 int16_t vbl_install(uint32_t task);
 int16_t vbl_remove(uint32_t task);
+int16_t nm_install(uint32_t request);
+int16_t nm_remove(uint32_t request);
 void rt_queue_io_completion(uint32_t pb);
 void tasks_pump(void);
 void tasks_register(void);
@@ -577,3 +596,6 @@ int16_t ppc_GetVRefNum(int16_t ref, uint32_t vrefp);
 int16_t ppc_FindFolder(int16_t vref, uint32_t folderType, int create, uint32_t outVRef, uint32_t outDirID);
 void ppc_fill_std_reply(uint32_t reply, const char *path, int replacing);
 int16_t dialog_find_item(uint32_t d, Point local);
+int16_t dialog_set_default_item(uint32_t d, int16_t item);
+int16_t dialog_set_cancel_item(uint32_t d, int16_t item);
+int dialog_standard_filter(uint32_t d, uint32_t ev, uint32_t item_ptr);

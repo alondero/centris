@@ -35,6 +35,7 @@ extern void t_Allocate(uint32_t);
 extern void t_CompactMem(uint32_t);
 extern void t_Control(uint32_t);
 extern void t_Dequeue(uint32_t);
+extern void t_Launch(uint32_t);
 extern void t_Eject(uint32_t);
 extern void t_EmptyHandle(uint32_t);
 extern void t_Enqueue(uint32_t);
@@ -74,6 +75,7 @@ extern void t_SysError(uint32_t);
 extern void t_ZoneStub(uint32_t);
 extern void t_CacheFlush(uint32_t);
 extern uint32_t fixmath_x2fix(long double x);
+extern uint16_t fix_to_small_fract(uint32_t fixed);
 extern uint32_t fixmath_x2frac(long double x);
 
 
@@ -353,6 +355,11 @@ void ppc_custom_Allocate(void) {
     WR32(pb + PB_REQCOUNT, RD32(count));
     call_register_trap(t_Allocate, 0, pb, 0);
     WR32(count, RD32(pb + PB_ACTCOUNT));
+    ppc.r[3] = os_error_in_d0();
+}
+#define EXTENDED_LAUNCH 0xA9F2u
+void ppc_custom_LaunchApplication(void) {
+    call_register_trap(t_Launch, EXTENDED_LAUNCH, ppc.r[3], 0);
     ppc.r[3] = os_error_in_d0();
 }
 void ppc_custom_Eject(void) {
@@ -718,11 +725,6 @@ void ppc_custom_UprText(void) {
         if (ch >= 'a' && ch <= 'z') WR8(p + i, (uint8_t)(ch - 32));
     }
 }
-void ppc_custom_UpperString(void) {
-    ppc.r[4] = RD8(ppc.r[3]);
-    ppc.r[3]++;
-    ppc_custom_UprText();
-}
 
 void ppc_custom_NumToString(void) {
     char buf[32];
@@ -737,6 +739,43 @@ void ppc_custom_StringToNum(void) {
 void ppc_custom_GetDateTime(void) {
     if (ppc.r[3]) WR32(ppc.r[3], rt_mactime());
 }
+static void ret_oserr(int err) { ppc.r[3] = (uint32_t)(int32_t)err; }
+
+void ppc_custom_DateToSeconds(void) { WR32(ppc_arg(1), rt_date_to_seconds(ppc_arg(0))); }
+void ppc_custom_Date2Secs(void) { ppc_custom_DateToSeconds(); }
+
+void ppc_custom_Microseconds(void) {
+    uint64_t now = plat_microseconds();
+    WR32(ppc_arg(0), (uint32_t)(now >> 32));
+    WR32(ppc_arg(0) + 4, (uint32_t)now);
+}
+
+void ppc_custom_NMInstall(void) { ret_oserr(nm_install(ppc_arg(0))); }
+void ppc_custom_NMRemove(void) { ret_oserr(nm_remove(ppc_arg(0))); }
+void ppc_custom_ReadPartialResource(void) {
+    rsrc_read_partial(ppc_arg(0), ppc_arg(1), ppc_arg(2), ppc_arg(3));
+}
+void ppc_custom_WritePartialResource(void) {
+    rsrc_write_partial(ppc_arg(0), ppc_arg(1), ppc_arg(2), ppc_arg(3));
+}
+void ppc_custom_SetResourceSize(void) { rsrc_set_size(ppc_arg(0), ppc_arg(1)); }
+void ppc_custom_SetDialogDefaultItem(void) { ret_oserr(dialog_set_default_item(ppc_arg(0), (int16_t)ppc_arg(1))); }
+void ppc_custom_SetDialogCancelItem(void) { ret_oserr(dialog_set_cancel_item(ppc_arg(0), (int16_t)ppc_arg(1))); }
+void ppc_custom_StdFilterProc(void) {
+    ppc.r[3] = (uint32_t)dialog_standard_filter(ppc_arg(0), ppc_arg(1), ppc_arg(2));
+}
+void ppc_custom_ShutDwnPower(void) { rt_shut_down(0); }
+void ppc_custom_ShutDwnStart(void) { rt_shut_down(1); }
+void ppc_custom_Fix2SmallFract(void) { ppc.r[3] = fix_to_small_fract(ppc.r[3]); }
+void ppc_custom_SmallFract2Fix(void) { ppc.r[3] &= 0xFFFF; }
+enum { TO_LOWER = 0, TO_UPPER = 1, KEEP_CASE = -1 };
+static void change_text_case(int to, int strip_marks) { rt_text_case(ppc.r[3], (int16_t)ppc.r[4], to, strip_marks); }
+void ppc_custom_LowercaseText(void) { change_text_case(TO_LOWER, 0); }
+void ppc_custom_UppercaseText(void) { change_text_case(TO_UPPER, 0); }
+void ppc_custom_StripDiacritics(void) { change_text_case(KEEP_CASE, 1); }
+void ppc_custom_UppercaseStripDiacritics(void) { change_text_case(TO_UPPER, 1); }
+void ppc_custom_UpperString(void) { rt_text_case(ppc_arg(0) + 1, RD8(ppc_arg(0)), 1, !(ppc_arg(1) & 0xFF)); }
+
 void ppc_custom_IUDatePString(void) {
     int32_t dt = (int32_t)ppc.r[3];
     int longFlag = (int16_t)ppc.r[4];

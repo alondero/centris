@@ -819,6 +819,8 @@ static void qd_init_screen(void) {
     fill_display_pages(0x808080);
 }
 
+#define SCREEN_BITS_BELOW_GLOBALS 122
+
 static void qd_write_screen_bits(uint32_t g) {
     if (!g) return;
     WR32(g - 122, display_draw_page());
@@ -2344,7 +2346,6 @@ void qd_draw_picture(uint32_t pich, Rect dst) {
         }
         case 0x0015: if (p + 2 > end) goto done; p += 2; break; /* PnLocHFrac */
         case 0x0016: if (p + 2 > end) goto done; chExtra = (int16_t)RD16(p); p += 2; break;
-        case 0x0017: case 0x0018: case 0x0019: goto done;
         case 0x001A: if (p + 6 > end) goto done; c.fg = rgb_from_mac(p); p += 6; break;
         case 0x001B: if (p + 6 > end) goto done; c.bk = rgb_from_mac(p); p += 6; break;
         case 0x0020: {
@@ -2681,7 +2682,7 @@ void qd_draw_picture(uint32_t pich, Rect dst) {
                 break;
             }
             if (rt_trace_traps) rt_log("  unsupported PICT opcode %04X at offset %u", op, p - base - (v1 ? 1 : 2));
-            rt_warn_once("pictop", "unsupported PICT opcode %04X", op);
+            rt_warn_once("pictop", "PICT opcode %04X has no documented size: the rest of the picture is not drawn", op);
             goto done;
         }
         if (op == 0x001C) {
@@ -5047,6 +5048,20 @@ void t_AngleFromSlope(uint32_t op) {
     ret_w((uint16_t)a);
 }
 
+void t_SlopeFromAngle(uint32_t op) {
+    (void)op;
+    int angle = pop_w() % 180;
+    double slope = angle % 90 || !angle ? -tan(angle * 3.14159265358979323846 / 180.0) * 65536.0 : INT32_MIN;
+    ret_l((uint32_t)(int32_t)floor(slope + 0.5));
+}
+
+void t_GrafDevice(uint32_t op) { (void)op; WR16(cur_port_checked(), (uint16_t)pop_w()); }
+
+void t_ScrnBitMap(uint32_t op) {
+    (void)op;
+    qd_write_screen_bits(pop_l() + SCREEN_BITS_BELOW_GLOBALS);
+}
+
 void t_OpenPoly(uint32_t op) {
     (void)op;
     uint32_t h = mm_new_handle(10);
@@ -5845,6 +5860,7 @@ void t_Color2Index(uint32_t op) {
 void t_AddSearch(uint32_t op) { (void)op; pop_l(); }
 void t_DelSearch(uint32_t op) { (void)op; pop_l(); }
 void t_ReserveEntry(uint32_t op) { (void)op; pop_w(); pop_w(); }
+void t_ProtectEntry(uint32_t op) { (void)op; pop_w(); pop_w(); }
 void t_Index2Color(uint32_t op) {
     (void)op;
     uint32_t cp = pop_l();
@@ -6431,6 +6447,8 @@ void qd_dispose_screen_buffer(uint32_t pm) {
     }
 }
 
+enum { QD_OFFSCREEN_VERSION = 0x0130 };
+
 void t_QDExtensions(uint32_t op) {
     (void)op;
     int sel = D(0) & 0xFFFF;
@@ -6499,7 +6517,8 @@ void t_QDExtensions(uint32_t op) {
     case 0x13: { pop_l(); ret_bool(1); break; }
     case 0x16: { uint32_t pm = pop_l(); ret_bool(qd_pixmap_32bit(pm)); break; }
     case 0x17: { uint32_t port = pop_l(); ret_l(qd_gworld_pixmap(port)); break; }
-    default: rt_fatal("unsupported QDExtensions selector %X", D(0));
+    case 0x14: ret_l(QD_OFFSCREEN_VERSION); break;
+    default: rt_fatal("QDExtensions selector %08X: the size of its result is not known", D(0));
     }
 }
 
@@ -7453,7 +7472,10 @@ void t_Pack15(uint32_t op) {
         ret_w((uint16_t)qd_dispose_pict_info(id));
         break;
     }
-    default: rt_fatal("unsupported Pack15 selector %X", sel);
+    default:
+        rt_warn_once("Pack15", "Pack15 selector %04X is not implemented", sel);
+        A(7) += (sel >> 8) * 2;
+        ret_w((uint16_t)paramErr);
     }
 }
 
@@ -7615,6 +7637,9 @@ void qd_register(void) {
     TB(0xA8C2, t_FillArc);
     TB(0xA8C3, t_PtToAngle);
     TB(0xA8C4, t_AngleFromSlope);
+    TB(0xA8BC, t_SlopeFromAngle);
+    TB(0xA872, t_GrafDevice);
+    TB(0xA833, t_ScrnBitMap);
     TB(0xA8C6, t_FramePoly);
     TB(0xA8C7, t_PaintPoly);
     TB(0xA8C8, t_ErasePoly);
@@ -7671,6 +7696,7 @@ void qd_register(void) {
     TB(0xAA38, t_UpdatePixMap);
     TB(0xAA3A, t_AddSearch);
     TB(0xAA4C, t_DelSearch);
+    TB(0xAA3D, t_ProtectEntry);
     TB(0xAA3E, t_ReserveEntry);
     TB(0xAA3F, t_SetEntries);
     TB(0xAA40, t_QDError);
