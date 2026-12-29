@@ -645,6 +645,15 @@ static int blocks_other_windows(uint32_t w) {
     return wm_all_dialogs_modal || (modal_framed_dialog(w) && dialog_runs_modally(w));
 }
 
+static void order_native_windows(void) {
+    int ids[MAXWIN], count = 0;
+    for (uint32_t w = RD32(LM_WindowList); w && count < MAXWIN; w = RD32(w + W_NEXT)) {
+        WinInfo *wi = info(w);
+        if (wi && wi->host && !wi->background) ids[count++] = wi->host;
+    }
+    plat_win_order(ids, count, from_host);
+}
+
 static void host_sync(void) {
     if (plat_headless) return;
     uint32_t f = native_front();
@@ -656,6 +665,7 @@ static void host_sync(void) {
     int modal = blocks_other_windows(f);
     for (int i = 0; i < nwins; i++)
         if (!modal || wins[i].w == f) plat_win_enable(wins[i].host, 1);
+    order_native_windows();
     for (int i = 0; i < nwins; i++) {
         WinInfo *wi = &wins[i];
         int vis = RD8(wi->w + W_VISIBLE) != 0;
@@ -664,6 +674,7 @@ static void host_sync(void) {
             plat_win_show(wi->host, vis, vis && wi->w == f && !from_host);
         }
     }
+    order_native_windows();
     if (f != host_front) {
         host_front = f;
         if (f && !from_host) plat_win_activate(info(f)->host);

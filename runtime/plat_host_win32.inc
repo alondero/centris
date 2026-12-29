@@ -312,7 +312,7 @@ typedef struct {
 #endif
     uint32_t *conv;
     int conv_cap;
-    int in_sizemove, size_pending, dirty;
+    int in_sizemove, size_pending, dirty, hidden_with_main;
 } HostWin;
 
 static HostWin hosts[MAXHOST];   /* id = index + 1 */
@@ -941,11 +941,62 @@ void plat_win_set_fullscreen(int id, int fullscreen) {
     InvalidateRect(hw->hwnd, NULL, FALSE);
 }
 
+static void show_in_place(HWND hwnd) {
+    SetWindowPos(hwnd, NULL, 0, 0, 0, 0,
+                 SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE);
+}
+
+static void hide_behind_minimised_main(int minimised) {
+    syncing++;
+    for (int i = 0; i < MAXHOST; i++) {
+        HostWin *hw = &hosts[i];
+        if (!hw->hwnd || i + 1 == main_id || GetWindow(hw->hwnd, GW_OWNER)) continue;
+        if (minimised && IsWindowVisible(hw->hwnd)) {
+            hw->hidden_with_main = 1;
+            ShowWindow(hw->hwnd, SW_HIDE);
+        } else if (!minimised && hw->hidden_with_main) {
+            hw->hidden_with_main = 0;
+            show_in_place(hw->hwnd);
+        }
+    }
+    syncing--;
+}
+
+static int is_below(HWND lower, HWND upper) {
+    for (HWND h = upper; h; h = GetWindow(h, GW_HWNDNEXT))
+        if (h == lower) return 1;
+    return 0;
+}
+
+void plat_win_order(const int *front_to_back, int count, int host_raised_front) {
+    (void)host_raised_front;
+    HWND main = main_hwnd(), previous = NULL;
+    int above = main != NULL;
+    syncing++;
+    for (int i = 0; i < count; i++) {
+        HostWin *hw = host(front_to_back[i]);
+        if (!hw) continue;
+        if (hw->hwnd == main) above = 0;
+        HWND owner = above ? main : NULL;
+        if (GetWindow(hw->hwnd, GW_OWNER) != owner) SetWindowLongPtrW(hw->hwnd, GWLP_HWNDPARENT, (LONG_PTR)owner);
+    }
+    for (int i = 0; i < count; i++) {
+        HostWin *hw = host(front_to_back[i]);
+        if (!hw) continue;
+        if (previous && !is_below(hw->hwnd, previous))
+            SetWindowPos(hw->hwnd, previous, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER | SWP_NOACTIVATE);
+        previous = hw->hwnd;
+    }
+    syncing--;
+}
+
 void plat_win_show(int id, int show, int activate) {
     HostWin *hw = host(id);
     if (!hw) return;
     syncing++;
-    ShowWindow(hw->hwnd, show ? (activate ? SW_SHOW : SW_SHOWNOACTIVATE) : SW_HIDE);
+    hw->hidden_with_main = 0;
+    if (show && !activate) show_in_place(hw->hwnd);
+    else ShowWindow(hw->hwnd, show ? SW_SHOW : SW_HIDE);
     syncing--;
 }
 
@@ -1349,6 +1400,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         }
         break;
     case WM_SIZE:
+        if (hw && h == main_hwnd()) hide_behind_minimised_main(wp == SIZE_MINIMIZED);
         if (hw && !syncing && wp != SIZE_MINIMIZED) {
             if (hw->in_sizemove) hw->size_pending = 1;
             else host_resized(hw);
