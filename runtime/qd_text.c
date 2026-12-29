@@ -81,7 +81,9 @@ static Strike *strike_from_nfnt(const uint8_t *f) {
     return s;
 }
 
-static const uint8_t *app_font(int family, int size, int *out_size) {
+typedef struct { uint32_t type; int16_t family_id, id; int size; } FontResource;
+
+static const uint8_t *app_font(int family, int size, FontResource *found) {
     uint32_t len;
     for (int id = 0; id < 1024; id++) {
         const uint8_t *fond = rsrc_raw(FOURCC('F', 'O', 'N', 'D'), (int16_t)id, &len);
@@ -97,10 +99,14 @@ static const uint8_t *app_font(int family, int size, int *out_size) {
             if (d < bestd) { bestd = d; best = fid; bestsize = fs; }
         }
         if (best < 0) return NULL;
-        const uint8_t *f = rsrc_raw(FOURCC('N', 'F', 'N', 'T'), (int16_t)best, &len);
-        if (!f) f = rsrc_raw(FOURCC('F', 'O', 'N', 'T'), (int16_t)best, &len);
-        if (f) *out_size = bestsize;
-        return f;
+        static const uint32_t strike_types[] = { FOURCC('N', 'F', 'N', 'T'), FOURCC('F', 'O', 'N', 'T') };
+        for (int i = 0; i < 2; i++) {
+            const uint8_t *f = rsrc_raw(strike_types[i], (int16_t)best, &len);
+            if (!f) continue;
+            *found = (FontResource){ strike_types[i], (int16_t)id, (int16_t)best, bestsize };
+            return f;
+        }
+        return NULL;
     }
     return NULL;
 }
@@ -363,16 +369,25 @@ static Strike *strike_with_mac_line_height(int family, int size, int face) {
     return s;
 }
 
+static int actual_family(int family) {
+    enum { applicationFont = 1, geneva = 3 };
+    return family == applicationFont ? geneva : family;
+}
+
+static int actual_size(int family, int size) {
+    enum { systemFont = 0, SYSTEM_SIZE = 12 };
+    return size <= 0 || family == systemFont ? SYSTEM_SIZE : size;
+}
+
 const Strike *font_strike(int family, int size, int face) {
-    if (family == 1) family = 3;
-    if (size <= 0) size = 12;
-    if (family == 0) size = 12;
+    family = actual_family(family);
+    size = actual_size(family, size);
     face &= 3;
     for (int i = 0; i < ncache; i++)
         if (cache[i].family == family && cache[i].size == size && cache[i].face == face) return cache[i].s;
     Strike *s = NULL;
-    int fsize;
-    const uint8_t *f = app_font(family, size, &fsize);
+    FontResource resource;
+    const uint8_t *f = app_font(family, size, &resource);
     if (f) s = strike_from_nfnt(f);
     else s = strike_with_mac_line_height(family, size, face);
     if (ncache < 64) {
@@ -386,7 +401,7 @@ const Strike *font_strike(int family, int size, int face) {
 }
 
 static int synth_bold(int family, int face) {
-    return (face & 1) && app_font(family == 1 ? 3 : family, 12, &(int){0}) != NULL;
+    return (face & 1) && app_font(actual_family(family), 12, &(FontResource){0}) != NULL;
 }
 
 int text_width(int family, int size, int face, const uint8_t *s, int n) {
@@ -676,22 +691,52 @@ void t_MeasureText(uint32_t op) {
     }
 }
 
-enum { WIDTH_EXTRA = 1028, WIDTH_STYLE = 1032, WIDTH_FONT_ID = 1036, WIDTH_SIZE = 1038,
+enum { WIDTH_TAB_FONT = 1024, WIDTH_EXTRA = 1028, WIDTH_STYLE = 1032, WIDTH_FONT_ID = 1036, WIDTH_SIZE = 1038,
+       WIDTH_FACE = 1040, WIDTH_DEVICE = 1042, WIDTH_IN_NUMER = 1044, WIDTH_IN_DENOM = 1048, WIDTH_ACTUAL_FONT_ID = 1052,
+       WIDTH_FAMILY = 1054, WIDTH_ACTUAL_FACE = 1059, WIDTH_V_OUTPUT = 1060, WIDTH_H_OUTPUT = 1062,
+       WIDTH_V_FACTOR = 1064, WIDTH_H_FACTOR = 1066, WIDTH_ACTUAL_SIZE = 1068, WIDTH_TABLE_SIZE = 1070,
        WIDTH_TABLE_BYTES = 1072 };
+enum { FIXED_ONE = 0x10000, SHORT_FIXED_ONE = 0x0100 };
+
+static void write_font_handles(uint32_t table, const FontResource *font) {
+    uint16_t error = (uint16_t)RD16(LM_ResErr);
+    uint32_t strike = rsrc_get(font->type, font->id), family = rsrc_get(FOURCC('F', 'O', 'N', 'D'), font->family_id);
+    uint32_t p = deref(table);
+    WR32(p + WIDTH_TAB_FONT, strike);
+    WR32(p + WIDTH_FAMILY, family);
+    WR16(LM_ResErr, error);
+}
 
 static uint32_t port_width_table(uint32_t port) {
     static uint32_t table;
     if (!table) table = mm_new_handle(WIDTH_TABLE_BYTES);
     uint32_t p = deref(table);
+    int family = (int16_t)RD16(port + PORT_TXFONT), size = (int16_t)RD16(port + PORT_TXSIZE), face = RD8(port + PORT_TXFACE);
+    int used_family = actual_family(family), used_size = actual_size(used_family, size);
+    FontResource resource;
+    int from_program = app_font(used_family, used_size, &resource) != NULL;
     memset(mem + p, 0, WIDTH_TABLE_BYTES);
     for (int i = 0; i < 256; i++) {
         uint8_t ch = (uint8_t)i;
         WR32(p + 4 * i, (uint32_t)port_text_width(port, &ch, 1) << 16);
     }
     WR32(p + WIDTH_EXTRA, RD32(port + PORT_SPEXTRA));
-    WR32(p + WIDTH_STYLE, RD8(port + PORT_TXFACE));
-    WR16(p + WIDTH_FONT_ID, RD16(port + PORT_TXFONT));
-    WR16(p + WIDTH_SIZE, RD16(port + PORT_TXSIZE));
+    WR32(p + WIDTH_STYLE, synth_bold(family, face) ? FIXED_ONE : 0);
+    WR16(p + WIDTH_FONT_ID, (uint16_t)family);
+    WR16(p + WIDTH_SIZE, (uint16_t)size);
+    WR16(p + WIDTH_FACE, (uint16_t)face);
+    WR16(p + WIDTH_DEVICE, RD16(port));
+    wr_pt(p + WIDTH_IN_NUMER, (Point){ 1, 1 });
+    wr_pt(p + WIDTH_IN_DENOM, (Point){ 1, 1 });
+    WR16(p + WIDTH_ACTUAL_FONT_ID, (uint16_t)used_family);
+    WR8(p + WIDTH_ACTUAL_FACE, (uint8_t)face);
+    WR16(p + WIDTH_V_OUTPUT, SHORT_FIXED_ONE);
+    WR16(p + WIDTH_H_OUTPUT, SHORT_FIXED_ONE);
+    WR16(p + WIDTH_V_FACTOR, SHORT_FIXED_ONE);
+    WR16(p + WIDTH_H_FACTOR, SHORT_FIXED_ONE);
+    WR16(p + WIDTH_ACTUAL_SIZE, (uint16_t)(from_program ? resource.size : used_size));
+    WR16(p + WIDTH_TABLE_SIZE, WIDTH_TABLE_BYTES);
+    if (from_program) write_font_handles(table, &resource);
     return table;
 }
 

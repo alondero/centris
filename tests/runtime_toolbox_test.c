@@ -363,6 +363,72 @@ static void test_text_measures(void) {
     CHECK_EQ(RD32(deref(RD32(metrics + 16)) + 4 * 'W'), call_trap(0xA88D, 'W', "W", 'W') << 16);
 }
 
+enum { FONT_FAMILY = 321, FOND_ID = 77, STRIKE_ID = 9001, STRIKE_SIZE = 14, REQUESTED_SIZE = 15, BOLD = 1 };
+enum { TAB_FONT = 1024, SPACE_EXTRA = 1028, STYLE_EXTRA = 1032, FAMILY_ID = 1036, FONT_SIZE = 1038, FACE = 1040,
+       DEVICE = 1042, IN_NUMER = 1044, IN_DENOM = 1048, ACTUAL_FAMILY = 1052, FAMILY_HANDLE = 1054, USED_FAMILY = 1058,
+       ACTUAL_FACE = 1059, V_OUTPUT = 1060, H_OUTPUT = 1062, V_FACTOR = 1064, H_FACTOR = 1066, ACTUAL_SIZE = 1068,
+       TABLE_SIZE = 1070, WIDTH_TABLE_BYTES = 1072 };
+
+static void add_font(uint32_t *family, uint32_t *strike) {
+    static const uint8_t two_letters[] = {
+        0x90, 0, 0, 'A', 0, 'B', 0, 7, 0, 0, 0, 0, 0, 1, 0, 2, 0, 11, 0, 2, 0, 0, 0, 1, 0, 1,
+        0xE0, 0, 0xE0, 0, 0, 0, 0, 1, 0, 2, 0, 3, 0, 5, 0, 7, 0, 3, 0xFF, 0xFF };
+    uint8_t fond[60] = { [2] = FONT_FAMILY >> 8, [3] = FONT_FAMILY & 0xFF, [55] = STRIKE_SIZE,
+                         [58] = STRIKE_ID >> 8, [59] = STRIKE_ID & 0xFF };
+    *strike = mm_new_handle_from(two_letters, sizeof two_letters);
+    *family = mm_new_handle_from(fond, sizeof fond);
+    call_trap(0xA9AB, 'V', "LLWL", *strike, FOURCC('N', 'F', 'N', 'T'), STRIKE_ID, 0);
+    call_trap(0xA9AB, 'V', "LLWL", *family, FOURCC('F', 'O', 'N', 'D'), FOND_ID, 0);
+}
+
+static void test_width_table(void) {
+    const uint32_t one = 0x00010001, fixed_one = 0x10000, metrics = mm_new_ptr(20), text = pstring("A B") + 1;
+    uint32_t family, strike, w = test_window();
+    add_font(&family, &strike);
+    WR16(w, 6);
+    call_trap(0xA887, 'V', "W", FONT_FAMILY);
+    call_trap(0xA88A, 'V', "W", REQUESTED_SIZE);
+    call_trap(0xA888, 'V', "W", BOLD);
+    call_trap(0xA88E, 'V', "L", 2 * fixed_one);
+    call_trap(0xA835, 'V', "L", metrics);
+    uint32_t t = deref(RD32(metrics + 16));
+    CHECK_EQ(mm_handle_size(RD32(metrics + 16)), WIDTH_TABLE_BYTES);
+    CHECK_EQ(RD32(t + 4 * 'A'), 6 * fixed_one);
+    CHECK_EQ(RD32(t + 4 * 'B'), 8 * fixed_one);
+    CHECK_EQ(RD32(t + 4 * 'A') + RD32(t + 4 * ' ') + RD32(t + 4 * 'B'),
+             call_trap(0xA886, 'W', "LWW", text, 0, 3) << 16);
+    CHECK_EQ(RD32(t + TAB_FONT), strike);
+    CHECK_EQ(RD32(t + SPACE_EXTRA), 2 * fixed_one);
+    CHECK_EQ(RD32(t + STYLE_EXTRA), fixed_one);
+    CHECK_EQ(RD16(t + FAMILY_ID), FONT_FAMILY);
+    CHECK_EQ(RD16(t + FONT_SIZE), REQUESTED_SIZE);
+    CHECK_EQ(RD16(t + FACE), BOLD);
+    CHECK_EQ(RD16(t + DEVICE), 6);
+    CHECK_EQ(RD32(t + IN_NUMER), one);
+    CHECK_EQ(RD32(t + IN_DENOM), one);
+    CHECK_EQ(RD16(t + ACTUAL_FAMILY), FONT_FAMILY);
+    CHECK_EQ(RD32(t + FAMILY_HANDLE), family);
+    CHECK_EQ(RD8(t + USED_FAMILY), 0);
+    CHECK_EQ(RD8(t + ACTUAL_FACE), BOLD);
+    for (int factor = V_OUTPUT; factor <= H_FACTOR; factor += 2) CHECK_EQ(RD16(t + (uint32_t)factor), 0x0100);
+    CHECK_EQ(RD16(t + ACTUAL_SIZE), STRIKE_SIZE);
+    CHECK_EQ(RD16(t + TABLE_SIZE), WIDTH_TABLE_BYTES);
+    call_trap(0xA887, 'V', "W", 1);
+    call_trap(0xA88A, 'V', "W", 0);
+    call_trap(0xA888, 'V', "W", 0);
+    call_trap(0xA835, 'V', "L", metrics);
+    t = deref(RD32(metrics + 16));
+    CHECK_EQ(RD32(t + TAB_FONT), 0);
+    CHECK_EQ(RD32(t + FAMILY_HANDLE), 0);
+    CHECK_EQ(RD32(t + STYLE_EXTRA), 0);
+    CHECK_EQ(RD16(t + FAMILY_ID), 1);
+    CHECK_EQ(RD16(t + ACTUAL_FAMILY), 3);
+    CHECK_EQ(RD16(t + FONT_SIZE), 0);
+    CHECK_EQ(RD16(t + ACTUAL_SIZE), 12);
+    call_trap(0xA9AD, 'V', "L", family);
+    call_trap(0xA9AD, 'V', "L", strike);
+}
+
 enum { TE_DEST_TOP = 0, TE_LINE_HEIGHT = 24, TE_JUSTIFICATION = 58, FLUSH_RIGHT = 0xFFFF, CENTRED = 1 };
 
 static int dest_top(uint32_t te) { return (int16_t)RD16(deref(te) + TE_DEST_TOP); }
@@ -715,6 +781,7 @@ int main(int argc, char **argv) {
     test_strings();
     test_key_translation();
     test_text_measures();
+    test_width_table();
     test_text_edit();
     test_menu_items();
     test_dialogs();
