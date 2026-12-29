@@ -198,7 +198,7 @@ class Analysis:
         targets = []
         while table_off in self.code_reloc_offsets:
             target = struct.unpack(">I", self.data[table_off:table_off + 4])[0] - self.layout.CODE_BASE
-            if not func["entry"] < target < func["end"]:
+            if not func["entry"] <= target < func["end"]:
                 break
             targets.append(target)
             table_off += 4

@@ -1277,6 +1277,13 @@ int main(void) {
         an = self.analyse_pef([*words, self.BLR], cases=(20, 24, next_function))
         self.assertEqual(an.switches, {16: [20, 24]})
 
+    def test_powerpc_switch_without_a_bound_may_have_a_case_at_the_function_entry(self):
+        words = [self.TABLE_AT_R4, self.LOAD_CASE, self.TABLE_TO_CTR, self.BCTR, self.NOP, self.BLR]
+        outside = 0x7000
+        an = self.analyse_pef(words, cases=(16, 0, 20, outside))
+        self.assertEqual(an.switches, {12: [16, 0, 20]})
+        self.assertIn('default: rt_fatal("bad switch target', ppc_emit_function(an, an.functions[0]))
+
     def test_powerpc_jump_through_ctr_without_a_table_is_no_switch(self):
         an = self.analyse_pef([self.TABLE_AT_R4, self.TABLE_TO_CTR, self.BCTR, self.NOP, self.BLR], cases=(12, 16))
         self.assertEqual(an.switches, {})
