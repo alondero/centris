@@ -1201,6 +1201,21 @@ static void test_application_file(void) {
     CHECK_EQ(call_pb(0xA011, pb, 0), 0);
 }
 
+static void test_application_file_control_block(void) {
+    enum { ioNamePtr = 18, ioRefNum = 24, ioFCBFlags = 36, ioFCBEOF = 40, ioFCBVRefNum = 52, ioFCBParID = 58 };
+    enum { resourceFork = 0x0200, rootDirectory = 2 };
+    uint32_t pb = mm_new_ptr(128), name = mm_new_ptr(64);
+    memset(mem + pb, 0, 128);
+    WR32(pb + ioNamePtr, name);
+    WR16(pb + ioRefNum, RD16(LM_CurApRefNum));
+    CHECK_EQ(call_pb(0xA260, pb, 0x08), 0);
+    CHECK_EQ(RD32(pb + ioFCBParID), rootDirectory);
+    CHECK_EQ(RD32(pb + ioFCBEOF), APP_FORK_SIZE);
+    CHECK_EQ(RD16(pb + ioFCBFlags), resourceFork);
+    CHECK((int16_t)RD16(pb + ioFCBVRefNum) < 0);
+    CHECK_EQ(memcmp(mem + name, mem + LM_CurApName, RD8(LM_CurApName) + 1u), 0);
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
         fprintf(stderr, "file tests: need a temporary directory\n");
@@ -1211,6 +1226,7 @@ int main(int argc, char **argv) {
     test_headless_clock();
     test_bit9_non_hfs_os_trap_fallback();
     test_application_file();
+    test_application_file_control_block();
     test_old_traps(argv[1]);
     test_save_dialog_name();
     test_hfs_and_fsdispatch(argv[1]);

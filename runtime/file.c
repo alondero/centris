@@ -74,6 +74,7 @@
 #define MAXFILES 32
 #define REF_BASE 10
 #define APP_REF 1
+#define ROOT_DIR_ID 2u
 #define MAXVOLS 8
 #define MAXWD 32
 #define MAXIDS 512
@@ -2429,9 +2430,9 @@ static void pb_get_fcb_info(uint32_t pb) {
         for (int i = 0; i < MAXFILES; i++)
             if (files[i].used && ++seen == index) { f = &files[i]; actual_ref = files[i].ref; break; }
     }
-    if (!f || f->image) { finish_pb(pb, fnfErr); return; }
+    if (!f) { finish_pb(pb, fnfErr); return; }
     PlatFsInfo st;
-    if (plat_fs_stat(f->data_path, &st) != noErr) { finish_pb(pb, ioErr); return; }
+    if (!f->image && plat_fs_stat(f->data_path, &st) != noErr) { finish_pb(pb, ioErr); return; }
     int32_t eof = 0, pos = 0;
     do_get_eof(f, &eof);
     do_get_fpos(f, &pos);
@@ -2443,8 +2444,8 @@ static void pb_get_fcb_info(uint32_t pb) {
     int flags = 0;
     if (f->writable) flags |= 0x0100;
     if (f->is_rsrc) flags |= 0x0200;
-    FileMeta m;
-    get_meta(f->data_path, &m, NULL);
+    FileMeta m = {0};
+    if (!f->image) get_meta(f->data_path, &m, NULL);
     if (m.locked) flags |= 0x2000;
     WR16(pb + IO_FCBFLAGS, (uint16_t)flags);
     WR16(pb + 38, 0);
@@ -2453,9 +2454,13 @@ static void pb_get_fcb_info(uint32_t pb) {
     WR32(pb + IO_FCBCRPS, (uint32_t)pos);
     WR16(pb + IO_FCBVREFNUM, (uint16_t)volumes[f->vol].ref);
     WR32(pb + IO_FCBCLPSIZ, 512);
-    char parent[RT_PATH_MAX], leaf[256];
-    path_parent_leaf(f->data_path, parent, sizeof parent, leaf, sizeof leaf);
-    WR32(pb + IO_FCBPARID, id_for_path(f->vol, parent, 1, 1));
+    uint32_t folder = ROOT_DIR_ID;
+    if (!f->image) {
+        char parent[RT_PATH_MAX], leaf[256];
+        path_parent_leaf(f->data_path, parent, sizeof parent, leaf, sizeof leaf);
+        folder = id_for_path(f->vol, parent, 1, 1);
+    }
+    WR32(pb + IO_FCBPARID, folder);
     finish_pb(pb, noErr);
 }
 
