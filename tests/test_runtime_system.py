@@ -1,6 +1,7 @@
 """Runtime tests for programs that work close to the machine: their own sound driver, code loaded
 at run time, 32-bit addressing, device palettes and changes to their own resource file."""
 import os
+import struct
 import subprocess
 import sys
 import tempfile
@@ -58,6 +59,21 @@ class RuntimeSystemTest(unittest.TestCase):
                 with open(recording, "rb") as f:
                     played = f.read()
                 self.assertIn(bytes(first + i % 100 for i in range(1000)), played)
+
+    @unittest.skipIf(WINDOWS, "waveOut cannot record to a file")
+    def test_double_buffered_sound_keeps_its_channels_and_sample_size(self):
+        for channels, bits in ((1, 8), (2, 8), (1, 16), (2, 16)):
+            with self.subTest(channels=channels, bits=bits):
+                recording = os.path.join(self._tmp.name, f"double-{channels}-{bits}.raw")
+                self._run("play-double-buffer", str(channels), str(bits),
+                          SDL_AUDIODRIVER="disk", SDL_DISKAUDIOFILE=recording)
+                with open(recording, "rb") as f:
+                    played = f.read()
+                samples = [((0x90 if channel else 0x10) + buffer << 8) | frame % 251
+                           for buffer in (0, 1) for frame in range(500) for channel in range(channels)]
+                expected = (struct.pack(f"={len(samples)}H", *samples) if bits == 16
+                            else bytes(sample & 0xFF for sample in samples))
+                self.assertIn(expected, played)
 
 
 if __name__ == "__main__":
