@@ -9,9 +9,12 @@ of contents), the program's table of pointers to its globals and to imported fun
 Addresses inside this module are offsets into the code section unless stated otherwise.
 """
 import struct
+from bisect import bisect_right
 
 from ..formats.pef import PEF
-from .decode import decode_section
+from .decode import decode
+
+BRANCH_ALWAYS = 0b10100
 
 
 class Analysis:
@@ -122,29 +125,108 @@ class Analysis:
             if vector is not None and vector not in self.tvectors:
                 raise ValueError(f"the initialisation or termination routine at data offset {vector:06x} is no transition vector")
 
+    def _direct_target(self, ins):
+        """The code offset that a b or bc instruction names, or None for any other instruction."""
+        if ins.op not in ("b", "bc"):
+            return None
+        displacement = ins.li if ins.op == "b" else ins.bd
+        return displacement - self.layout.CODE_BASE if ins.aa else ins.addr + displacement
+
+    def _called_function(self, ins):
+        """The offset of the program's own function that the instruction calls, or None."""
+        target = self._direct_target(ins)
+        if target is None or not ins.lk or target == ins.addr + 4 or target in self.glue or target == self.tvector_stub:
+            return None
+        return target
+
+    def _decode_at(self, addr):
+        if addr % 4:
+            raise ValueError(f"code address {addr:06x} is not a multiple of 4")
+        return decode(addr, struct.unpack_from(">I", self.code, addr)[0])
+
+    def _reachable_from(self, starts):
+        """The instructions control can reach from the starts and that self.insns does not hold yet."""
+        found = {}
+        waiting = list(starts)
+        while waiting:
+            addr = waiting.pop()
+            if addr in found or addr in self.insns or not 0 <= addr < self.code_end:
+                continue
+            ins = found[addr] = self._decode_at(addr)
+            always_leaves = ins.op == "b" or (ins.op in ("bc", "bclr", "bcctr") and ins.bo & BRANCH_ALWAYS == BRANCH_ALWAYS)
+            if ins.lk or not always_leaves:
+                waiting.append(addr + 4)
+            target = self._direct_target(ins)
+            if target is not None:
+                waiting.append(target)
+        return found
+
+    def _find_instructions(self):
+        """Decode what the program can reach, and what it cannot reach where that is code too."""
+        self.insns = {}
+        self.insns.update(self._reachable_from([self.main_code, *self.tvectors.values()]))
+        self.pointers_to_no_code = {}
+        for off in sorted(self.code_reloc_offsets):
+            pointer = struct.unpack(">I", self.data[off:off + 4])[0] - self.layout.CODE_BASE
+            try:
+                self.insns.update(self._reachable_from([pointer]))
+            except ValueError as error:
+                self.pointers_to_no_code[pointer] = error
+        self.gaps = []
+        unused = []
+        for start, end in self._unreached_ranges():
+            try:
+                unused.append([self._decode_at(addr) for addr in range(start, end, 4)])
+            except ValueError:
+                self.gaps.append((start, end))
+        reached = set(self.insns)
+        reached_entries = self._entries()
+        self.insns.update((ins.addr, ins) for block in unused for ins in block)
+        while broken := self._blocks_with_impossible_branches(unused, reached, reached_entries):
+            for block in broken:
+                unused.remove(block)
+                self.gaps.append((block[0].addr, block[-1].addr + 4))
+                for ins in block:
+                    del self.insns[ins.addr]
+        self.gaps.sort()
+
+    def _unreached_ranges(self):
+        start = None
+        for addr in range(0, self.code_end + 4, 4):
+            if addr < self.code_end and addr not in self.insns:
+                start = addr if start is None else start
+            elif start is not None:
+                yield start, addr
+                start = None
+
+    def _blocks_with_impossible_branches(self, blocks, reached, reached_entries):
+        entries = self._entries()
+
+        def possible(ins):
+            called = self._called_function(ins)
+            if called is not None:
+                return called in reached_entries or (called in self.insns and called not in reached)
+            target = self._direct_target(ins)
+            if target is None or ins.lk:
+                return True
+            return target in self.insns and bisect_right(entries, target) == bisect_right(entries, ins.addr)
+
+        return [block for block in blocks if not all(map(possible, block))]
+
+    def _entries(self):
+        entries = {0, self.main_code, *self.tvectors.values()}
+        entries.update(self._called_function(ins) for ins in self.insns.values())
+        return sorted(e for e in entries if e in self.insns)
+
     def _find_functions(self):
-        insns = decode_section(self.code, 0, self.code_end)
-        self.insns = {i.addr: i for i in insns}
-        entries = {0, self.main_code}
-        for v in self.tvectors.values():
-            entries.add(v)
-        for i in insns:
-            if i.lk == 1 and i.op in ("b", "bc"):
-                if i.op == "b":
-                    target = (i.li - self.layout.CODE_BASE) if i.aa else (i.addr + i.li)
-                else:
-                    target = (i.bd - self.layout.CODE_BASE) if i.aa else (i.addr + i.bd)
-                if target == i.addr + 4:
-                    continue
-                if target not in self.glue and target != self.tvector_stub:
-                    entries.add(target)
-        entries = sorted(e for e in entries if 0 <= e < self.code_end)
+        self._find_instructions()
+        entries = self._entries()
         self.functions = []
         for idx, entry in enumerate(entries):
             end = entries[idx + 1] if idx + 1 < len(entries) else self.code_end
             self.functions.append({
                 "entry": entry, "end": end,
-                "insns": [self.insns[a] for a in range(entry, end, 4)],
+                "insns": [self.insns[a] for a in range(entry, end, 4) if a in self.insns],
             })
         self.entry_set = set(entries)
 
@@ -179,7 +261,7 @@ class Analysis:
                     continue
                 if bound is None:
                     if any(j.op == "lwzx" for j in insns[max(0, k - 10):k]):
-                        targets = self._unbounded_table(table_off, func)
+                        targets = self._unbounded_table(table_off, func, ins)
                         if targets:
                             self.switches[ins.addr] = targets
                     continue
@@ -191,15 +273,21 @@ class Analysis:
                     v = struct.unpack(">I", data[o:o + 4])[0] - layout.CODE_BASE
                     if not (func["entry"] <= v < func["end"]):
                         raise ValueError(f"switch target {v:06x} outside function at {ins.addr:06x}")
+                    self._require_code(v, ins)
                     targets.append(v)
                 self.switches[ins.addr] = targets
 
-    def _unbounded_table(self, table_off, func):
+    def _require_code(self, target, switch):
+        if target in self.pointers_to_no_code:
+            raise ValueError(f"switch at {switch.addr:06x}, case {target:06x}: {self.pointers_to_no_code[target]}")
+
+    def _unbounded_table(self, table_off, func, switch):
         targets = []
         while table_off in self.code_reloc_offsets:
             target = struct.unpack(">I", self.data[table_off:table_off + 4])[0] - self.layout.CODE_BASE
             if not func["entry"] <= target < func["end"]:
                 break
+            self._require_code(target, switch)
             targets.append(target)
             table_off += 4
         return targets

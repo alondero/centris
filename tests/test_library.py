@@ -1292,6 +1292,47 @@ int main(void) {
         an = self.analyse_pef([self.NOP, self.BLR, self.BLR], main_code=8)
         self.assertEqual([(f["entry"], f["end"]) for f in an.functions], [(0, 8), (8, an.code_end)])
 
+    CALL_12_AHEAD, CALL_16_AHEAD, BRANCH_FAR_BACK, NO_OPCODE = 0x4800000D, 0x48000011, 0x4BFF0000, 0x00000000
+    TRACEBACK_TABLE = (NO_OPCODE, 0x00092041, 0x80010000, 0x00000010, 0x00044A4B, 0x4C4D4142)
+
+    def test_powerpc_words_between_functions_that_are_no_instructions_are_left_out(self):
+        an = self.analyse_pef([self.CALL_12_AHEAD, self.BLR, self.NO_OPCODE, self.BLR, self.NO_OPCODE])
+        self.assertEqual([(f["entry"], [i.addr for i in f["insns"]]) for f in an.functions], [(0, [0, 4]), (12, [12])])
+        self.assertEqual(an.gaps[0], (8, 12))
+        self.assertEqual(an.gaps[1][0], 16)
+
+    def test_powerpc_unused_function_between_traceback_tables_is_left_out_with_them(self):
+        unused = (self.CALL_12_AHEAD, self.BRANCH_FAR_BACK, self.BLR)
+        words = [0, self.BLR, *self.TRACEBACK_TABLE, *unused, *self.TRACEBACK_TABLE, self.BLR, self.NOP]
+        last = 4 * (len(words) - 2)
+        words[0] = 0x48000001 | last
+        an = self.analyse_pef(words)
+        self.assertEqual(an.entry_set, {0, last})
+        self.assertEqual(an.gaps, [(8, last)])
+
+    def test_powerpc_unused_code_that_branches_nowhere_is_left_out(self):
+        an = self.analyse_pef([self.CALL_12_AHEAD, self.BLR, self.BRANCH_FAR_BACK, self.BLR, self.NOP, self.BLR])
+        self.assertEqual([f["entry"] for f in an.functions], [0, 12])
+        self.assertEqual(an.gaps, [(8, 12)])
+
+    def test_powerpc_section_may_begin_with_words_that_are_no_instructions(self):
+        an = self.analyse_pef([self.NO_OPCODE, self.BLR, self.BLR], main_code=8)
+        self.assertEqual([f["entry"] for f in an.functions], [8])
+        self.assertEqual(an.gaps, [(0, 8)])
+
+    def test_powerpc_unknown_instruction_that_can_be_reached_is_an_error(self):
+        for words in ([self.NOP, self.NO_OPCODE], [self.CALL_12_AHEAD, self.BLR, self.BLR, self.NO_OPCODE],
+                      [0x41820008, self.BLR, self.NO_OPCODE]):
+            with self.subTest(words=words), self.assertRaisesRegex(ValueError, "unknown opcode 0 at"):
+                self.analyse_pef(words)
+
+    def test_powerpc_unknown_instruction_in_a_switch_case_is_an_error(self):
+        words = [self.TABLE_AT_R4, self.LOAD_CASE, self.TABLE_TO_CTR, self.BCTR, self.BLR, self.NOP, self.NO_OPCODE]
+        bounded = [0x28030001, *words]
+        for name, code, cases in (("unbounded", words, (16, 20)), ("bounded", bounded, (20, 24))):
+            with self.subTest(name), self.assertRaisesRegex(ValueError, "switch.*unknown opcode 0 at"):
+                self.analyse_pef(code, cases=cases)
+
     def test_pef_weak_imports_by_symbol_and_by_library(self):
         from tests.sample_programs import (
             RELOCATE_IMPORTS,

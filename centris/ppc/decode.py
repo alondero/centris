@@ -3,7 +3,6 @@ CodeWarrior-generated PEF code for Mac OS 7-9.
 
 Each decoded instruction is an Insn with canonical op names and raw fields.
 """
-import struct
 
 
 class Insn:
@@ -406,13 +405,3 @@ def decode(addr: int, word: int) -> Insn:
     else:
         raise ValueError(f"unknown opcode {op} at {addr:06x} word {word:08x}")
     return ins
-
-
-def decode_section(code: bytes, start=0, end=None):
-    end = len(code) if end is None else end
-    out = []
-    for off in range(start, end, 4):
-        if off + 4 > len(code):
-            break
-        out.append(decode(off, struct.unpack(">I", code[off:off + 4])[0]))
-    return out

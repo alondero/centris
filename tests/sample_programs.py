@@ -401,6 +401,9 @@ FRAGMENT_LIBRARIES = (
 )
 
 
+TRACEBACK_TABLE = (0, 0x00092041, 0x80010000, 0x00000010, 0x00044A4B, 0x4C4D4142)
+
+
 def _framed(c, label, body):
     c.label(label)
     c.mflr(0)
@@ -411,11 +414,13 @@ def _framed(c, label, body):
     c.lwz(0, 8, 1)
     c.mtlr(0)
     c.blr()
+    c.longs(*TRACEBACK_TABLE)
 
 
 def ppc_fragment_program():
-    """A program with initialisation and termination routines, unused code before its first function, weak
-    imports with and without an implementation, one name from two libraries, and a switch without a bound.
+    """A program with initialisation and termination routines, unused code before its first function, a
+    traceback table (words that are no instructions) after each function, weak imports with and without an
+    implementation, one name from two libraries, and a switch without a bound.
 
     It draws nothing; what it did is in the trace of its calls. A key makes main return and a click calls
     ExitToShell."""

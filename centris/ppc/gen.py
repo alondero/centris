@@ -6,14 +6,27 @@ from .emit import emit_function, fname
 
 PRELUDE = '#include "runtime.h"\n#include "gen.h"\n\n'
 CHUNKS = 16
+GAPS_SHOWN = 8
 
 
 def load(pef_bytes, layout, cfg):
     return Analysis(PEF(pef_bytes), layout, cfg.patches)
 
 
+def gap_report(an):
+    """One line on the parts of the code section that were not recompiled."""
+    base = an.layout.CODE_BASE
+    shown = [f"{base + start:06X}-{base + end:06X}" for start, end in an.gaps[:GAPS_SHOWN]]
+    if len(an.gaps) > GAPS_SHOWN:
+        shown.append("...")
+    size = sum(end - start for start, end in an.gaps)
+    return f"left out {len(an.gaps)} ranges ({size} bytes) that are no code the program can reach, at {', '.join(shown)}"
+
+
 def generate(game, pef_bytes, rsrc_path, out_dir, layout):
     an = load(pef_bytes, layout, game.ppc)
+    if an.gaps:
+        print(gap_report(an))
     w = Writer(out_dir)
 
     protos = ["#pragma once"] + [f"void {fname(an, f['entry'])}(void);" for f in an.functions]

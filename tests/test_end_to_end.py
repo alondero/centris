@@ -184,6 +184,9 @@ class PpcFragmentTest(unittest.TestCase):
     def test_termination_runs_at_exit_to_shell(self):
         self.assertEqual(self.calls_until_ended_by("click 300 225"), [*self.BEFORE_THE_EVENT_LOOP, "ExitToShell", "Button"])
 
+    def test_build_reports_the_words_it_leaves_out(self):
+        self.assertRegex(self.log.getvalue(), r"left out 3 ranges \(72 bytes\).* at 020[0-9A-F]{3}-020[0-9A-F]{3}, ")
+
     def test_survey_does_not_count_absent_weak_imports_as_missing(self):
         text = self.log.getvalue()
         self.assertIn("0 not implemented", text)
