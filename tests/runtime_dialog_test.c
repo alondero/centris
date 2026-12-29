@@ -935,7 +935,6 @@ int main(int argc, char **argv) {
     test_list_cells();
     test_closing_frees();
     test_only_disposing_a_dialog_frees_its_item_list();
-    test_only_disposing_a_dialog_frees_its_item_list();
     test_list_scroll_bar_follows_drawing();
     test_text_scrolls();
     test_style_insert_adds_text_before_the_selection();
