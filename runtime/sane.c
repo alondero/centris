@@ -413,9 +413,9 @@ static ScannedNumber scan_number(const uint8_t *s, int n) {
     return r;
 }
 
-void sane_text_to_decimal(bool pascal) {
+void sane_text_to_decimal(bool pascal_string) {
     uint32_t valid = pop_l(), rec = pop_l(), index = pop_l(), text = pop_l();
-    int n = pascal ? (int)RD8(text) + 1 : (int)strlen((const char *)mem + (text & ADDR_MASK));
+    int n = pascal_string ? (int)RD8(text) + 1 : (int)strlen((const char *)mem + (text & ADDR_MASK));
     int from = (int16_t)RD16(index);
     if (from < 0 || from > n) from = n;
     ScannedNumber r = scan_number(mem + (text & ADDR_MASK) + from, n - from);
@@ -424,7 +424,7 @@ void sane_text_to_decimal(bool pascal) {
     WR16(rec + 2, (uint16_t)r.exponent);
     c_to_pstr(r.digits, rec + 4);
     WR16(index, (uint16_t)(from + r.used));
-    if (pascal) WR8(valid, r.complete);
+    if (pascal_string) WR8(valid, r.complete);
     else WR16(valid, r.complete);
 }
 

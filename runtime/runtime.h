@@ -284,7 +284,7 @@ int rsrc_open_path(const char *path);
 int16_t file_spec_location(uint32_t spec, char *mac_path, int max, bool *is_folder);
 void t_CloseResFile(uint32_t op);
 void alias_dispatch(int selector);
-void sane_text_to_decimal(bool pascal);
+void sane_text_to_decimal(bool pascal_string);
 void sane_decimal_to_text(void);
 int rsrc_create_path(const char *path);
 void rsrc_keep_app_changes(void);
