@@ -1865,6 +1865,83 @@ static void test_large_folder_entries(void) {
     mm_dispose_ptr(text);
 }
 
+static void start_new_run(const char *dir) {
+    char elsewhere[1024];
+    snprintf(elsewhere, sizeof elsewhere, "%s/Elsewhere", dir);
+    plat_set_data_dir(elsewhere);
+    folder_id(1, "");
+    plat_set_data_dir(dir);
+}
+
+static uint32_t create_file_id(uint32_t dir_id, const char *name) {
+    uint32_t pb = named_pb(dir_id, name);
+    CHECK_EQ(call_fs(selCreateFileID, pb), noErr);
+    return RD32(pb + 54);
+}
+
+static void store_file_id(const char *dir, const char *sidecar, uint32_t id) {
+    char path[1024];
+    uint8_t bytes[32] = {0};
+    put32(bytes + 28, id);
+    snprintf(path, sizeof path, "%s/%s", dir, sidecar);
+    FILE *f = fopen(path, "wb");
+    CHECK(f != NULL);
+    if (!f) return;
+    fwrite(bytes, 1, sizeof bytes, f);
+    fclose(f);
+}
+
+static void test_file_ids_stay_unique(const char *dir) {
+    char inside[1024], outside[1024];
+    snprintf(inside, sizeof inside, "%s/Unique/Hidden", dir);
+    snprintf(outside, sizeof outside, "%s-hidden", dir);
+    uint32_t home = make_folder(2, "Unique"), hidden = make_folder(home, "Hidden");
+    make_file(home, "One", "");
+    make_file(home, "Two", "");
+    make_file(home, "Three", "");
+    make_file(hidden, "Unseen", "");
+    uint32_t unseen = create_file_id(hidden, "Unseen");
+    CHECK_EQ(plat_fs_rename(inside, outside), noErr);
+    start_new_run(dir);
+    home = folder_id(2, "Unique");
+    uint32_t one = create_file_id(home, "One");
+    CHECK(one != unseen);
+    CHECK_EQ(plat_fs_rename(outside, inside), noErr);
+
+    CHECK_EQ(call_pb(opHDelete, named_pb(home, "One"), 0), noErr);
+    start_new_run(dir);
+    home = folder_id(2, "Unique");
+    uint32_t two = create_file_id(home, "Two");
+    CHECK(two != one);
+    CHECK_EQ(call_fs(selResolveFileID, file_id_pb(one)), fidNotFoundErr);
+
+    store_file_id(dir, "Unique/.Three.macfinder", 0xFFFFFFFFu);
+    start_new_run(dir);
+    home = folder_id(2, "Unique");
+    uint32_t three = create_file_id(home, "Three");
+    CHECK(three != 0 && three != 0xFFFFFFFFu && three != two);
+    check_file_id_target(three, "Three", home);
+}
+
+static void test_file_ids_run_out(const char *dir) {
+    char root[1024];
+    int16_t vref = 0;
+    snprintf(root, sizeof root, "%s-full", dir);
+    CHECK_EQ(plat_fs_mkdir(root), noErr);
+    CHECK_EQ(file_add_volume("Full", root, &vref), noErr);
+    static const char *const names[] = {"Last", "Next"};
+    for (int i = 0; i < 2; i++) {
+        uint32_t pb = named_pb(2, names[i]);
+        WR16(pb + 22, (uint16_t)vref);
+        CHECK_EQ(call_pb(opHCreate, pb, 0), noErr);
+    }
+    store_file_id(root, ".Last.macfinder", 0x7FFFFFFFu);
+    uint32_t pb = named_pb(2, "Next");
+    WR16(pb + 22, (uint16_t)vref);
+    CHECK_EQ(call_fs(selCreateFileID, pb), ioErr);
+    CHECK_EQ(RD32(pb + 54), 0u);
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
         fprintf(stderr, "file tests: need a temporary directory\n");
@@ -1889,6 +1966,8 @@ int main(int argc, char **argv) {
     test_moving_off_a_locked_volume(argv[1]);
     test_catalog_search_positions(argv[1]);
     test_large_folder_entries();
+    test_file_ids_stay_unique(argv[1]);
+    test_file_ids_run_out(argv[1]);
 #if RT_CPU_PPC
     test_ppc_imports(argv[1]);
 #endif

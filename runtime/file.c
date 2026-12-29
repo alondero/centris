@@ -81,6 +81,8 @@
 #define MAX_SEARCH_CATALOGS 8
 #define SEARCH_FINISHED 0xFFFFFFFFu
 #define FIRST_FILE_ID_REFERENCE 0x01000000u
+#define LAST_FILE_ID_REFERENCE 0x7FFFFFFFu
+#define VOLUME_SIDECAR "..macfinder"
 #define VOLUME_SOFTWARE_LOCK 0x8000u
 
 enum { PERM_EXCLUSIVE_WRITE = 3, PERM_SHARED_WRITE = 4 };
@@ -814,6 +816,10 @@ static void file_mac_path_vref(int16_t vref, const char *name, char *out, int ma
 #include "file_posix.inc"
 #endif
 
+static uint32_t valid_file_id_reference(uint32_t id) {
+    return id >= FIRST_FILE_ID_REFERENCE && id <= LAST_FILE_ID_REFERENCE ? id : 0;
+}
+
 static int read_meta(const char *data_path, FileMeta *m) {
     memset(m, 0, sizeof *m);
     memcpy(m->info, "TEXT????", 8);
@@ -835,7 +841,7 @@ static int read_meta(const char *data_path, FileMeta *m) {
         m->has_md = m->md != 0;
     }
     if (got >= 25) m->locked = buf[24] != 0;
-    if (got >= 32) m->file_id_reference = be32p(buf + 28);
+    if (got >= 32) m->file_id_reference = valid_file_id_reference(be32p(buf + 28));
     return 1;
 }
 
@@ -2866,8 +2872,32 @@ static void set_volume_info(uint32_t pb) {
     finish_pb(pb, noErr);
 }
 
-static uint32_t new_file_id_reference(int vol) {
-    uint32_t highest = last_file_id_reference;
+static FILE *open_volume_sidecar(int vol, const char *mode) {
+    char path[RT_PATH_MAX];
+    path_join(volume_root_path(vol), VOLUME_SIDECAR, path, sizeof path);
+    return fopen(path, mode);
+}
+
+static uint32_t last_file_id_given_on(int vol) {
+    uint8_t bytes[4] = {0};
+    FILE *f = open_volume_sidecar(vol, "rb");
+    if (!f) return 0;
+    size_t got = fread(bytes, 1, sizeof bytes, f);
+    fclose(f);
+    return got == sizeof bytes ? valid_file_id_reference(be32p(bytes)) : 0;
+}
+
+static int store_last_file_id(int vol, uint32_t id) {
+    uint8_t bytes[4];
+    put32p(bytes, id);
+    FILE *f = open_volume_sidecar(vol, "wb");
+    if (!f) return 0;
+    size_t put = fwrite(bytes, 1, sizeof bytes, f);
+    return fclose(f) == 0 && put == sizeof bytes;
+}
+
+static uint32_t highest_file_id_in_tree(int vol) {
+    uint32_t highest = 0;
     Catalog c = {0};
     catalog_build(&c, vol);
     for (int i = 0; i < c.count; i++) {
@@ -2876,8 +2906,21 @@ static uint32_t new_file_id_reference(int vol) {
             highest = m.file_id_reference;
     }
     catalog_free(&c);
-    last_file_id_reference = highest < FIRST_FILE_ID_REFERENCE ? FIRST_FILE_ID_REFERENCE : highest + 1;
-    return last_file_id_reference;
+    return highest;
+}
+
+static int16_t new_file_id_reference(int vol, uint32_t *id) {
+    uint32_t highest = highest_file_id_in_tree(vol);
+    if (last_file_id_reference > highest) highest = last_file_id_reference;
+    for (int i = 0; i < MAXVOLS; i++) {
+        uint32_t given = volumes[i].used ? last_file_id_given_on(i) : 0;
+        if (given > highest) highest = given;
+    }
+    if (highest >= LAST_FILE_ID_REFERENCE) return ioErr;
+    *id = highest < FIRST_FILE_ID_REFERENCE ? FIRST_FILE_ID_REFERENCE : highest + 1;
+    if (!store_last_file_id(vol, *id)) return wPrErr;
+    last_file_id_reference = *id;
+    return noErr;
 }
 
 static void assign_file_id(int vol, const char *path, uint32_t id) {
@@ -2905,7 +2948,9 @@ static int16_t create_file_id_reference(uint32_t pb) {
         return fidExists;
     }
     if (volume_lock_error(vol) != noErr) return vLckdErr;
-    uint32_t id = new_file_id_reference(vol);
+    uint32_t id = 0;
+    int16_t id_error = new_file_id_reference(vol, &id);
+    if (id_error != noErr) return id_error;
     m.file_id_reference = id;
     write_meta(full, &m);
     if (!read_meta(full, &m) || m.file_id_reference != id) return wPrErr;
