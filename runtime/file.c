@@ -652,14 +652,13 @@ static int build_path_ex(int16_t vref, int32_t dirID, const char *name, int crea
     uint32_t base_id = 2;
     int err = resolve_vol_base(vref, &vol, &base, &base_id);
     if (err != noErr) return err;
-    if (dirID != 0) {
-        char dp[RT_PATH_MAX];
-        if (!path_for_id(vol, (uint32_t)dirID, dp, sizeof dp, NULL)) return dirNFErr;
-        base = dp;
-        base_id = (uint32_t)dirID;
-    }
     char base_buf[RT_PATH_MAX];
-    snprintf(base_buf, sizeof base_buf, "%s", base);
+    if (dirID != 0) {
+        if (!path_for_id(vol, (uint32_t)dirID, base_buf, sizeof base_buf, NULL)) return dirNFErr;
+        base_id = (uint32_t)dirID;
+    } else {
+        snprintf(base_buf, sizeof base_buf, "%s", base);
+    }
     base = base_buf;
     PlatFsInfo bst;
     if (plat_fs_stat(base, &bst) != noErr || !bst.is_dir) return dirNFErr;
