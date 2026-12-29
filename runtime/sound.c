@@ -211,8 +211,9 @@ static void start(Chan *c, uint32_t header, uint32_t samples, uint32_t available
     if (rate < 1000) rate = 22254;
     stop(c);
     c->playing = 1;
-    c->done_tick = plat_ticks() + (uint32_t)((uint64_t)n * 60 / rate) + 1;
-    if (rt_trace_traps) rt_log("sound start samples=%u rate=%u ticks=%u", n, rate, c->done_tick - plat_ticks());
+    uint32_t duration = (uint32_t)((uint64_t)n * 60 / rate) + 1;
+    c->done_tick = plat_ticks() + duration;
+    if (rt_trace_traps) rt_log("sound start samples=%u rate=%u ticks=%u", n, rate, duration);
     if (plat_headless) return;
     rt_lag("snd acquire before");
     c->dev = acquire_wave_device(rate);
@@ -264,6 +265,7 @@ static void start_resource(Chan *c, uint32_t resource, uint32_t len) {
 }
 
 static void start_buffer(Chan *c, uint32_t header) {
+    if (!header) return;
     uint32_t samples = RD32(header + SH_SAMPLES);
     samples = (samples ? samples : header + SH_DATA) & ADDR_MASK;
     start(c, header, samples, ADDR_MASK + 1 - samples);
@@ -386,7 +388,8 @@ void sound_idle(void) {
         if (c->chan && c->dbl) dbl_service(c);
         if (!c->chan || !finished(c)) continue;
         if (c->playing) stop(c);
-        while (c->npending > 0 && finished(c)) {
+        uint32_t chan = c->chan;
+        while (c->chan == chan && c->npending > 0 && finished(c)) {
             uint8_t cmd[8];
             memcpy(cmd, c->pending[0], 8);
             memmove(c->pending[0], c->pending[1], 8 * (c->npending - 1));
@@ -484,7 +487,6 @@ static int enqueue(Chan *c, uint32_t cmdp, int no_wait) {
     while (c->npending == COMMAND_QUEUE_LENGTH) {
         if (no_wait || in_idle) return queueFull;
         plat_pump(5);
-        if (plat_headless) plat_sleep_ms(1);
         sound_idle();
         if (c->chan != chan) return -205;
     }
