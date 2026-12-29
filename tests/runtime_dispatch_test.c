@@ -460,12 +460,14 @@ static int os_dispatch(int selector, const char *sig, uint32_t a, uint32_t b) {
     return (int16_t)call_trap(0xA88F, 'W', full, v[0], v[1], v[2]);
 }
 
+enum { noOutstandingHLE = -608 };
+
 static void test_unavailable_services_answer_with_errors(void) {
     uint32_t out = mm_new_ptr(8), pb = mm_new_ptr(128);
-    CHECK_EQ((int16_t)call_trap(0xA88F, 'W', "LLLLW", out, out, 0, out, 0x33), -607);
+    CHECK_EQ((int16_t)call_trap(0xA88F, 'W', "LLLLW", out, out, 0, out, 0x33), noOutstandingHLE);
     CHECK_EQ((int16_t)call_trap(0xA88F, 'W', "LLLLLLW", 0, 0, 0, 0, 0, 0, 0x34), -609);
     CHECK_EQ(call_trap(0xA88F, 'B', "LLLW", 0, 0, out, 0x45), 0);
-    CHECK_EQ((int16_t)RD16(out), -607);
+    CHECK_EQ((int16_t)RD16(out), noOutstandingHLE);
     CHECK_EQ(os_dispatch(0x46, "LL", 0, out), -903);
     CHECK_EQ(os_dispatch(0x36, "LL", 0, out), fnfErr);
     memset(mem + pb, 0, 128);

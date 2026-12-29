@@ -105,7 +105,7 @@ static void t_FontDispatch(uint32_t op) {
 
 #define PSN_LOW 0x2001u
 #define procNotFound (-600)
-enum { noOutstandingHLE = -607, connectionInvalid = -609, noPortErr = -903 };
+enum { noOutstandingHLE = -608, connectionInvalid = -609, noPortErr = -903 };
 
 static int psn_is_current(uint32_t psn) {
     uint32_t hi = RD32(psn), lo = RD32(psn + 4);
