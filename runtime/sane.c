@@ -1,7 +1,12 @@
-#define __USE_MINGW_ANSI_STDIO 1
 #include <math.h>
 #include <fenv.h>
 #include "runtime.h"
+
+#ifdef _WIN32
+#define format_long_double __mingw_snprintf
+#else
+#define format_long_double snprintf
+#endif
 
 enum { FFEXT = 0, FFDBL = 1, FFSGL = 2, FFINT = 4, FFLNG = 5, FFCOMP = 6 };
 
@@ -139,14 +144,14 @@ static void b2d(uint32_t form, long double v, uint32_t dst) {
         strcpy(sig, "0");
     } else if (is_fixed_style(form)) {
         if (digits < 0) digits = 0;
-        snprintf(sig, sizeof sig, "%.0Lf", v * powl(10.0L, digits));
+        format_long_double(sig, sizeof sig, "%.0Lf", v * powl(10.0L, digits));
         exp = -digits;
         if (strlen(sig) > 19) strcpy(sig, "?");
     } else {
         if (digits < 1) digits = 1;
         if (digits > 19) digits = 19;
         char buf[64];
-        snprintf(buf, sizeof buf, "%.*Le", digits - 1, v);
+        format_long_double(buf, sizeof buf, "%.*Le", digits - 1, v);
         int k = 0;
         const char *p = buf;
         for (; *p && *p != 'e'; p++)
