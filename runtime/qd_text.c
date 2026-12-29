@@ -373,8 +373,10 @@ const Strike *font_strike(int family, int size, int face) {
     Strike *s = NULL;
     int fsize;
     const uint8_t *f = app_font(family, size, &fsize);
-    if (f) s = strike_from_nfnt(f);
-    else s = strike_with_mac_line_height(family, size, face);
+    if (f) {
+        s = strike_from_nfnt(f);
+        s->synthetic_bold = face & 1;
+    } else s = strike_with_mac_line_height(family, size, face);
     if (ncache < 64) {
         cache[ncache].family = family;
         cache[ncache].size = size;
@@ -385,13 +387,9 @@ const Strike *font_strike(int family, int size, int face) {
     return s;
 }
 
-static int synth_bold(int family, int face) {
-    return (face & 1) && app_font(family == 1 ? 3 : family, 12, &(int){0}) != NULL;
-}
-
 int text_width(int family, int size, int face, const uint8_t *s, int n) {
     const Strike *st = font_strike(family, size, face);
-    int bold = synth_bold(family, face);
+    int bold = st->synthetic_bold;
     int w = 0;
     for (int i = 0; i < n; i++) w += st->width[s[i]] + bold;
     return w;
@@ -421,7 +419,7 @@ void font_info(int family, int size, int face, int *ascent, int *descent, int *w
 
 int ctx_draw_text(DrawCtx *c, int h, int v, const uint8_t *s, int n, int family, int size, int face, int mode) {
     const Strike *st = font_strike(family, size, face);
-    int bold = synth_bold(family, face);
+    int bold = st->synthetic_bold;
     int copy = (mode & 3) == 0;
     int x = h;
     for (int i = 0; i < n; i++) {

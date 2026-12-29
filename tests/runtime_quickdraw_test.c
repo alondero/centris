@@ -4623,6 +4623,23 @@ static void test_font_without_a_space(void) {
     CHECK_EQ(s->gw[' '], 0);
 }
 
+static void test_bold_text_looks_for_its_font_only_once(void) {
+    enum { family = 501, fontID = 901, bold = 1 };
+    static const uint8_t text[] = "boldface";
+    static const uint16_t font[] = {0x9000, 32, 32, 5, 0, 0, 5, 4, 10, 3, 1, 0, 1,
+                                    0xF800, 0xF800, 0xF800, 0xF800,
+                                    0, 2, 5,
+                                    0x0003, 0x0104};
+    uint16_t fond[30] = {0, family, 32, 32};
+    fond[27] = 12;
+    fond[29] = fontID;
+    int width = text_width(family, 12, bold, text, 8);
+    add_resource(FOURCC('F', 'O', 'N', 'T'), fontID, font, (int)(sizeof font / sizeof font[0]));
+    add_resource(FOURCC('F', 'O', 'N', 'D'), family, fond, 30);
+    CHECK_EQ(text_width(family, 12, bold, text, 8), width);
+    CHECK_EQ(text_width(family, 14, bold, text, 8), text_width(family, 14, 0, text, 8) + 8);
+}
+
 static void test_system_fonts_have_the_line_height_of_the_mac(void) {
     enum { geneva = 3, courier = 22 };
     static const struct { int family, size, height; } cases[] = {
@@ -4687,6 +4704,7 @@ int main(void) {
     test_grayish_text_on_a_bitmap();
     test_grayish_text_in_colour();
     test_font_without_a_space();
+    test_bold_text_looks_for_its_font_only_once();
     test_system_fonts_have_the_line_height_of_the_mac();
     test_rgb_colours_on_a_basic_port_become_classic_ones();
     test_1bit_transparent();

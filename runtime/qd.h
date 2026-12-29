@@ -233,6 +233,7 @@ void qd_dispose_screen_buffer(uint32_t pm);
 
 typedef struct {
     int ascent, descent, leading, widMax;
+    int synthetic_bold;
     int16_t width[256];
     int16_t xoff[256];
     int16_t gw[256];
