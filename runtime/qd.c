@@ -2347,7 +2347,6 @@ void qd_draw_picture(uint32_t pich, Rect dst) {
         }
         case 0x0015: if (p + 2 > end) goto done; p += 2; break; /* PnLocHFrac */
         case 0x0016: if (p + 2 > end) goto done; chExtra = (int16_t)RD16(p); p += 2; break;
-        case 0x0017: case 0x0018: case 0x0019: goto done;
         case 0x001A: if (p + 6 > end) goto done; c.fg = rgb_from_mac(p); p += 6; break;
         case 0x001B: if (p + 6 > end) goto done; c.bk = rgb_from_mac(p); p += 6; break;
         case 0x0020: {
@@ -2684,7 +2683,7 @@ void qd_draw_picture(uint32_t pich, Rect dst) {
                 break;
             }
             if (rt_trace_traps) rt_log("  unsupported PICT opcode %04X at offset %u", op, p - base - (v1 ? 1 : 2));
-            rt_warn_once("pictop", "unsupported PICT opcode %04X", op);
+            rt_warn_once("pictop", "PICT opcode %04X has no documented size: the rest of the picture is not drawn", op);
             goto done;
         }
         if (op == 0x001C) {
