@@ -446,6 +446,20 @@ void t_GetCCursor(uint32_t op) {
     if (!d || len < 4) { ret_l(0); return; }
     ret_l(mm_new_handle_from(d, len));
 }
+static struct tm date_of_mac_seconds(uint32_t seconds) {
+    enum { SECONDS_A_DAY = 86400, FRIDAY = 5, FOUR_YEARS = 4 * 365 + 1, LEAP_YEAR = 366 };
+    static const uint8_t month_days[] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+    int days = (int)(seconds / SECONDS_A_DAY), rest = (int)(seconds % SECONDS_A_DAY);
+    int year = 4 + days / FOUR_YEARS * 4, day = days % FOUR_YEARS, leap = day < LEAP_YEAR, month = 0;
+    if (!leap) {
+        year += 1 + (day - LEAP_YEAR) / 365;
+        day = (day - LEAP_YEAR) % 365;
+    }
+    for (int length; day >= (length = month_days[month] + (month == 1 && leap)); month++) day -= length;
+    return (struct tm){ .tm_year = year, .tm_mon = month, .tm_mday = day + 1, .tm_hour = rest / 3600,
+                        .tm_min = rest / 60 % 60, .tm_sec = rest % 60, .tm_wday = (days + FRIDAY) % 7 };
+}
+
 void t_SetCCursor(uint32_t op) { (void)op; qd_cursor_set_ccursor(pop_l()); }
 void t_DisposeCCursor(uint32_t op) { (void)op; qd_cursor_dispose_ccursor(pop_l()); }
 void t_AllocCursor(uint32_t op) { (void)op; qd_cursor_alloc(); }
@@ -453,13 +467,7 @@ void t_DisposCCursor(uint32_t op) { t_DisposeCCursor(op); }
 
 void t_SecondsToDate(uint32_t op) {
     (void)op;
-    time_t t = (time_t)((int64_t)D(0) - 2082844800LL);
-    struct tm tmv;
-#ifdef _WIN32
-    gmtime_s(&tmv, &t);
-#else
-    gmtime_r(&t, &tmv);
-#endif
+    struct tm tmv = date_of_mac_seconds(D(0));
     uint32_t a = A(0);
     WR16(a, (uint16_t)(tmv.tm_year + 1900));
     WR16(a + 2, (uint16_t)(tmv.tm_mon + 1));
@@ -469,6 +477,122 @@ void t_SecondsToDate(uint32_t op) {
     WR16(a + 10, (uint16_t)tmv.tm_sec);
     WR16(a + 12, (uint16_t)(tmv.tm_wday + 1));
 }
+
+static int64_t days_since_1904(int year, int month, int day) {
+    static const int before_month[12] = { 0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334 };
+    int64_t y = year + (month - 1) / 12, m = (month - 1) % 12;
+    if (m < 0) { m += 12; y--; }
+    int64_t past = y - 1;
+    int64_t leaps = past / 4 - past / 100 + past / 400, leaps_to_1904 = 1903 / 4 - 1903 / 100 + 1903 / 400;
+    int leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    return (y - 1904) * 365 + leaps - leaps_to_1904 + before_month[m] + (leap && m > 1) + day - 1;
+}
+
+uint32_t rt_date_to_seconds(uint32_t rec) {
+    int64_t days = days_since_1904((int16_t)RD16(rec), (int16_t)RD16(rec + 2), (int16_t)RD16(rec + 4));
+    return (uint32_t)(days * 86400 + (int16_t)RD16(rec + 6) * 3600 + (int16_t)RD16(rec + 8) * 60 + (int16_t)RD16(rec + 10));
+}
+
+void t_Date2Secs(uint32_t op) { (void)op; D(0) = rt_date_to_seconds(A(0)); }
+
+static void t_Microseconds(uint32_t op) {
+    (void)op;
+    uint64_t now = plat_microseconds();
+    A(0) = (uint32_t)(now >> 32);
+    D(0) = (uint32_t)now;
+}
+
+void rt_text_case(uint32_t text, int length, int upper, int strip_marks) {
+    enum { LOWER, UPPER, PLAIN };
+    static const uint8_t accented[][3] = {
+        { 0x87, 0xE7, 'a' }, { 0x88, 0xCB, 'a' }, { 0x89, 0xE5, 'a' }, { 0x8A, 0x80, 'a' }, { 0x8B, 0xCC, 'a' },
+        { 0x8C, 0x81, 'a' }, { 0x8D, 0x82, 'c' }, { 0x8E, 0x83, 'e' }, { 0x8F, 0xE9, 'e' }, { 0x90, 0xE6, 'e' },
+        { 0x91, 0xE8, 'e' }, { 0x92, 0xEA, 'i' }, { 0x93, 0xED, 'i' }, { 0x94, 0xEB, 'i' }, { 0x95, 0xEC, 'i' },
+        { 0x96, 0x84, 'n' }, { 0x97, 0xEE, 'o' }, { 0x98, 0xF1, 'o' }, { 0x99, 0xEF, 'o' }, { 0x9A, 0x85, 'o' },
+        { 0x9B, 0xCD, 'o' }, { 0x9C, 0xF2, 'u' }, { 0x9D, 0xF4, 'u' }, { 0x9E, 0xF3, 'u' }, { 0x9F, 0x86, 'u' },
+        { 0xBE, 0xAE, 0 }, { 0xBF, 0xAF, 'o' }, { 0xCF, 0xCE, 0 }, { 0xD8, 0xD9, 'y' } };
+    enum { CHANGE_CASE_BIT = 0x20 };
+    for (int i = 0; i < length; i++) {
+        uint8_t ch = RD8(text + i);
+        for (size_t k = 0; k < sizeof accented / sizeof accented[0]; k++) {
+            const uint8_t *a = accented[k];
+            if (ch != a[LOWER] && ch != a[UPPER]) continue;
+            int is_upper = ch == a[UPPER];
+            if (strip_marks && a[PLAIN]) ch = is_upper ? a[PLAIN] ^ CHANGE_CASE_BIT : a[PLAIN];
+            else if (upper >= 0) ch = a[upper ? UPPER : LOWER];
+            break;
+        }
+        if (upper > 0 && ch >= 'a' && ch <= 'z') ch ^= CHANGE_CASE_BIT;
+        if (upper == 0 && ch >= 'A' && ch <= 'Z') ch ^= CHANGE_CASE_BIT;
+        WR8(text + i, ch);
+    }
+}
+
+enum { MARKS_FLAG = 0x0200, UPPER_FLAG = 0x0400, KEEP_CASE = -1 };
+
+static void t_UprString(uint32_t op) {
+    rt_text_case(A(0), (int)(D(0) & 0xFFFF), 1, (op & MARKS_FLAG) != 0);
+}
+
+static void t_LwrString(uint32_t op) {
+    int strip = (op & MARKS_FLAG) != 0, upper = (op & UPPER_FLAG) ? 1 : strip ? KEEP_CASE : 0;
+    rt_text_case(A(0), (int)(D(0) & 0xFFFF), upper, strip);
+    D(0) = noErr;
+}
+
+void t_NewString(uint32_t op) {
+    (void)op;
+    uint32_t s = pop_l();
+    ret_l(mm_new_handle_from(mem + s, RD8(s) + 1u));
+}
+
+void t_SetString(uint32_t op) {
+    (void)op;
+    uint32_t s = pop_l(), h = pop_l(), size = RD8(s) + 1u;
+    uint8_t copy[256];
+    memcpy(copy, mem + s, size);
+    if (mm_set_handle_size(h, size) == noErr) memcpy(mem + deref(h), copy, size);
+}
+
+enum { KCHR_MODIFIERS = 2, KCHR_TABLE_COUNT = 258, KCHR_TABLES = 260, KCHR_TABLE_SIZE = 128, KEY_UP = 0x80 };
+
+static uint32_t kchr_next_dead_key(uint32_t record) { return record + 4 + 2 * RD16(record + 2) + 2; }
+
+static uint32_t translate_key(uint32_t kchr, uint16_t code, uint32_t state) {
+    int table = RD8(kchr + KCHR_MODIFIERS + (code >> 8)), key = code & 0x7F, tables = RD16(kchr + KCHR_TABLE_COUNT);
+    if (table >= tables) return 0;
+    uint32_t dead_keys = kchr + KCHR_TABLES + (uint32_t)tables * KCHR_TABLE_SIZE;
+    uint8_t ch = RD8(kchr + KCHR_TABLES + (uint32_t)table * KCHR_TABLE_SIZE + (uint32_t)key);
+    if (code & KEY_UP) return ch;
+    uint32_t pending = RD32(state);
+    WR32(state, 0);
+    if (pending) {
+        uint32_t record = kchr + pending, n = RD16(record + 2);
+        for (uint32_t i = 0; i < n; i++)
+            if (RD8(record + 4 + 2 * i) == ch) return RD8(record + 5 + 2 * i);
+        return ((uint32_t)RD8(record + 5 + 2 * n) << 16) | ch;
+    }
+    if (ch) return ch;
+    uint32_t record = dead_keys + 2;
+    for (int i = RD16(dead_keys); i > 0; i--, record = kchr_next_dead_key(record))
+        if (RD8(record) == table && RD8(record + 1) == key) {
+            WR32(state, record - kchr);
+            break;
+        }
+    return 0;
+}
+
+void t_KeyTrans(uint32_t op) {
+    (void)op;
+    uint32_t state = pop_l();
+    uint16_t code = (uint16_t)pop_uw();
+    uint32_t kchr = pop_l();
+    ret_l(kchr ? translate_key(kchr, code, state) : 0);
+}
+
+void t_InitPack(uint32_t op) { (void)op; pop_w(); }
+void t_InitAllPacks(uint32_t op) { (void)op; }
+void t_SystemMenu(uint32_t op) { (void)op; pop_l(); }
 
 void t_ReadDateTime(uint32_t op) {
     (void)op;
@@ -482,6 +606,77 @@ void t_ExitToShell(uint32_t op) {
     plat_shutdown();
     exit(0);
 }
+
+enum { sdOnPowerOff = 1, sdOnRestart = 2, sdOnUnmount = 4, sdOnDrivers = 8, sdRestartOrPower = sdOnPowerOff | sdOnRestart };
+enum { selShutDwnPower = 1, selShutDwnStart = 2, selShutDwnInstall = 3, selShutDwnRemove = 4 };
+#define MAX_SHUTDOWN_PROCS 8
+static struct { uint32_t proc; int flags; } shutdown_procs[MAX_SHUTDOWN_PROCS];
+
+static int due_in_phase(int flags, int phase, int ending) {
+    int endings = flags & sdRestartOrPower;
+    return (flags & phase) && (!endings || (endings & ending));
+}
+
+static void call_shutdown_proc(uint32_t proc, int phase) {
+#if RT_CPU_PPC
+    guest_call(proc, 'V', "W", (uint32_t)phase);
+#else
+    D(0) = (uint32_t)phase;
+    guest_call(proc, 'V', "");
+#endif
+}
+
+void rt_shut_down(int restart) {
+    const int ending = restart ? sdOnRestart : sdOnPowerOff, phases[] = { sdOnDrivers, sdOnUnmount, ending };
+    for (int k = 0; k < 3; k++)
+        for (int i = 0; i < MAX_SHUTDOWN_PROCS; i++) {
+            uint32_t proc = shutdown_procs[i].proc;
+            if (!proc || !due_in_phase(shutdown_procs[i].flags, phases[k], ending)) continue;
+            shutdown_procs[i].proc = 0;
+            call_shutdown_proc(proc, phases[k]);
+        }
+    t_ExitToShell(0);
+}
+
+void t_ShutDown(uint32_t op) {
+    (void)op;
+    int selector = pop_w();
+    if (selector == selShutDwnPower || selector == selShutDwnStart) {
+        rt_shut_down(selector == selShutDwnStart);
+    } else if (selector == selShutDwnInstall || selector == selShutDwnRemove) {
+        int flags = selector == selShutDwnInstall ? pop_w() : 0;
+        uint32_t proc = pop_l(), wanted = flags ? 0 : proc;
+        for (int i = 0; i < MAX_SHUTDOWN_PROCS; i++) {
+            if (shutdown_procs[i].proc != wanted) continue;
+            shutdown_procs[i].proc = flags ? proc : 0;
+            shutdown_procs[i].flags = flags;
+            return;
+        }
+        if (flags) rt_log("too many shutdown procedures: one will not be called");
+    } else {
+        rt_fatal("ShutDown selector %d not implemented", selector);
+    }
+}
+
+static void t_PowerOff(uint32_t op) { (void)op; rt_shut_down(0); }
+
+enum { LAUNCH_EXTENDED = 6, LAUNCH_FLAGS = 14, extendedBlock = 0x4C43, launchContinue = 0x4000 };
+
+static void t_Launch(uint32_t op) {
+    uint32_t pb = A(0);
+    if ((op & 0x3FF) == 0x1F2 && RD16(pb + LAUNCH_EXTENDED) == extendedBlock && (RD16(pb + LAUNCH_FLAGS) & launchContinue)) {
+        D(0) = (uint32_t)(int32_t)fnfErr;
+        return;
+    }
+    rt_log("the program ended to start another one, which has to be started by hand");
+    t_ExitToShell(op);
+}
+
+static void t_SlotManager(uint32_t op) { (void)op; D(0) = (uint32_t)(int32_t)-300; }
+static void t_AttachVBL(uint32_t op) { (void)op; D(0) = noErr; }
+static void t_CountADBs(uint32_t op) { (void)op; D(0) = 0; }
+static void t_ADBReInit(uint32_t op) { (void)op; }
+static void adb_no_device(uint32_t op) { (void)op; D(0) = (uint32_t)-1; }
 
 void t_SysError(uint32_t op) { (void)op; rt_fatal("SysError %d", (int16_t)D(0)); }
 
@@ -756,6 +951,18 @@ void os_register(void) {
     TB(0xA04D, t_PurgeMem);
     TB(0xA04E, t_AddDrive);
     TB(0xA050, t_RelString);
+    TB(0xA054, t_UprString);
+    TB(0xA056, t_LwrString);
+    TB(0xA05B, t_PowerOff);
+    TB(0xA06E, t_SlotManager);
+    TB(0xA071, t_AttachVBL);
+    TB(0xA077, t_CountADBs);
+    TB(0xA078, adb_no_device);
+    TB(0xA079, adb_no_device);
+    TB(0xA07A, adb_no_device);
+    TB(0xA07B, t_ADBReInit);
+    TB(0xA07C, adb_no_device);
+    TB(0xA093, t_Microseconds);
     TB(0xA051, t_ReadXPRam);
     TB(0xA067, t_HSetRBit);
     TB(0xA068, t_HClrRBit);
@@ -793,6 +1000,16 @@ void misc_register(void) {
     TB(0xAA1D, t_AllocCursor);
     TB(0xAA26, t_DisposeCCursor);
     TB(0xA9C6, t_SecondsToDate);
+    TB(0xA9C7, t_Date2Secs);
+    TB(0xA9C3, t_KeyTrans);
+    TB(0xA906, t_NewString);
+    TB(0xA907, t_SetString);
+    TB(0xA9E5, t_InitPack);
+    TB(0xA9E6, t_InitAllPacks);
+    TB(0xA9B5, t_SystemMenu);
+    TB(0xA895, t_ShutDown);
+    TB(0xA9F2, t_Launch);
+    TB(0xA9F3, t_Launch);
     TB(0xA9F4, t_ExitToShell);
     TB(0xA9C9, t_SysError);
     TB(0xA9FF, t_Debugger);

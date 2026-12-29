@@ -301,12 +301,77 @@ static void tm_dispatch_due(void) {
     }
 }
 
+enum { NM_LINK = 0, NM_TYPE = 4, NM_SOUND = 20, NM_STRING = 24, NM_RESPONSE = 28 };
+enum { nmType = 8, nmTypErr = -299 };
+#define REMOVE_WHEN_DONE 0xFFFFFFFFu
+#define MAX_NOTIFICATIONS 16
+
+static struct { uint32_t request; int given; } notifications[MAX_NOTIFICATIONS];
+static int nnotifications;
+
+static int nm_find(uint32_t request) {
+    for (int i = 0; i < nnotifications; i++)
+        if (notifications[i].request == request) return i;
+    return -1;
+}
+
+int16_t nm_install(uint32_t request) {
+    if (!request || (int16_t)RD16(request + NM_TYPE) != nmType) return nmTypErr;
+    if (nm_find(request) >= 0) return noErr;
+    if (nnotifications == MAX_NOTIFICATIONS) return memFullErr;
+    WR32(request + NM_LINK, 0);
+    if (nnotifications) WR32(notifications[nnotifications - 1].request + NM_LINK, request);
+    notifications[nnotifications].request = request;
+    notifications[nnotifications++].given = 0;
+    return noErr;
+}
+
+int16_t nm_remove(uint32_t request) {
+    if (!request || (int16_t)RD16(request + NM_TYPE) != nmType) return nmTypErr;
+    int at = nm_find(request);
+    if (at < 0) return Q_ERR;
+    if (at) WR32(notifications[at - 1].request + NM_LINK, RD32(request + NM_LINK));
+    nnotifications--;
+    memmove(&notifications[at], &notifications[at + 1], sizeof notifications[0] * (size_t)(nnotifications - at));
+    return noErr;
+}
+
+static void nm_give(uint32_t request) {
+    static const char *const buttons[] = { "OK" };
+    uint32_t text = RD32(request + NM_STRING), response = RD32(request + NM_RESPONSE);
+    if (RD32(request + NM_SOUND)) plat_beep();
+    if (text) {
+        char message[256];
+        pstr_to_c(text, message, sizeof message);
+        plat_alert(1, rt_game.name, message, buttons, 1, 1);
+    }
+    if (response == REMOVE_WHEN_DONE) nm_remove(request);
+    else if (response) {
+        GuestState *saved = guest_state_save();
+        guest_call(response, 'V', "L", request);
+        guest_state_restore(saved);
+    }
+}
+
+static void nm_dispatch(void) {
+    for (int i = 0; i < nnotifications; i++) {
+        if (notifications[i].given) continue;
+        notifications[i].given = 1;
+        nm_give(notifications[i].request);
+        i = -1;
+    }
+}
+
+void t_NMInstall(uint32_t op) { (void)op; D(0) = (uint32_t)(int32_t)nm_install(A(0)); }
+void t_NMRemove(uint32_t op) { (void)op; D(0) = (uint32_t)(int32_t)nm_remove(A(0)); }
+
 void tasks_pump(void) {
     if (in_pump) return;
     in_pump = 1;
     tm_dispatch_due();
     vbl_dispatch_due();
     io_dispatch_completions();
+    nm_dispatch();
     in_pump = 0;
 }
 
@@ -343,6 +408,10 @@ void tasks_register(void) {
     TB(0xA059, t_RmvTime);
     TB(0xA033, t_VInstall);
     TB(0xA034, t_VRemove);
+    TB(0xA06F, t_VInstall);
+    TB(0xA070, t_VRemove);
+    TB(0xA05E, t_NMInstall);
+    TB(0xA05F, t_NMRemove);
 }
 
 #if RT_CPU_PPC

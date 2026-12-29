@@ -21,6 +21,7 @@ typedef struct {
     int16_t prev;
     char path[RT_PATH_MAX];
     int dirty;
+    uint8_t attrs;
 } ResFile;
 
 static RsrcEntry *entries;
@@ -32,6 +33,10 @@ static int res_load = 1;
 static struct { uint32_t type; int16_t id; } *app_removed;
 static int napp_removed;
 static int app_dirty;
+static uint8_t app_file_attrs;
+
+enum { mapReadOnly = 0x80, mapChanged = 0x20 };
+enum { resAttrErr = -198, resFNotFound = -193, inputOutOfBounds = -190, writingPastEnd = -189, resourceInMemory = -188 };
 
 static uint32_t be32(const uint8_t *p) { return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3]; }
 static uint16_t be16(const uint8_t *p) { return (uint16_t)((p[0] << 8) | p[1]); }
@@ -60,6 +65,11 @@ static ResFile *resfile_of(int16_t ref) {
     return NULL;
 }
 
+static int map_is_read_only(int16_t ref) {
+    const ResFile *rf = resfile_of(ref);
+    return ((rf ? rf->attrs : app_file_attrs) & mapReadOnly) != 0;
+}
+
 static void mark_dirty(int16_t ref) {
     if (ref < 2) app_dirty = 1;
     ResFile *rf = resfile_of(ref);
@@ -78,7 +88,7 @@ static void remove_entries_for_file(int16_t ref) {
 }
 
 static void sync_entry_from_handle(RsrcEntry *e) {
-    if (!e->handle || !(e->file_ref ? e->owned != NULL : e->changed)) return;
+    if (!e->handle || !RD32(e->handle) || !(e->file_ref ? e->owned != NULL : e->changed)) return;
     uint32_t sz = mm_handle_size(e->handle);
     uint32_t p = RD32(e->handle);
     if (sz != e->len || (sz && p && memcmp(e->data, mem + p, sz) != 0)) {
@@ -424,7 +434,7 @@ static int16_t app_save_changes(void) {
 }
 
 void rsrc_keep_app_changes(void) {
-    if (app_dirty) app_save_changes();
+    if (app_dirty && !map_is_read_only(1)) app_save_changes();
 }
 
 void rsrc_forget_app_changes(void) { app_dirty = 0; }
@@ -720,6 +730,152 @@ void t_GetIndResource(uint32_t op) {
     set_res_err(resNotFound);
     ret_l(0);
 }
+
+enum { ALL_FILES = 0, CURRENT_FILE = 1 };
+#define FIRST_UNIQUE_ID 128
+
+static int in_scope(const RsrcEntry *e, int scope) {
+    if (scope == ALL_FILES) return 1;
+    return cur_ref >= 2 ? e->file_ref == cur_ref : !e->file_ref && !e->system;
+}
+static int first_of_its_type(int at, int scope) {
+    for (int i = 0; i < at; i++)
+        if (entries[i].type == entries[at].type && in_scope(&entries[i], scope)) return 0;
+    return 1;
+}
+static uint32_t nth_type(int index, int scope, int *count) {
+    int n = 0;
+    uint32_t found = 0;
+    for (int i = 0; i < nentries; i++) {
+        if (!in_scope(&entries[i], scope) || !first_of_its_type(i, scope)) continue;
+        if (++n == index) found = entries[i].type;
+    }
+    if (count) *count = n;
+    return found;
+}
+static void ret_type_count(int scope) {
+    int n;
+    nth_type(0, scope, &n);
+    set_res_err(noErr);
+    ret_w((uint16_t)n);
+}
+static void indexed_type(int scope) {
+    int16_t index = pop_w();
+    WR32(pop_l(), nth_type(index, scope, NULL));
+    set_res_err(noErr);
+}
+void t_CountTypes(uint32_t op) { (void)op; ret_type_count(ALL_FILES); }
+void t_Count1Types(uint32_t op) { (void)op; ret_type_count(CURRENT_FILE); }
+void t_GetIndType(uint32_t op) { (void)op; indexed_type(ALL_FILES); }
+void t_Get1IxType(uint32_t op) { (void)op; indexed_type(CURRENT_FILE); }
+
+static int id_is_used(uint32_t type, int id, int scope) {
+    for (int i = 0; i < nentries; i++)
+        if (entries[i].type == type && entries[i].id == id && in_scope(&entries[i], scope)) return 1;
+    return 0;
+}
+static void ret_unique_id(int scope) {
+    uint32_t type = pop_l();
+    int id = FIRST_UNIQUE_ID;
+    while (id < INT16_MAX && id_is_used(type, id, scope)) id++;
+    set_res_err(noErr);
+    ret_w((uint16_t)id);
+}
+void t_UniqueID(uint32_t op) { (void)op; ret_unique_id(ALL_FILES); }
+void t_Unique1ID(uint32_t op) { (void)op; ret_unique_id(CURRENT_FILE); }
+
+void t_GetResFileAttrs(uint32_t op) {
+    (void)op;
+    int16_t ref = pop_w();
+    ResFile *rf = resfile_of(ref);
+    int known = rf || ref == 0 || ref == 1;
+    int attrs = rf ? rf->attrs : app_file_attrs;
+    set_res_err(known ? noErr : resFNotFound);
+    ret_w(known ? (uint16_t)(attrs | ((rf ? rf->dirty : app_dirty) ? mapChanged : 0)) : 0);
+}
+void t_SetResFileAttrs(uint32_t op) {
+    (void)op;
+    uint8_t attrs = (uint8_t)pop_uw();
+    int16_t ref = pop_w();
+    ResFile *rf = resfile_of(ref);
+    if (!rf && ref != 0 && ref != 1) { set_res_err(resFNotFound); return; }
+    if (attrs & mapChanged) mark_dirty(ref);
+    attrs &= (uint8_t)~mapChanged;
+    if (rf) rf->attrs = attrs;
+    else app_file_attrs = attrs;
+    set_res_err(noErr);
+}
+
+static int resize_stored(RsrcEntry *e, uint32_t size) {
+    uint8_t *grown = (uint8_t *)realloc(e->owned, size ? size : 1);
+    if (!grown) return 0;
+    if (size > e->len) memset(grown + e->len, 0, size - e->len);
+    e->owned = grown;
+    e->data = grown;
+    e->len = size;
+    return 1;
+}
+static int begin_stored_change(RsrcEntry *e, uint32_t size) {
+    if (e->system || map_is_read_only(e->file_ref)) return resAttrErr;
+    if (e->handle && RD32(e->handle)) sync_entry_from_handle(e);
+    own_entry(e);
+    if (size > e->len && !resize_stored(e, size)) return memFullErr;
+    mark_dirty(e->file_ref);
+    return noErr;
+}
+static void change_loaded_copy(RsrcEntry *e, uint32_t offset, uint32_t count) {
+    if (!e->handle || !RD32(e->handle)) return;
+    if (mm_handle_size(e->handle) != e->len && mm_set_handle_size(e->handle, e->len) != noErr) return;
+    if (count) memcpy(mem + RD32(e->handle) + offset, e->data + offset, count);
+}
+static int partial_range(uint32_t h, uint32_t offset, uint32_t count, RsrcEntry **entry) {
+    *entry = find_handle(h);
+    if (!*entry) return resNotFound;
+    if (offset > INT32_MAX || count > INT32_MAX || offset > (*entry)->len) return inputOutOfBounds;
+    return noErr;
+}
+int16_t rsrc_read_partial(uint32_t h, uint32_t offset, uint32_t buffer, uint32_t count) {
+    RsrcEntry *e;
+    int err = partial_range(h, offset, count, &e);
+    if (err == noErr && count > e->len - offset) err = inputOutOfBounds;
+    if (err == noErr) {
+        if (count) memcpy(mem + buffer, e->data + offset, count);
+        if (RD32(h)) err = resourceInMemory;
+    }
+    set_res_err(err);
+    return (int16_t)err;
+}
+int16_t rsrc_write_partial(uint32_t h, uint32_t offset, uint32_t buffer, uint32_t count) {
+    RsrcEntry *e;
+    int err = partial_range(h, offset, count, &e);
+    int past_end = err == noErr && count > e->len - offset;
+    if (err == noErr) err = begin_stored_change(e, offset + count);
+    if (err == noErr) {
+        if (count) memcpy(e->owned + offset, mem + buffer, count);
+        change_loaded_copy(e, offset, count);
+        err = RD32(h) ? resourceInMemory : past_end ? writingPastEnd : noErr;
+    }
+    set_res_err(err);
+    return (int16_t)err;
+}
+int16_t rsrc_set_size(uint32_t h, uint32_t size) {
+    RsrcEntry *e = find_handle(h);
+    int err = !e ? resNotFound : size > INT32_MAX ? inputOutOfBounds : begin_stored_change(e, size);
+    if (err == noErr && !resize_stored(e, size)) err = memFullErr;
+    if (err == noErr) change_loaded_copy(e, 0, 0);
+    set_res_err(err);
+    return (int16_t)err;
+}
+void t_ResourceDispatch(uint32_t op) {
+    (void)op;
+    uint32_t a, b, c;
+    switch (D(0) & 0xFFFF) {
+    case 1: a = pop_l(); b = pop_l(); c = pop_l(); rsrc_read_partial(pop_l(), c, b, a); break;
+    case 2: a = pop_l(); b = pop_l(); c = pop_l(); rsrc_write_partial(pop_l(), c, b, a); break;
+    case 3: a = pop_l(); rsrc_set_size(pop_l(), a); break;
+    default: rt_fatal("ResourceDispatch selector %04X not implemented", D(0) & 0xFFFF);
+    }
+}
 void t_HomeResFile(uint32_t op) {
     (void)op;
     uint32_t h = pop_l();
@@ -732,7 +888,7 @@ void t_CloseResFile(uint32_t op) {
     ResFile *rf = resfile_of(ref);
     if (!rf) { set_res_err(rfNumErr); return; }
     sync_file_handles(ref);
-    int16_t err = rf->dirty ? store_resource_file(rf->path, ref) : noErr;
+    int16_t err = rf->dirty && !map_is_read_only(ref) ? store_resource_file(rf->path, ref) : noErr;
     for (int i = 0; i < nentries;) {
         RsrcEntry *e = &entries[i];
         if (e->file_ref == ref) {
@@ -929,6 +1085,7 @@ void t_HCreateResFile(uint32_t op) {
 void t_UpdateResFile(uint32_t op) {
     (void)op;
     int16_t ref = pop_w();
+    if ((ref == 1 || resfile_of(ref)) && map_is_read_only(ref)) { set_res_err(resAttrErr); return; }
     if (ref == 1) {
         set_res_err(app_dirty ? app_save_changes() : noErr);
         return;
@@ -1039,6 +1196,7 @@ void t_WriteResource(uint32_t op) {
     RsrcEntry *e = find_handle(h);
     if (!e) { set_res_err(resNotFound); return; }
     sync_entry_from_handle(e);
+    if ((e->file_ref || e->changed) && map_is_read_only(e->file_ref)) { set_res_err(resAttrErr); return; }
     if (!e->file_ref && e->changed) {
         set_res_err(app_save_changes());
         return;
@@ -1067,6 +1225,17 @@ void rsrc_register(void) {
     TB(0xA99D, t_GetIndResource);
     TB(0xA80E, t_GetIndResource);
     TB(0xA9A4, t_HomeResFile);
+    TB(0xA99E, t_CountTypes);
+    TB(0xA81C, t_Count1Types);
+    TB(0xA99F, t_GetIndType);
+    TB(0xA80F, t_Get1IxType);
+    TB(0xA9C1, t_UniqueID);
+    TB(0xA810, t_Unique1ID);
+    TB(0xA80C, t_GetResource);
+    TB(0xA821, t_SizeResource);
+    TB(0xA9F6, t_GetResFileAttrs);
+    TB(0xA9F7, t_SetResFileAttrs);
+    TB(0xA822, t_ResourceDispatch);
     TB(0xA99A, t_CloseResFile);
     TB(0xA993, t_SetResPurge);
     TB(0xA9A8, t_GetResInfo);
