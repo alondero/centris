@@ -258,6 +258,7 @@ static void insert_items_of(uint32_t m, int after, uint32_t source) {
     uint32_t at = after < count_items(m) ? item_ptr(m, after + 1) - mp(m) : menu_end(m) - mp(m);
     uint32_t start = 14 + 1 + RD8(mp(source) + 14), length = menu_end(source) - mp(source) - start;
     uint32_t old = mm_handle_size(m);
+    if (old <= at) return;
     mm_set_handle_size(m, old + length);
     uint8_t *b = mem + mp(m);
     memmove(b + at + length, b + at, old - at);
