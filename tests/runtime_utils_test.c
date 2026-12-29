@@ -61,6 +61,7 @@ const char *const rt_import_names[] = {
     "FlushFonts", "GetPreserveGlyph", "SetPreserveGlyph", "SndManagerStatus", "TempNewHandle", "SameProcess",
     "GetCurrentProcess", "PBControlSync", "PBControlAsync", "Control", "c2pstr", "p2cstr", "UpperString",
     "NGetTrapAddress", "CallUniversalProc", "GetTime", "GetResourceSizeOnDisk",
+    "GetToolboxTrapAddress", "GetToolTrapAddress", "GetOSTrapAddress", "GetTrapAddress", "Status", "InsertResMenu",
 };
 const int rt_import_count = (int)(sizeof rt_import_names / sizeof rt_import_names[0]);
 #else
@@ -716,6 +717,80 @@ static void test_param_block_imports(void) {
     CHECK_EQ(received_words[1], 12);
 }
 #endif
+static uint32_t new_named_resource(uint32_t type, int id, const char *name) {
+    uint32_t h = mm_new_handle(4), pname = mm_new_ptr(64);
+    c_to_pstr(name, pname);
+    call_trap(0xA9AB, 'V', "LLWL", h, type, (uint32_t)id, pname);
+    return h;
+}
+
+static void insert_resources(uint32_t menu, uint32_t type, int after) {
+#if RT_CPU_PPC
+    CALL("InsertResMenu", menu, type, (uint32_t)after);
+#else
+    uint32_t before = cpu.a[7];
+    PUSH32(menu);
+    PUSH32(type);
+    PUSH16((uint16_t)after);
+    TRAP(0xA951);
+    CHECK_EQ(cpu.a[7], before);
+    cpu.a[7] = before;
+#endif
+}
+
+static void check_items(uint32_t menu, int count, const char *const *expected) {
+    CHECK_EQ(menu_count_items(menu), count);
+    for (int i = 0; i < count; i++) {
+        char text[256];
+        menu_item_text(menu, i + 1, text, sizeof text);
+        if (strcmp(text, expected[i])) { fprintf(stderr, "FAIL: item %d is %s, expected %s\n", i + 1, text, expected[i]); failures++; }
+    }
+}
+
+static void test_insert_resource_names_into_a_menu(void) {
+    uint32_t type = FOURCC('L', 'e', 'v', 'l'), title = mm_new_ptr(16), items = mm_new_ptr(32);
+    const char *const names[] = {"cellar", "Attic/A;(B", ".driver", "%hidden", "", "Bridge"};
+    for (int i = 0; i < 6; i++) new_named_resource(type, 128 + i, names[i]);
+    c_to_pstr("Levels", title);
+    c_to_pstr("One;(Two;Three", items);
+    uint32_t menu = call_trap(0xA931, 'L', "WL", 300u, title);
+    call_trap(0xA933, 'V', "LL", menu, items);
+
+    insert_resources(menu, type, 1);
+    check_items(menu, 6, (const char *const[]){"One", "Attic/A;(B", "Bridge", "cellar", "Two", "Three"});
+    CHECK_EQ(RD32(deref(menu) + 10) & 0x7F, 0x5F);
+
+    insert_resources(menu, type, 99);
+    CHECK_EQ(menu_count_items(menu), 9);
+    insert_resources(menu, FOURCC('N', 'o', 'n', 'e'), 0);
+    CHECK_EQ(menu_count_items(menu), 9);
+    insert_resources(menu, type, 0);
+    CHECK_EQ(menu_count_items(menu), 12);
+    char text[256];
+    menu_item_text(menu, 1, text, sizeof text);
+    CHECK(!strcmp(text, "Attic/A;(B"));
+    menu_item_text(menu, 12, text, sizeof text);
+    CHECK(!strcmp(text, "cellar"));
+}
+
+static void test_insert_more_resources_than_enable_flags(void) {
+    uint32_t type = FOURCC('M', 'a', 'n', 'y'), title = mm_new_ptr(16), items = mm_new_ptr(32);
+    for (int i = 0; i < 40; i++) {
+        char name[16];
+        snprintf(name, sizeof name, "Item %02d", i);
+        new_named_resource(type, 128 + i, name);
+    }
+    c_to_pstr("Many", title);
+    c_to_pstr("(Off", items);
+    uint32_t menu = call_trap(0xA931, 'L', "WL", 301u, title);
+    call_trap(0xA933, 'V', "LL", menu, items);
+    insert_resources(menu, type, 1);
+    CHECK_EQ(menu_count_items(menu), 41);
+    CHECK_EQ(RD32(deref(menu) + 10), 0xFFFFFFFDu);
+    insert_resources(menu, type, 35);
+    CHECK_EQ(menu_count_items(menu), 81);
+    CHECK_EQ(RD32(deref(menu) + 10), 0xFFFFFFFDu);
+}
 
 static void test_script_manager(void) {
     CHECK_EQ(call_trap(0xA8B5, 'W', "L", 0x82000000u), 0);                    /* FontScript */
@@ -744,6 +819,8 @@ int main(void) {
     test_dequeue_only_element();
     test_dequeue_while_walking();
     test_script_manager();
+    test_insert_resource_names_into_a_menu();
+    test_insert_more_resources_than_enable_flags();
 #if RT_CPU_PPC
     test_ppc_imports();
     test_memory_imports();

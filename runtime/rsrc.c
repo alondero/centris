@@ -690,6 +690,11 @@ void t_GetString(uint32_t op) {
     int16_t id = pop_w();
     ret_l(rsrc_get(FOURCC('S', 'T', 'R', ' '), id));
 }
+const char *rsrc_name_at(uint32_t type, int index) {
+    for (int i = 0; i < nentries; i++)
+        if (entries[i].type == type && !index--) return entries[i].name;
+    return NULL;
+}
 void t_CountResources(uint32_t op) {
     (void)op;
     uint32_t type = pop_l();
