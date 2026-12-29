@@ -312,7 +312,6 @@
 /* CharByte */
 /* CharByte(textBuf: Ptr; textOffset: INTEGER): INTEGER */
 /* Clip region */
-/* Color, DeepGWorlds, DirectPixMaps */
 /* Command ids carry the Mac menu id and item: (id << 8) | item. */
 /* Content in Mac global coordinates; pixels is the Mac address of width x height pixels at * depth (1/2/4/8/16/32) with the given color table for indexed depths. */
 /* DIBadMount(Point pt, LONGINT evtmess) -> INTEGER */
@@ -545,7 +544,6 @@
 /* full precision, for matching */
 /* gdDevType */
 /* gdDevType|ext32Device|noDriver|allInit|mainScreen|ramInit|screenDevice|screenActive */
-/* gestaltUndefSelectorErr */
 /* global: the content while visible, empty while hidden */
 /* gw x height, one byte per pixel */
 /* headless or no audio device: tick at which playback ends */

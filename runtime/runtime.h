@@ -182,6 +182,7 @@ int pstr_eq_ci(uint32_t p, const char *s);
 #define LM_ROMBase 0x2AE
 #define LM_Lo3Bytes 0x31A
 #define LM_CPUFlag 0x12F
+#define LM_SysVersion 0x15A
 #define LM_ScrnBase 0x824
 #define LM_MTemp 0x828
 #define LM_RawMouse 0x82C
@@ -233,6 +234,13 @@ int pstr_eq_ci(uint32_t p, const char *s);
 
 /* Gestalt returns 0 and writes *value on success, or gestaltUndefSelectorErr (-5551)
  * and writes 0 when the selector is unknown. Shared by the 68k trap and PPC import. */
+#if RT_CPU_PPC
+enum { MODEL_CPU_FLAG = 4 };
+#else
+enum { MODEL_CPU_FLAG = 3 };
+#endif
+enum { MODEL_SYSTEM_VERSION = 0x0700 };
+#define ROM_START 0x00F80000u
 int gestalt_query(uint32_t selector, uint32_t *value);
 
 enum { noErr = 0, memFullErr = -108, nilHandleErr = -109, memWZErr = -111, resNotFound = -192,

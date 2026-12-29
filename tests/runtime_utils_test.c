@@ -34,7 +34,7 @@ const uint8_t rt_rsrc_fork_end[] = {0};
 const uint32_t rt_toc_base = 0;
 const char *const rt_import_names[] = {
     "BitShift", "LongMul", "FixDiv", "FixRound", "Fix2X", "X2Fix",
-    "Frac2X", "X2Frac", "PackBits", "UnpackBits",
+    "Frac2X", "X2Frac", "PackBits", "UnpackBits", "Gestalt",
 };
 const int rt_import_count = (int)(sizeof rt_import_names / sizeof rt_import_names[0]);
 #else
@@ -512,6 +512,88 @@ static void test_ppc_imports(void) {
 }
 #endif
 
+typedef struct { char selector[5]; uint32_t value; } GestaltAnswer;
+
+static const GestaltAnswer model_answers[] = {
+#if RT_CPU_PPC
+    {"mach", 75}, {"proc", 5}, {"sysa", 2}, {"cput", 0x101}, {"fpu ", 0},
+    {"addr", 7}, {"snd ", 0x801},
+#else
+    {"mach", 11}, {"proc", 4}, {"sysa", 1}, {"fpu ", 2},
+    {"addr", 4}, {"snd ", 0xC01},
+#endif
+    {"vers", 1}, {"sysv", 0x0700}, {"kbd ", 4}, {"mmu ", 0}, {"vm  ", 0}, {"hdwr", 0},
+    {"pgsz", 4096}, {"ram ", LAYOUT_MEM_SIZE}, {"lram", LAYOUT_MEM_SIZE}, {"rom ", 0x80000},
+    {"qd  ", 0x230}, {"qdrw", 0xF}, {"clut", 1}, {"tmgr", 3}, {"te  ", 1}, {"font", 0},
+    {"scri", 0x0710}, {"scr#", 1}, {"os  ", 0x70}, {"fs  ", 2}, {"fold", 1}, {"stdf", 1}, {"popu", 1}, {"rsrc", 0},
+};
+
+static uint32_t selector_code(const char *s) {
+    return ((uint32_t)(uint8_t)s[0] << 24) | ((uint32_t)(uint8_t)s[1] << 16) | ((uint32_t)(uint8_t)s[2] << 8) | (uint8_t)s[3];
+}
+
+static int gestalt(const char *selector, uint32_t *value) {
+#if RT_CPU_PPC
+    static uint32_t response;
+    if (!response) response = mm_new_ptr(4);
+    ppc.r[3] = selector_code(selector);
+    ppc.r[4] = response;
+    ppc_call_import((unsigned)import_index("Gestalt"));
+    *value = RD32(response);
+    return (int32_t)ppc.r[3];
+#else
+    D(0) = selector_code(selector);
+    TRAP(0xA1AD);
+    *value = A(0);
+    return (int32_t)D(0);
+#endif
+}
+
+static uint32_t gestalt_value(const char *selector) {
+    uint32_t value;
+    CHECK_EQ(gestalt(selector, &value), 0);
+    return value;
+}
+
+static void test_gestalt_describes_the_modelled_machine(void) {
+    for (size_t i = 0; i < sizeof model_answers / sizeof model_answers[0]; i++) {
+        uint32_t value;
+        int err = gestalt(model_answers[i].selector, &value);
+        if (err || value != model_answers[i].value) {
+            fprintf(stderr, "FAIL Gestalt '%s' -> %d, %X, expected %X\n", model_answers[i].selector, err, value,
+                    model_answers[i].value);
+            failures++;
+        }
+    }
+}
+
+static void test_gestalt_hides_what_the_runtime_lacks(void) {
+    static const char *const absent[] = {"qtim", "drag", "thds", "evnt", "icon", "help", "ppc ", "powr", "zzzz"};
+    for (size_t i = 0; i < sizeof absent / sizeof absent[0]; i++) {
+        uint32_t value;
+        CHECK_EQ(gestalt(absent[i], &value), -5551);
+        CHECK_EQ(value, 0);
+    }
+}
+
+static void test_low_memory_and_sysenvirons_agree_with_gestalt(void) {
+    uint32_t record = mm_new_ptr(16), system = gestalt_value("sysv");
+    A(0) = record;
+    D(0) = 2;
+    TRAP(0xA090);
+    CHECK_EQ(D(0), 0);
+    CHECK_EQ(RD16(record + 2), gestalt_value("mach") - 6);
+    CHECK_EQ(RD16(record + 4), system);
+    CHECK_EQ(RD16(record + 6), gestalt_value("proc"));
+    CHECK_EQ(RD8(record + 8), gestalt_value("fpu ") != 0);
+    CHECK_EQ(RD16(record + 12), gestalt_value("kbd "));
+    CHECK_EQ(RD16(LM_SysVersion), system);
+    CHECK_EQ(RD8(LM_CPUFlag), gestalt_value("proc") - 1);
+    CHECK_EQ(RD32(LM_MemTop), gestalt_value("lram"));
+    CHECK_EQ(RD32(LM_ROMBase) + gestalt_value("rom "), LAYOUT_MEM_SIZE);
+    mm_dispose_ptr(record);
+}
+
 static void test_script_manager(void) {
     CHECK_EQ(call_trap(0xA8B5, 'W', "L", 0x82000000u), 0);                    /* FontScript */
     CHECK_EQ(call_trap(0xA8B5, 'W', "WL", 3u, 0x82020006u), 0);               /* Font2Script */
@@ -538,6 +620,9 @@ int main(void) {
     test_dequeue();
     test_dequeue_only_element();
     test_dequeue_while_walking();
+    test_gestalt_describes_the_modelled_machine();
+    test_gestalt_hides_what_the_runtime_lacks();
+    test_low_memory_and_sysenvirons_agree_with_gestalt();
     test_script_manager();
 #if RT_CPU_PPC
     test_ppc_imports();

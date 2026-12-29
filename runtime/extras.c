@@ -22,40 +22,106 @@ static void t_CmpString(uint32_t op) {
     D(0) = (uint32_t)(int32_t)cmp;
 }
 
+enum {
+    MODEL_SCRIPT_MANAGER_VERSION = 0x0710,
+    MODEL_KEYBOARD_EXTENDED_ADB = 4,
+    MODEL_PAGE_SIZE = 4096,
+    MODEL_ROM_SIZE = (int)(LAYOUT_MEM_SIZE - ROM_START),
+};
+#if RT_CPU_PPC
+enum {
+    MODEL_MACHINE_POWER_MACINTOSH_6100 = 75,
+    MODEL_MACHINE = MODEL_MACHINE_POWER_MACINTOSH_6100,
+    MODEL_FPU = 0,
+};
+#else
+enum {
+    MODEL_MACHINE_IICI = 11,
+    MODEL_MACHINE = MODEL_MACHINE_IICI,
+    MODEL_FPU_68882 = 2,
+    MODEL_FPU = MODEL_FPU_68882,
+};
+#endif
+enum { GESTALT_MACHINE_OF_SYSENVIRONS_ZERO = 6 };
+
 static void t_SysEnvirons(uint32_t op) {
     (void)op;
     uint32_t r = A(0);
     if (!r) { D(0) = (uint32_t)-50; return; }
     memset(mem + r, 0, 16);
     WR16(r, 2);
-    WR16(r + 2, 9);
-    WR16(r + 4, 0x0700);
-    WR16(r + 6, 4);
-    WR8(r + 8, 1);
+    WR16(r + 2, MODEL_MACHINE - GESTALT_MACHINE_OF_SYSENVIRONS_ZERO);
+    WR16(r + 4, MODEL_SYSTEM_VERSION);
+    WR16(r + 6, MODEL_CPU_FLAG + 1);
+    WR8(r + 8, MODEL_FPU != 0);
     WR8(r + 9, 1);
     WR16(r + 10, 0);
-    WR16(r + 12, 0);
+    WR16(r + 12, MODEL_KEYBOARD_EXTENDED_ADB);
     WR16(r + 14, (uint16_t)-1);
     D(0) = 0;
 }
 
+enum { gestaltUndefSelectorErr = -5551 };
+enum { gestaltHasColor = 1, gestaltHasDeepGWorlds = 2, gestaltHasDirectPixMaps = 4, gestaltHasGrayishTextOr = 8 };
+enum { gestaltStereoCapability = 1, gestaltSndPlayDoubleBuffer = 1 << 10, gestaltMultiChannels = 1 << 11 };
+enum { gestaltTempMemSupport = 1 << 4, gestaltRealTempMemory = 1 << 5, gestaltTempMemTracked = 1 << 6 };
+enum { gestalt32BitAddressing = 1, gestalt32BitSysZone = 2, gestalt32BitCapable = 4 };
+enum { gestaltHasFSSpecCalls = 2, gestaltFindFolderPresent = 1, gestaltStandardFile58 = 1, gestaltPopupPresent = 1 };
+
+typedef struct {
+    char selector[5];
+    uint32_t value;
+} GestaltFeature;
+
+static const GestaltFeature gestalt_features[] = {
+#if RT_CPU_PPC
+    {"sysa", 2},
+    {"cput", 0x101},
+    {"addr", gestalt32BitAddressing | gestalt32BitSysZone | gestalt32BitCapable},
+    {"snd ", gestaltStereoCapability | gestaltMultiChannels},
+#else
+    {"sysa", 1},
+    {"addr", gestalt32BitCapable},
+    {"snd ", gestaltStereoCapability | gestaltSndPlayDoubleBuffer | gestaltMultiChannels},
+#endif
+    {"vers", 1},
+    {"mach", MODEL_MACHINE},
+    {"proc", MODEL_CPU_FLAG + 1},
+    {"fpu ", MODEL_FPU},
+    {"mmu ", 0},
+    {"hdwr", 0},
+    {"kbd ", MODEL_KEYBOARD_EXTENDED_ADB},
+    {"sysv", MODEL_SYSTEM_VERSION},
+    {"os  ", gestaltTempMemSupport | gestaltRealTempMemory | gestaltTempMemTracked},
+    {"vm  ", 0},
+    {"pgsz", MODEL_PAGE_SIZE},
+    {"ram ", LAYOUT_MEM_SIZE},
+    {"lram", LAYOUT_MEM_SIZE},
+    {"rom ", MODEL_ROM_SIZE},
+    {"qd  ", 0x230},
+    {"qdrw", gestaltHasColor | gestaltHasDeepGWorlds | gestaltHasDirectPixMaps | gestaltHasGrayishTextOr},
+    {"clut", 1},
+    {"tmgr", 3},
+    {"te  ", 1},
+    {"font", 0},
+    {"scri", MODEL_SCRIPT_MANAGER_VERSION},
+    {"scr#", 1},
+    {"fs  ", gestaltHasFSSpecCalls},
+    {"fold", gestaltFindFolderPresent},
+    {"stdf", gestaltStandardFile58},
+    {"popu", gestaltPopupPresent},
+    {"rsrc", 0},
+};
+
 int gestalt_query(uint32_t selector, uint32_t *value) {
-    uint32_t v = 0;
-    switch (selector) {
-    case FOURCC('q', 'd', ' ', ' '): v = 0x00000230; break;
-    case FOURCC('q', 'd', 'r', 'w'): v = 0x00000007; break; /* Color, DeepGWorlds, DirectPixMaps */
-    case FOURCC('s', 'y', 's', 'v'): v = 0x00000700; break;
-    case FOURCC('m', 'a', 'c', 'h'): v = 5; break;
-    case FOURCC('p', 'r', 'o', 'c'): v = 2; break;
-    case FOURCC('s', 'n', 'd', ' '): v = 1; break;
-    case FOURCC('t', 'm', 'g', 'r'): v = 3; break;
-    case FOURCC('c', 'l', 'u', 't'): v = 1; break;
-    default:
-        if (value) *value = 0;
-        return -5551; /* gestaltUndefSelectorErr */
+    for (size_t i = 0; i < sizeof gestalt_features / sizeof gestalt_features[0]; i++) {
+        const char *name = gestalt_features[i].selector;
+        if (FOURCC((uint8_t)name[0], (uint8_t)name[1], (uint8_t)name[2], (uint8_t)name[3]) != selector) continue;
+        if (value) *value = gestalt_features[i].value;
+        return 0;
     }
-    if (value) *value = v;
-    return 0;
+    if (value) *value = 0;
+    return gestaltUndefSelectorErr;
 }
 
 static void t_Gestalt(uint32_t op) {
@@ -584,13 +650,13 @@ static void scriptutil_styled_line_break(void) {
 
 enum { smVersion = 0, smEnabled = 4, smFontForce = 8, smIntlForce = 10, smVariables = 44 };
 static uint32_t script_manager_vars[smVariables / 2] = {
-    [smVersion / 2] = 0x0710, [smEnabled / 2] = 1, [smFontForce / 2] = 0, [smIntlForce / 2] = 0xFF
+    [smVersion / 2] = MODEL_SCRIPT_MANAGER_VERSION, [smEnabled / 2] = 1, [smFontForce / 2] = 0, [smIntlForce / 2] = 0xFF
 };
 
 static uint32_t script_variable(int script, int verb) {
     if (script != 0 && script != -1 && script != -2) return 0;      /* smRoman, smSystemScript, smCurrentScript */
     switch (verb) {
-    case 0: return 0x0710;                      /* smScriptVersion */
+    case 0: return MODEL_SCRIPT_MANAGER_VERSION;                      /* smScriptVersion */
     case 4: return 1;                           /* smScriptEnabled */
     case 12: return 0;                          /* smScriptSysFond: Chicago */
     case 14: return 3;                          /* smScriptAppFond: Geneva */
