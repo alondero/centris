@@ -32,7 +32,7 @@ const uint8_t rt_rsrc_fork_end[] = {0};
 
 #if RT_CPU_PPC
 const uint32_t rt_toc_base = 0;
-const char *const rt_import_names[] = {"DialogSelect", "IsDialogEvent"};
+const char *const rt_import_names[] = {"DialogSelect", "IsDialogEvent", "TEStyleInsert"};
 const int rt_import_count = (int)(sizeof rt_import_names / sizeof rt_import_names[0]);
 #else
 const CodeModule rt_modules[] = {{0}};
@@ -587,6 +587,24 @@ static void test_get_menu_shares_the_loaded_menu(void) {
     CHECK_EQ(RD32(deref(menu) + 10) & 1, 1);
 }
 
+static uint32_t bytes_taken_by(uint32_t op, const char *args) {
+    uint32_t top = cpu.a[7];
+    for (int i = 0; args[i]; i++) {
+        if (args[i] == 'L') PUSH32(0);
+        else PUSH16(0);
+    }
+    uint32_t pushed = cpu.a[7];
+    TRAP(op);
+    uint32_t taken = cpu.a[7] - pushed;
+    cpu.a[7] = top;
+    return taken;
+}
+
+static void test_resource_menu_calls_take_their_arguments(void) {
+    CHECK_EQ(bytes_taken_by(0xA94D, "LL"), 8);
+    CHECK_EQ(bytes_taken_by(0xA951, "LLW"), 10);
+}
+
 static void test_hierarchical_menus(void) {
     call_trap(0xA934, 'V', "");
     uint32_t file = call_trap(0xA931, 'L', "WL", 140u, pstring("File"));
@@ -746,6 +764,34 @@ static uint32_t plain_window(int left) {
     wr_rect(r, mkrect(300, left, 400, left + 80));
     return call_trap(0xA913, 'L', "LLLBWLBL", 0, r, pstring("w"), 1, 0, 0xFFFFFFFFu, 0, 0);
 }
+static void style_insert(uint32_t text, uint32_t length, uint32_t style_scrap, uint32_t te) {
+#if RT_CPU_PPC
+    ppc.r[3] = text;
+    ppc.r[4] = length;
+    ppc.r[5] = style_scrap;
+    ppc.r[6] = te;
+    ppc_call_import((unsigned)import_index("TEStyleInsert"));
+#else
+    call_trap(0xA83D, 'V', "LLLLW", text, length, style_scrap, te, 7);
+#endif
+}
+
+static void test_style_insert_adds_text_before_the_selection(void) {
+    uint32_t w = plain_window(300), r = mm_new_ptr(8);
+    call_trap(0xA873, 'V', "L", w);
+    wr_rect(r, mkrect(0, 0, 40, 80));
+    uint32_t te = call_trap(0xA9D2, 'L', "LL", r, r);
+    call_trap(0xA9CF, 'V', "LLL", pstring("abcd") + 1, 4, te);
+    call_trap(0xA9D1, 'V', "LLL", 1, 3, te);
+    style_insert(pstring("XY") + 1, 2, 0, te);
+    uint32_t text = call_trap(0xA9CB, 'L', "L", te);
+    CHECK_EQ(mm_handle_size(text), 6);
+    CHECK(!memcmp(mem + deref(text), "aXYbcd", 6));
+    call_trap(0xA9CD, 'V', "L", te);
+    call_trap(0xA914, 'V', "L", w);
+    mm_dispose_ptr(r);
+}
+
 static void test_activation_skips_windows_never_in_front(void) {
     uint32_t ev = mm_new_ptr(16), a = plain_window(20);
     for (int i = 0; i < 40; i++) call_trap(0xA970, 'B', "WL", 1u << evActivate, ev);
@@ -875,11 +921,13 @@ int main(int argc, char **argv) {
     test_dump_menus(menu_dump);
     test_standard_traps();
     test_get_menu_shares_the_loaded_menu();
+    test_resource_menu_calls_take_their_arguments();
     test_hierarchical_menus();
     test_list_cells();
     test_closing_frees();
     test_list_scroll_bar_follows_drawing();
     test_text_scrolls();
+    test_style_insert_adds_text_before_the_selection();
     test_activation_skips_windows_never_in_front();
     test_only_the_current_field_shows_a_caret();
     test_static_text_uses_the_font_of_the_dialog();

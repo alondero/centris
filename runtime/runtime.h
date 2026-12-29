@@ -182,6 +182,7 @@ int pstr_eq_ci(uint32_t p, const char *s);
 #define LM_ROMBase 0x2AE
 #define LM_Lo3Bytes 0x31A
 #define LM_CPUFlag 0x12F
+#define LM_SysVersion 0x15A
 #define LM_ScrnBase 0x824
 #define LM_MTemp 0x828
 #define LM_RawMouse 0x82C
@@ -209,6 +210,7 @@ int pstr_eq_ci(uint32_t p, const char *s);
 #define LM_DragHook 0x9F6
 #define LM_DeskPattern 0xA3C
 #define LM_TheMenu 0xA26
+#define LM_DragPattern 0xA34
 #define LM_MenuList 0xA1C
 #define LM_MBarHeight 0xBAA
 #define LM_TheGDevice 0xCC8
@@ -233,6 +235,13 @@ int pstr_eq_ci(uint32_t p, const char *s);
 
 /* Gestalt returns 0 and writes *value on success, or gestaltUndefSelectorErr (-5551)
  * and writes 0 when the selector is unknown. Shared by the 68k trap and PPC import. */
+#if RT_CPU_PPC
+enum { MODEL_CPU_FLAG = 4 };
+#else
+enum { MODEL_CPU_FLAG = 3 };
+#endif
+enum { MODEL_SYSTEM_VERSION = 0x0700 };
+#define ROM_START 0x00F80000u
 int gestalt_query(uint32_t selector, uint32_t *value);
 
 enum { noErr = 0, memFullErr = -108, nilHandleErr = -109, memWZErr = -111, resNotFound = -192,
@@ -242,7 +251,7 @@ enum { noErr = 0, memFullErr = -108, nilHandleErr = -109, memWZErr = -111, resNo
        fsRnErr = -59, wrPermErr = -61, tmwdoErr = -121, dirNFErr = -120, badMovErr = -122,
        diffVolErr = -1303, userCanceledErr = -128, extFSErr = -58,
        fidNotFoundErr = -1300, fidExists = -1301, notAFileErr = -1302, catChangedErr = -1304,
-       afpNoMoreLocks = -5015, afpRangeNotLocked = -5020, afpRangeOverlap = -5021,
+       afpDenyConflict = -5006, afpNoMoreLocks = -5015, afpRangeNotLocked = -5020, afpRangeOverlap = -5021,
        rgnTooBigError = -147, pixMapTooDeepErr = -148, cDepthErr = -157,
        rgnTooBigErr = -500, pictInfoVersionErr = -11000, pictInfoIDErr = -11001,
        pictInfoVerbErr = -11002, cantLoadPickMethodErr = -11003, colorsRequestedErr = -11004,
@@ -326,6 +335,7 @@ void plat_post_mouse_down(Point where, uint32_t win, int part, uint32_t result);
 void plat_flush_events(void);
 Point plat_mouse(void);
 uint32_t qd_cursor_handle(void);
+void qd_write_arrow_cursor(uint32_t cursor);
 uint32_t qd_cursor_alloc(void);
 uint32_t qd_cursor_current(void);
 void qd_cursor_set_ccursor(uint32_t h);
@@ -392,6 +402,7 @@ void plat_win_set_fullscreen(int id, int fullscreen);
 void plat_present_fullscreen(uint32_t pixels, int width, int height, int depth, uint32_t ctab);
 void plat_win_show(int id, int show, int activate);
 void plat_win_activate(int id);
+void plat_win_order(const int *front_to_back, int count, int host_raised_front);
 void plat_win_enable(int id, int enable);
 void plat_win_dirty(int id);
 int plat_win_read_pixel(int id, int x, int y, uint32_t *rgb);

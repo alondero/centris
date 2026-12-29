@@ -11,6 +11,7 @@
 #define IO_REFNUM 24
 #define IO_FVERSNUM 26
 #define IO_PERMSSN 27
+#define IO_DENYMODES 26
 #define IO_MISC 28
 #define IO_BUFFER 32
 #define IO_REQCOUNT 36
@@ -85,7 +86,6 @@
 #define VOLUME_SIDECAR "..macfinder"
 #define VOLUME_SOFTWARE_LOCK 0x8000u
 
-enum { PERM_EXCLUSIVE_WRITE = 3, PERM_SHARED_WRITE = 4 };
 enum { IO_SRC_DIR_ID = 48, IO_FILE_ID = 54 };
 enum { CS_MATCHES = 24, CS_WANTED = 28, CS_FOUND = 32, CS_BITS = 36, CS_LOW = 40, CS_HIGH = 44,
        CS_POSITION_STAMP = 52, CS_POSITION_INDEX = 56 };
@@ -129,11 +129,21 @@ typedef struct {
     char path[RT_PATH_MAX];
 } IdRec;
 
+enum { fsCurPerm = 0, fsRdPerm = 1, fsWrPerm = 2, fsRdWrPerm = 3, fsRdWrShPerm = 4 };
+enum { READ_ACCESS = 1, WRITE_ACCESS = 2, DENY_MODES_SHIFT = 4 };
+
+typedef struct {
+    int perm;
+    int asks;
+    int denies;
+    int has_deny_modes;
+} ForkAccess;
+
 typedef struct {
     FILE *fp;
     int used;
     int vol;
-    int perm;
+    ForkAccess access;
     int is_rsrc;
     int writable;
     int io_state;          /* 0 = no direction pending, 1 = last read, 2 = last write */
@@ -910,11 +920,41 @@ static int err_from_errno(int e) {
     }
 }
 
+static ForkAccess access_from_permission(int perm) {
+    int writes = perm == fsCurPerm || perm == fsWrPerm || perm == fsRdWrPerm || perm == fsRdWrShPerm;
+    return (ForkAccess){.perm = perm, .asks = READ_ACCESS | (writes ? WRITE_ACCESS : 0)};
+}
+
+static ForkAccess access_from_deny_modes(int modes) {
+    int asks = modes & (READ_ACCESS | WRITE_ACCESS);
+    return (ForkAccess){
+        .perm = asks & WRITE_ACCESS ? fsRdWrShPerm : fsRdPerm,
+        .asks = asks,
+        .denies = (modes >> DENY_MODES_SHIFT) & (READ_ACCESS | WRITE_ACCESS),
+        .has_deny_modes = 1,
+    };
+}
+
+static int16_t sharing_error(ForkAccess open, ForkAccess wanted) {
+    if (wanted.has_deny_modes) {
+        int open_denies = open.denies;
+        if ((open.asks & WRITE_ACCESS) && open.perm != fsRdWrShPerm) open_denies |= WRITE_ACCESS;
+        return (open_denies & wanted.asks) || (wanted.denies & open.asks) ? afpDenyConflict : noErr;
+    }
+    if (wanted.perm == fsRdWrPerm) return opWrErr;
+    int both_shared = wanted.perm == fsRdWrShPerm && open.perm == fsRdWrShPerm;
+    if ((wanted.perm == fsWrPerm || wanted.perm == fsRdWrShPerm) && (open.asks & WRITE_ACCESS) && !both_shared)
+        return opWrErr;
+    return open.denies & wanted.asks ? permErr : noErr;
+}
+
+static int may_share_writes(ForkAccess access) { return access.perm == fsRdWrShPerm || access.has_deny_modes; }
+
 static HostFile *app_file(void) {
     static HostFile f;
     if (!f.used) {
         f.used = 1;
-        f.perm = 1;
+        f.access = access_from_permission(fsRdPerm);
         f.is_rsrc = 1;
         f.ref = APP_REF;
         f.vref = volumes[0].ref;
@@ -947,7 +987,7 @@ static int any_open(const char *data_path, int *data_open, int *rsrc_open, int16
     return any;
 }
 
-static HostFile *open_fork(int16_t vref, int32_t dirID, const char *name, int perm, int is_rsrc,
+static HostFile *open_fork(int16_t vref, int32_t dirID, const char *name, ForkAccess access, int is_rsrc,
                            int16_t *ref_out, int16_t *err_out) {
     if (ref_out) *ref_out = 0;
     int vol = 0, exists = 0;
@@ -960,17 +1000,16 @@ static HostFile *open_fork(int16_t vref, int32_t dirID, const char *name, int pe
     if (plat_fs_stat(full, &st) != noErr) { if (err_out) *err_out = fnfErr; return NULL; }
     if (st.is_dir) { if (err_out) *err_out = dirNFErr; return NULL; }
 
-    int writable = perm == 0 || perm == 2 || perm == 3 || perm == 4;
+    int perm = access.perm, writable = (access.asks & WRITE_ACCESS) != 0;
     FileMeta m;
     get_meta(full, &m, NULL);
     if (m.locked && writable) { if (err_out) *err_out = permErr; return NULL; }
     for (int i = 0; i < MAXFILES; i++) {
         if (!files[i].used || !path_eq(files[i].data_path, full) || files[i].is_rsrc != is_rsrc) continue;
-        int both_shared = perm == PERM_SHARED_WRITE && files[i].perm == PERM_SHARED_WRITE;
-        if (perm == PERM_EXCLUSIVE_WRITE ||
-            ((perm == 2 || perm == PERM_SHARED_WRITE) && files[i].writable && !both_shared)) {
-            if (ref_out) *ref_out = files[i].ref;
-            if (err_out) *err_out = opWrErr;
+        int16_t refusal = sharing_error(files[i].access, access);
+        if (refusal != noErr) {
+            if (ref_out && refusal == opWrErr) *ref_out = files[i].ref;
+            if (err_out) *err_out = refusal;
             return NULL;
         }
     }
@@ -981,10 +1020,10 @@ static HostFile *open_fork(int16_t vref, int32_t dirID, const char *name, int pe
     if (!is_rsrc) {
         const char *mode = writable ? "r+b" : "rb";
         fp = fopen(full, mode);
-        if (!fp && perm == 0) fp = fopen(full, "rb");
+        if (!fp && perm == fsCurPerm) fp = fopen(full, "rb");
         if (!fp) { if (err_out) *err_out = err_from_errno(errno); return NULL; }
     } else {
-        if (perm == 1) {
+        if (perm == fsRdPerm) {
             fp = fopen(rsrc, "rb");
         } else {
             fp = fopen(rsrc, "r+b");
@@ -1000,13 +1039,13 @@ static HostFile *open_fork(int16_t vref, int32_t dirID, const char *name, int pe
         if (err_out) *err_out = tmfoErr;
         return NULL;
     }
-    if (fp && perm == PERM_SHARED_WRITE) setvbuf(fp, NULL, _IONBF, 0);
+    if (fp && may_share_writes(access)) setvbuf(fp, NULL, _IONBF, 0);
     HostFile *f = &files[slot];
     memset(f, 0, sizeof *f);
     f->used = 1;
     f->fp = fp;
     f->vol = vol;
-    f->perm = perm;
+    f->access = access;
     f->is_rsrc = is_rsrc;
     f->writable = writable;
     f->vref = (int16_t)volumes[vol].ref;
@@ -1050,7 +1089,7 @@ static void open_resource_sidecar_for_writing(HostFile *f) {
     if (f->fp || !f->is_rsrc) return;
     f->fp = fopen(f->rsrc_path, "r+b");
     if (!f->fp) f->fp = fopen(f->rsrc_path, "w+b");
-    if (f->fp && f->perm == PERM_SHARED_WRITE) setvbuf(f->fp, NULL, _IONBF, 0);
+    if (f->fp && may_share_writes(f->access)) setvbuf(f->fp, NULL, _IONBF, 0);
     if (f->fp && f->pos) fseek(f->fp, f->pos, SEEK_SET);
 }
 
@@ -1062,13 +1101,17 @@ static void close_fork(HostFile *f) {
     f->used = 0;
 }
 
-static int open_result_pb(uint32_t pb, int16_t vref, int32_t dirID, const char *name, int fork) {
+static int open_access_pb(uint32_t pb, int16_t vref, int32_t dirID, const char *name, ForkAccess access, int fork) {
     int16_t ref = 0, err = noErr;
-    open_fork(vref, dirID, name, (int)RD8(pb + IO_PERMSSN), fork, &ref, &err);
+    open_fork(vref, dirID, name, access, fork, &ref, &err);
     WR16(pb + IO_REFNUM, (uint16_t)ref);
     WR16(pb + IO_RESULT, (uint16_t)err);
     D(0) = (uint32_t)(int32_t)err;
     return err;
+}
+
+static int open_result_pb(uint32_t pb, int16_t vref, int32_t dirID, const char *name, int fork) {
+    return open_access_pb(pb, vref, dirID, name, access_from_permission(RD8(pb + IO_PERMSSN)), fork);
 }
 
 static int do_seek(HostFile *f, int mode, int32_t off) {
@@ -3234,8 +3277,8 @@ void t_FSDispatch(uint32_t op) {
     case 0x39: { /* PBHOpenRFDeny */
         char name[256];
         pstr_to_c(RD32(pb + IO_NAMEPTR), name, sizeof name);
-        open_result_pb(pb, (int16_t)RD16(pb + IO_VREFNUM), (int32_t)RD32(pb + IO_DIRID), name,
-                       (D(0) & 0xFFFF) == 0x39);
+        open_access_pb(pb, (int16_t)RD16(pb + IO_VREFNUM), (int32_t)RD32(pb + IO_DIRID), name,
+                       access_from_deny_modes(RD16(pb + IO_DENYMODES)), (D(0) & 0xFFFF) == 0x39);
         break;
     }
     case 0x3F:
@@ -3611,7 +3654,7 @@ static int16_t fsp_open(uint32_t spec, int perm, uint32_t refp, int fork) {
     char name[256];
     pstr_to_c(spec + 6, name, sizeof name);
     int16_t ref = 0, err = noErr;
-    open_fork((int16_t)RD16(spec), (int32_t)RD32(spec + 2), name, perm, fork, &ref, &err);
+    open_fork((int16_t)RD16(spec), (int32_t)RD32(spec + 2), name, access_from_permission(perm), fork, &ref, &err);
     if (refp) WR16(refp, err == noErr ? (uint16_t)ref : 0);
     return err;
 }
@@ -3882,7 +3925,7 @@ static int16_t h_open(int16_t vref, int32_t dirID, uint32_t pname, int perm, uin
     char name[256];
     pstr_to_c(pname, name, sizeof name);
     int16_t ref = 0, err = noErr;
-    open_fork(vref, dirID, name, perm, fork, &ref, &err);
+    open_fork(vref, dirID, name, access_from_permission(perm), fork, &ref, &err);
     if (refp) WR16(refp, err == noErr ? (uint16_t)ref : 0);
     return err;
 }
@@ -4115,7 +4158,7 @@ int16_t ppc_Open(int16_t vref, uint32_t pname, uint32_t refp) {
     char name[256];
     pstr_to_c(pname, name, sizeof name);
     int16_t ref = 0, err = noErr;
-    open_fork(vref, 0, name, 0, 0, &ref, &err);
+    open_fork(vref, 0, name, access_from_permission(fsCurPerm), 0, &ref, &err);
     if (refp) WR16(refp, err == noErr ? (uint16_t)ref : 0);
     return err;
 }
@@ -4125,7 +4168,7 @@ int16_t ppc_OpenRF(int16_t vref, uint32_t pname, uint32_t refp) {
     char name[256];
     pstr_to_c(pname, name, sizeof name);
     int16_t ref = 0, err = noErr;
-    open_fork(vref, 0, name, 0, 1, &ref, &err);
+    open_fork(vref, 0, name, access_from_permission(fsCurPerm), 1, &ref, &err);
     if (refp) WR16(refp, err == noErr ? (uint16_t)ref : 0);
     return err;
 }

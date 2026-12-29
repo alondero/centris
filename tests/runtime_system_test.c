@@ -335,6 +335,44 @@ static void play_audibly(int samples_follow_header) {
     plat_headless = true;
 }
 
+enum { DOUBLE_BUFFER_FRAMES = 500, DOUBLE_BUFFER_RATE = 22050, LAST_BUFFER_READY = 5 };
+
+static uint32_t distinct_sample(int buffer, int frame, int channel) {
+    return (uint32_t)(((channel ? 0x90 : 0x10) + buffer) << 8 | frame % 251);
+}
+
+static void play_double_buffer_audibly(int channels, int bits) {
+    uint32_t header = mm_new_ptr(24), bytes = (uint32_t)bits / 8;
+    memset(mem + header, 0, 24);
+    WR16(header, (uint32_t)channels);
+    WR16(header + 2, (uint32_t)bits);
+    WR32(header + 8, (uint32_t)DOUBLE_BUFFER_RATE << 16);
+    WR32(header + 20, REFILL);
+    for (int i = 0; i < 2; i++) {
+        uint32_t buffer = mm_new_ptr(16 + DOUBLE_BUFFER_FRAMES * (uint32_t)channels * bytes), at = buffer + 16;
+        WR32(buffer, DOUBLE_BUFFER_FRAMES);
+        WR32(buffer + 4, i ? LAST_BUFFER_READY : 1);
+        WR32(header + 12 + 4 * i, buffer);
+        for (int frame = 0; frame < DOUBLE_BUFFER_FRAMES; frame++)
+            for (int channel = 0; channel < channels; channel++, at += bytes) {
+                uint32_t sample = distinct_sample(i, frame, channel);
+                if (bytes == 2) WR16(at, sample);
+                else WR8(at, sample & 0xFF);
+            }
+    }
+    uint32_t chan = new_channel();
+    plat_headless = false;
+    D(0) = 0x00200008;
+    CHECK_EQ(call_trap(0xA800, 'W', "LL", chan, header), 0);
+    for (int waited = 0; channel_busy(chan) && waited < 5000; waited += 5) {
+        sound_idle();
+        plat_sleep_ms(5);
+    }
+    CHECK_EQ(channel_busy(chan), 0);
+    dispose_channel(chan);
+    plat_headless = true;
+}
+
 static void test_sound_low_memory(void) {
     uint32_t base = RD32(0x266);
     CHECK(base >= LAYOUT_HEAP_START || base > 0x1000);
@@ -504,6 +542,7 @@ int main(int argc, char **argv) {
     int follow = argc > 1 && !strcmp(argv[1], "play-following-samples");
     int elsewhere = argc > 1 && !strcmp(argv[1], "play-samples-elsewhere");
     if (follow || elsewhere) play_audibly(follow);
+    else if (argc > 3 && !strcmp(argv[1], "play-double-buffer")) play_double_buffer_audibly(atoi(argv[2]), atoi(argv[3]));
     else test_own_resources(second);
     if (argc == 1) {
         test_sound_versions_and_status();

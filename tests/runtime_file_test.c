@@ -768,6 +768,108 @@ static void test_hfs_and_fsdispatch(const char *dir) {
     mm_dispose_ptr(pb); mm_dispose_ptr(name); mm_dispose_ptr(name2); mm_dispose_ptr(buf); mm_dispose_ptr(info); mm_dispose_ptr(spec2);
 }
 
+enum {
+    openDenySelector = 0x38,
+    openRFDenySelector = 0x39,
+    askRead = 0x01,
+    askWrite = 0x02,
+    denyRead = 0x10,
+    denyWrite = 0x20,
+    curPermission = 0,
+    readPermission = 1,
+    exclusivePermission = 3,
+};
+
+static int16_t open_shared_file(uint32_t trap, uint16_t selector, uint16_t modes, int16_t *ref) {
+    uint32_t pb = new_buf(128), name = new_buf(64);
+    pstr_at(name, "Shared");
+    WR32(pb + 18, name);
+    WR16(pb + 22, (uint16_t)-1);
+    WR16(pb + 26, modes);
+    WR32(pb + 48, 2);
+    int16_t err = call_pb(trap, pb, selector);
+    *ref = (int16_t)RD16(pb + 24);
+    mm_dispose_ptr(name);
+    mm_dispose_ptr(pb);
+    return err;
+}
+
+static int16_t open_deny(uint16_t selector, uint16_t modes, int16_t *ref) {
+    return open_shared_file(0xA260, selector, modes, ref);
+}
+
+static int16_t open_plain(uint16_t permission, int16_t *ref) {
+    return open_shared_file(0xA200, 0, permission, ref);
+}
+
+static int16_t write_byte(int16_t ref) {
+    uint32_t pb = new_buf(128), byte = new_buf(4);
+    WR16(pb + 24, (uint16_t)ref);
+    WR32(pb + 32, byte);
+    WR32(pb + 36, 1);
+    int16_t err = call_pb(0xA003, pb, 0);
+    mm_dispose_ptr(byte);
+    mm_dispose_ptr(pb);
+    return err;
+}
+
+static void close_file(int16_t ref) {
+    uint32_t pb = new_buf(128);
+    WR16(pb + 24, (uint16_t)ref);
+    CHECK_EQ(call_pb(0xA001, pb, 0), noErr);
+    mm_dispose_ptr(pb);
+}
+
+static void test_deny_modes(void) {
+    static const struct { uint16_t first, second; int16_t err; } pairs[] = {
+        {askRead | askWrite, askRead | askWrite, noErr},
+        {askRead | denyWrite, askRead | denyWrite, noErr},
+        {askRead | denyWrite, askRead | askWrite, afpDenyConflict},
+        {askRead | askWrite, askRead | denyWrite, afpDenyConflict},
+        {askRead | denyRead, askRead, afpDenyConflict},
+        {askRead, askRead | denyRead, afpDenyConflict},
+        {askRead | askWrite | denyRead | denyWrite, askRead, afpDenyConflict},
+        {askWrite | denyWrite, askRead, noErr},
+    };
+    uint32_t pb = new_buf(128), name = new_buf(64);
+    pstr_at(name, "Shared");
+    WR32(pb + 18, name);
+    WR16(pb + 22, (uint16_t)-1);
+    WR32(pb + 48, 2);
+    CHECK_EQ(call_pb(0xA208, pb, 0), noErr);
+    int16_t first, second;
+    for (uint16_t selector = openDenySelector; selector <= openRFDenySelector; selector++) {
+        CHECK_EQ(open_deny(selector, askRead | askWrite | denyRead | denyWrite, &first), noErr);
+        CHECK_EQ(write_byte(first), noErr);
+        close_file(first);
+        CHECK_EQ(open_deny(selector, askRead | denyWrite, &first), noErr);
+        CHECK_EQ(write_byte(first), wrPermErr);
+        close_file(first);
+        for (size_t i = 0; i < sizeof pairs / sizeof pairs[0]; i++) {
+            CHECK_EQ(open_deny(selector, pairs[i].first, &first), noErr);
+            CHECK_EQ(open_deny(selector, pairs[i].second, &second), pairs[i].err);
+            if (pairs[i].err == noErr) close_file(second);
+            else CHECK_EQ(second, 0);
+            close_file(first);
+        }
+    }
+
+    CHECK_EQ(open_deny(openDenySelector, askRead | denyRead | denyWrite, &first), noErr);
+    CHECK_EQ(open_deny(openRFDenySelector, askRead | askWrite, &second), noErr);
+    close_file(second);
+    CHECK_EQ(open_plain(readPermission, &second), permErr);
+    CHECK_EQ(open_plain(curPermission, &second), permErr);
+    close_file(first);
+
+    CHECK_EQ(open_plain(exclusivePermission, &first), noErr);
+    CHECK_EQ(open_deny(openDenySelector, askRead | askWrite, &second), afpDenyConflict);
+    CHECK_EQ(open_deny(openDenySelector, askRead, &second), noErr);
+    close_file(second);
+    close_file(first);
+    mm_dispose_ptr(name);
+    mm_dispose_ptr(pb);
+}
+
 static void test_highlevel_dispatch(const char *dir) {
     uint32_t spec = new_buf(128), spec2 = new_buf(128), info = new_buf(32), name = new_buf(64), name2 = new_buf(64);
     char nm[256];
@@ -1974,6 +2076,60 @@ static void test_set_eof_keeps_the_mark_of_a_new_resource_fork(void) {
     close_path(ref);
 }
 
+static int16_t open_deny_path(uint16_t selector, uint32_t dir_id, const char *name, uint16_t modes, int16_t *ref) {
+    uint32_t pb = named_pb(dir_id, name);
+    WR16(pb + 26, modes);
+    int16_t err = call_fs(selector, pb);
+    *ref = (int16_t)RD16(pb + 24);
+    return err;
+}
+
+static void test_range_locks_between_deny_mode_paths(const char *dir) {
+    uint32_t home = make_folder(2, "DenyRanges"), buf = new_buf(64), moved = 0;
+    make_file(home, "Data", "0123456789");
+    int16_t mine, theirs, reader, fork;
+    CHECK_EQ(open_deny_path(openDenySelector, home, "Data", askRead | askWrite, &mine), noErr);
+    CHECK_EQ(open_deny_path(openDenySelector, home, "Data", askRead | askWrite, &theirs), noErr);
+    CHECK_EQ(open_deny_path(openDenySelector, home, "Data", askRead, &reader), noErr);
+    int16_t ordinary = open_path(home, "Data", fsRdWrShPerm);
+
+    CHECK_EQ(range_call(selLockRange, mine, fromStart, 4, 4), noErr);
+    CHECK_EQ(range_call(selLockRange, theirs, fromStart, 6, 4), fLckdErr);
+    CHECK_EQ(range_call(selLockRange, ordinary, fromStart, 6, 4), fLckdErr);
+    CHECK_EQ(transfer(opRead, reader, fromStart, 0, 8, buf, &moved), fLckdErr);
+    CHECK_EQ(moved, 0u);
+    CHECK_EQ(transfer(opWrite, theirs, fromStart, 4, 1, buf, NULL), fLckdErr);
+    CHECK_EQ(transfer(opRead, reader, fromStart, 0, 4, buf, NULL), noErr);
+    CHECK_EQ(range_call(selUnlockRange, mine, fromStart, 4, 4), noErr);
+    memcpy(mem + buf, "WXYZ", 4);
+    CHECK_EQ(transfer(opWrite, mine, fromStart, 0, 4, buf, NULL), noErr);
+    CHECK_EQ(transfer(opRead, reader, fromStart, 0, 4, buf + 8, NULL), noErr);
+    CHECK(!memcmp(mem + buf + 8, "WXYZ", 4));
+    CHECK_EQ(range_call(selLockRange, mine, fromStart, 0, 4), noErr);
+    close_path(mine);
+    CHECK_EQ(range_call(selLockRange, theirs, fromStart, 0, 4), noErr);
+    close_path(theirs);
+    close_path(ordinary);
+    close_path(reader);
+
+    CHECK_EQ(open_deny_path(openDenySelector, home, "Data", askRead | askWrite | denyWrite, &mine), noErr);
+    uint32_t pb = named_pb(home, "Data");
+    WR8(pb + 27, fsRdWrShPerm);
+    CHECK_EQ(call_pb(opHOpen, pb, 0), permErr);
+    close_path(mine);
+
+    CHECK_EQ(open_deny_path(openDenySelector, home, "Data", askRead | askWrite, &mine), noErr);
+    CHECK_EQ(open_deny_path(openRFDenySelector, home, "Data", askRead | askWrite, &fork), noErr);
+    set_volume(-1, "Macintosh HD", 1);
+    CHECK_EQ(transfer(opWrite, mine, fromStart, 0, 1, buf, NULL), vLckdErr);
+    CHECK_EQ(transfer(opWrite, fork, fromStart, 0, 1, buf, NULL), vLckdErr);
+    CHECK(!host_exists(dir, "DenyRanges/.Data.rsrc"));
+    set_volume(-1, "Macintosh HD", 0);
+    close_path(mine);
+    close_path(fork);
+    mm_dispose_ptr(buf);
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
         fprintf(stderr, "file tests: need a temporary directory\n");
@@ -1987,6 +2143,7 @@ int main(int argc, char **argv) {
     test_old_traps(argv[1]);
     test_save_dialog_name();
     test_hfs_and_fsdispatch(argv[1]);
+    test_deny_modes();
     test_highlevel_dispatch(argv[1]);
     test_range_locks();
     test_file_id_references(argv[1]);
@@ -1995,6 +2152,7 @@ int main(int argc, char **argv) {
     test_volume_information(argv[1]);
     test_calls_a_local_volume_lacks();
     test_software_volume_lock(argv[1]);
+    test_range_locks_between_deny_mode_paths(argv[1]);
     test_moving_off_a_locked_volume(argv[1]);
     test_catalog_search_positions(argv[1]);
     test_large_folder_entries();
