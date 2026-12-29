@@ -591,7 +591,9 @@ static void test_memory_imports(void) {
     CHECK(!memcmp(mem + deref(copy), "aefgab", 6));
     CALL("TempNewHandle", 20u, out);
     CHECK_EQ(mm_handle_size(ppc.r[3]), 20);
+    WR16(LM_ResErr, 0);
     CHECK_EQ((int32_t)CALL("GetResourceSizeOnDisk", h), -1);
+    CHECK_EQ((int16_t)RD16(LM_ResErr), -192);
 }
 
 static void test_system_imports(void) {
@@ -724,6 +726,15 @@ static uint32_t new_named_resource(uint32_t type, int id, const char *name) {
     return h;
 }
 
+static void test_resource_size_reports_an_unknown_handle(void) {
+    uint32_t known = new_named_resource(FOURCC('T', 'e', 's', 't'), 1, "size");
+    WR16(LM_ResErr, 0);
+    CHECK_EQ((int32_t)call_trap(0xA9A5, 'L', "L", mm_new_handle(4)), -1);
+    CHECK_EQ((int16_t)RD16(LM_ResErr), -192);
+    CHECK_EQ(call_trap(0xA9A5, 'L', "L", known), 4);
+    CHECK_EQ(RD16(LM_ResErr), 0);
+}
+
 static void insert_resources(uint32_t menu, uint32_t type, int after) {
 #if RT_CPU_PPC
     CALL("InsertResMenu", menu, type, (uint32_t)after);
@@ -819,6 +830,7 @@ int main(void) {
     test_dequeue_only_element();
     test_dequeue_while_walking();
     test_script_manager();
+    test_resource_size_reports_an_unknown_handle();
     test_insert_resource_names_into_a_menu();
     test_insert_more_resources_than_enable_flags();
 #if RT_CPU_PPC

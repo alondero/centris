@@ -666,6 +666,7 @@ void t_SizeResource(uint32_t op) {
     uint32_t h = pop_l();
     RsrcEntry *e = find_handle(h);
     if (e) sync_entry_from_handle(e);
+    set_res_err(e ? noErr : resNotFound);
     ret_l(e ? e->len : (uint32_t)-1);
 }
 void t_ResError(uint32_t op) { (void)op; ret_w(RD16(LM_ResErr)); }
