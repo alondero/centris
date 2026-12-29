@@ -229,6 +229,9 @@ int pstr_eq_ci(uint32_t p, const char *s);
 #define LM_HiliteRGB 0xDA0
 #define LM_TheCrsr 0x844
 #define LM_JIODone 0x8FC
+#define LM_FractEnable 0xBF4
+#define LM_MenuDisable 0xB54
+#define LM_MenuFlash 0xA24
 #define LM_FinderName 0x2E0
 
 /* Gestalt returns 0 and writes *value on success, or gestaltUndefSelectorErr (-5551)
@@ -275,6 +278,9 @@ uint32_t rsrc_get_named(uint32_t type, uint32_t pname);
 const uint8_t *rsrc_raw(uint32_t type, int16_t id, uint32_t *len);
 uint32_t rsrc_loaded_data(uint32_t type, int16_t id);  /* its address in memory, 0 if not loaded */
 int rsrc_release(uint32_t h);
+int16_t rsrc_read_partial(uint32_t h, uint32_t offset, uint32_t buffer, uint32_t count);
+int16_t rsrc_write_partial(uint32_t h, uint32_t offset, uint32_t buffer, uint32_t count);
+int16_t rsrc_set_size(uint32_t h, uint32_t size);
 int rsrc_info_by_handle(uint32_t h, uint32_t *type, int16_t *id);
 void rsrc_add_system(uint32_t type, int16_t id, const uint8_t *data, uint32_t len);
 /* Open a resource file at a host path, returning its resource reference number (> 0) or an
@@ -373,6 +379,9 @@ int plat_alert(int type, const char *title, const char *text,
 void plat_sleep_ms(int ms);
 uint64_t plat_microseconds(void);
 uint32_t rt_mactime(void);
+uint32_t rt_date_to_seconds(uint32_t rec);
+void rt_text_case(uint32_t text, int length, int upper, int strip_marks);
+void rt_shut_down(int restart);
 void plat_clipboard_set(const char *mac_text, int n);
 int plat_clipboard_get(char **mac_text);
 void plat_screenshot(const char *path);
@@ -455,6 +464,8 @@ void tm_prime(uint32_t task, int32_t count);
 void tm_remove(uint32_t task);
 int16_t vbl_install(uint32_t task);
 int16_t vbl_remove(uint32_t task);
+int16_t nm_install(uint32_t request);
+int16_t nm_remove(uint32_t request);
 void rt_queue_io_completion(uint32_t pb);
 void tasks_pump(void);
 void tasks_register(void);
@@ -529,3 +540,6 @@ int16_t ppc_GetVRefNum(int16_t ref, uint32_t vrefp);
 int16_t ppc_FindFolder(int16_t vref, uint32_t folderType, int create, uint32_t outVRef, uint32_t outDirID);
 void ppc_fill_std_reply(uint32_t reply, const char *path, int replacing);
 int16_t dialog_find_item(uint32_t d, Point local);
+int16_t dialog_set_default_item(uint32_t d, int16_t item);
+int16_t dialog_set_cancel_item(uint32_t d, int16_t item);
+int dialog_standard_filter(uint32_t d, uint32_t ev, uint32_t item_ptr);

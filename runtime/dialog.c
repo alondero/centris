@@ -14,6 +14,7 @@ enum { userItem = 0, btnCtrl = 4, chkCtrl = 5, radCtrl = 6, resCtrl = 7, statTex
 typedef struct {
     uint32_t w;
     int owns_storage;
+    int cancel_item;
 } DlgInfo;
 
 #define MAXDLG 16
@@ -423,6 +424,16 @@ static void flash_button(uint32_t d, int i) {
     ctl_redraw(h, 0);
 }
 
+static int usable_item(uint32_t d, int i) { return i > 0 && i <= item_count(d) && item_enabled(d, i); }
+
+static int standard_key_item(uint32_t d, uint32_t msg, uint16_t mods) {
+    int ch = msg & 0xFF, command = (mods & modCmdKey) != 0;
+    int item = 0;
+    if ((ch == '\r' || ch == 3) && !command) item = (int16_t)RD16(d + D_DEFITEM);
+    else if (ch == 0x1B || (command && ch == '.')) item = dinfo(d)->cancel_item;
+    return usable_item(d, item) ? item : 0;
+}
+
 static int edit_key(uint32_t d, int item, int ch) {
     uint32_t h = item_handle(d, item);
     int n = (int)mm_handle_size(h);
@@ -512,13 +523,11 @@ static int wait_for_item(uint32_t d, uint32_t filter, uint32_t item_ptr) {
             }
         } else if (what == evKeyDown || what == evAutoKey) {
             int ch = msg & 0xFF;
-            if ((ch == '\r' || ch == 3) && !(mods & modCmdKey)) {
-                int def = (int16_t)RD16(d + D_DEFITEM);
-                if (def > 0 && def <= item_count(d) && item_enabled(d, def)) {
-                    flash_button(d, def);
-                    WR16(item_ptr, (uint16_t)def);
-                    return def;
-                }
+            int chosen = standard_key_item(d, msg, mods);
+            if (chosen) {
+                flash_button(d, chosen);
+                WR16(item_ptr, (uint16_t)chosen);
+                return chosen;
             }
             if (mods & modCmdKey) continue;
             int ef = (int16_t)RD16(d + D_EDITFIELD) + 1;
@@ -782,6 +791,65 @@ void t_ModalDialog(uint32_t op) {
     set_modal_now(outer);
 }
 
+void t_UpdtDialog(uint32_t op) {
+    (void)op;
+    uint32_t region = pop_l(), d = pop_l(), clip = RD32(d + PORT_CLIP);
+    HRgn before, update, both;
+    hr_init(&before);
+    hr_init(&update);
+    hr_init(&both);
+    hr_from_mac(&before, clip);
+    hr_from_mac(&update, region);
+    hr_op(&both, &before, &update, HR_SECT);
+    hr_to_mac(&both, clip);
+    dialog_draw(d);
+    hr_to_mac(&before, clip);
+    hr_free(&before);
+    hr_free(&update);
+    hr_free(&both);
+}
+
+int16_t dialog_set_default_item(uint32_t d, int16_t item) {
+    if (!dialog_is(d)) return paramErr;
+    WR16(d + D_DEFITEM, (uint16_t)item);
+    return noErr;
+}
+
+int16_t dialog_set_cancel_item(uint32_t d, int16_t item) {
+    if (!dialog_is(d)) return paramErr;
+    dinfo(d)->cancel_item = item;
+    return noErr;
+}
+
+int dialog_standard_filter(uint32_t d, uint32_t ev, uint32_t item_ptr) {
+    int what = (int16_t)RD16(ev);
+    if (!dialog_is(d) || (what != evKeyDown && what != evAutoKey)) return 0;
+    int item = standard_key_item(d, RD32(ev + 2), (uint16_t)RD16(ev + 14));
+    if (!item) return 0;
+    flash_button(d, item);
+    WR16(item_ptr, (uint16_t)item);
+    return 1;
+}
+
+enum { selSetDialogDefaultItem = 0x0304, selSetDialogCancelItem = 0x0305, selStdFilterProc = 0x0603 };
+
+void t_DialogDispatch(uint32_t op) {
+    (void)op;
+    int selector = D(0) & 0xFFFF;
+    if (selector == selStdFilterProc) {
+        uint32_t item_ptr = pop_l(), ev = pop_l();
+        ret_bool(dialog_standard_filter(pop_l(), ev, item_ptr));
+    } else if (selector == selSetDialogDefaultItem || selector == selSetDialogCancelItem) {
+        int16_t item = pop_w();
+        uint32_t d = pop_l();
+        ret_w((uint16_t)(selector == selSetDialogDefaultItem ? dialog_set_default_item(d, item)
+                                                             : dialog_set_cancel_item(d, item)));
+    } else {
+        for (int words = selector >> 8; words > 0; words--) pop_w();
+        ret_w((uint16_t)paramErr);
+    }
+}
+
 void t_DrawDialog(uint32_t op) { (void)op; dialog_draw(pop_l()); }
 
 static int be16(const uint8_t *p) { return (p[0] << 8) | p[1]; }
@@ -932,6 +1000,8 @@ void dialog_register(void) {
     TB(0xA97E, t_SelIText);
     TB(0xA991, t_ModalDialog);
     TB(0xA981, t_DrawDialog);
+    TB(0xA978, t_UpdtDialog);
+    TB(0xAA68, t_DialogDispatch);
     TB(0xA97F, t_IsDialogEvent);
     TB(0xA980, t_DialogSelect);
     TB(0xA985, t_Alert);

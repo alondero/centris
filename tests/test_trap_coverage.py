@@ -55,7 +55,38 @@ UTILITY_IMPORTS = {
 }
 
 
-MAX_UNIMPLEMENTED_NAMED_TRAPS = 175
+TRAPS_WITHOUT_A_HANDLER = {
+    "optional system software that Gestalt does not report": """
+        ALMDispatch AVLTreeDispatch AppearanceDispatch CodecDispatch CollectionMgr CommToolboxDispatch
+        ComponentDispatch ControlStripDispatch CursorDeviceDispatch DictionaryDispatch DigitalSignature
+        DisplayDispatch DockingDispatch DragDispatch ExpansionManager FileMappingDispatch NQDMisc OCEUtils PPC
+        Pack11 Pack13 Pack8 Pack9 QDExtensions2 QuickTime SpeechRecognitionDispatch TBDispatch
+        TextServicesDispatch ThreadDispatch TranslationDispatch
+    """,
+    "hardware, drivers and start-up settings": """
+        DoVBLTask EgretDispatch GetDefaultStartup GetOSDefault GetVideoDefault IOPInfoAccess IOPMoveData
+        IOPMsgRequest InternalWait PowerDispatch PowerMgrDispatch RDrvrInstall SCSIAtomic SCSIDispatch
+        SIntInstall SIntRemove ServerDispatch SetDefaultStartup SetOSDefault SetVideoDefault Sleep VADBProc
+        WriteXPRam
+    """,
+    "parts of the system that only the system calls": """
+        ClipAbove DebugUtil DrawNew FMSwapFont FSMDispatch HFSUtilDispatch HeapDispatch InitEvents InitFS
+        InitProcMenu Layout MethodDispatch ModalDialogMenuSetup PutIcon RsrcZoneInit SaveOld SetApplBase
+        StdOpcodeProc SysDebugDispatch TEFindLine TEFindWord XMunger
+    """,
+    "mixed 68k and PowerPC code, which is recompiled as one or the other": """
+        CodeFragmentDispatch MixedModeDispatch
+    """,
+    "reached through the handler of the call without the HFS bit": """
+        AllocContig
+    """,
+    "still to be written": """
+        AddComp AddReference ControlDispatch DTInstall DeferUserFn DelComp DelMCEntries DispMCInfo DragTheRgn
+        GestaltValueDispatch GetAuxCtl GetMCEntry GetMCInfo IconDispatch MemoryDispatch MenuDispatch Pack10
+        Pack12 Pack14 ProtectEntry RestoreEntries RmveReference RsrcMapEntry SaveEntries SetClientID SetCtlColor
+        SetDeskCPat SetMCEntries SetMCInfo SetWinColor Translate24To32
+    """,
+}
 
 
 def named_trap_ops():
@@ -95,9 +126,16 @@ class TrapCoverageTest(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertIn(name, self.found_imports)
 
-    def test_unimplemented_named_trap_count_is_ratcheted(self):
-        missing = named_trap_ops() - self.found_traps
-        self.assertLessEqual(len(missing), MAX_UNIMPLEMENTED_NAMED_TRAPS)
+    def test_every_named_trap_has_a_handler_or_a_reason(self):
+        documented = {name for names in TRAPS_WITHOUT_A_HANDLER.values() for name in names.split()}
+        missing = {traps.trap_name(op) for op in named_trap_ops() - self.found_traps}
+        self.assertEqual(missing - documented, set())
+
+    def test_reasons_name_each_known_trap_once(self):
+        documented = [name for names in TRAPS_WITHOUT_A_HANDLER.values() for name in names.split()]
+        known = {traps.trap_name(op) for op in named_trap_ops()}
+        self.assertEqual(sorted(set(documented)), sorted(documented))
+        self.assertEqual(set(documented) - known, set())
 
 
 if __name__ == "__main__":

@@ -1,0 +1,542 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "runtime.h"
+#include "wm.h"
+
+static int failures;
+#define CHECK(cond) do { \
+    if (!(cond)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); failures++; } \
+} while (0)
+#define CHECK_EQ(a, b) do { \
+    long long _a = (long long)(a), _b = (long long)(b); \
+    if (_a != _b) { fprintf(stderr, "FAIL %s:%d: %s = %lld, expected %lld\n", __FILE__, __LINE__, #a, _a, _b); failures++; } \
+} while (0)
+
+const FuncEntry rt_functions[] = {{0, NULL}};
+const int rt_function_count = 0;
+const ImageBlob rt_blobs[] = {{0, 0, NULL}};
+const int rt_blob_count = 0;
+const MdefEntry rt_mdefs[] = {{0, 0}};
+const int rt_mdef_count = 0;
+const DefEntry rt_defs[] = {{0, 0, 0}};
+const int rt_def_count = 0;
+const uint32_t rt_entry_point = 0;
+
+#define EMPTY_RSRC_FORK_BYTES \
+    0,0,0,16, 0,0,0,16, 0,0,0,0, 0,0,0,30, \
+    0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0, \
+    0,0,0,0, 0,0,0,0, \
+    0,28, 0,30, 0xFF, 0xFF
+const uint8_t rt_rsrc_fork[] = {EMPTY_RSRC_FORK_BYTES};
+const uint8_t rt_rsrc_fork_end[] = {0};
+
+#if RT_CPU_PPC
+const uint32_t rt_toc_base = 0;
+const char *const rt_import_names[] = {"KeyTranslate", "Microseconds", "DateToSeconds", "UpperString", "ReadPartialResource"};
+const int rt_import_count = (int)(sizeof rt_import_names / sizeof rt_import_names[0]);
+#else
+const CodeModule rt_modules[] = {{0}};
+const int rt_module_count = 0;
+const uint32_t rt_jump_table_offset = 0, rt_jump_table_size = 0;
+const uint32_t rt_below_a5 = 0x20000, rt_above_a5 = 0x20000;
+#endif
+
+const RtGame rt_game = {
+    .name = "toolbox test",
+    .data_dir = ".",
+    .default_save = "save.dat",
+    .default_scale = 1,
+    .modern_controls = 0,
+    .enhancements_menu = 0,
+    .screen_depth = 8,
+    .init = NULL,
+};
+
+static uint32_t call_trap(uint32_t op, char ret, const char *sig, ...) {
+    uint32_t save = cpu.a[7];
+    va_list ap;
+    va_start(ap, sig);
+    if (ret == 'L') PUSH32(0);
+    else if (ret != 'V') PUSH16(0);
+    for (int i = 0; sig[i]; i++) {
+        uint32_t v = va_arg(ap, uint32_t);
+        if (sig[i] == 'L') PUSH32(v);
+        else if (sig[i] == 'B') PUSH16(v ? 0x0100u : 0u);
+        else PUSH16(v & 0xFFFFu);
+    }
+    va_end(ap);
+    TRAP(op);
+    uint32_t r = 0;
+    if (ret == 'L') r = POP32();
+    else if (ret == 'W') r = POP16();
+    else if (ret == 'B') r = ((POP16() >> 8) & 1) ? 1u : 0u;
+    if (cpu.a[7] != save) {
+        fprintf(stderr, "FAIL trap %04X leaves the stack %d bytes off\n", op, (int)(cpu.a[7] - save));
+        failures++;
+    }
+    cpu.a[7] = save;
+    return r;
+}
+
+static uint32_t os_trap(uint32_t op, uint32_t a0, uint32_t d0) {
+    A(0) = a0;
+    D(0) = d0;
+    TRAP(op);
+    return D(0);
+}
+
+static uint32_t pstring(const char *text) {
+    uint32_t p = mm_new_ptr(256);
+    c_to_pstr(text, p);
+    return p;
+}
+
+static int text_is(uint32_t at, const char *text) { return !memcmp(mem + at, text, strlen(text)); }
+
+enum { TYPE_ONE = FOURCC('T', 'S', 'T', '1'), TYPE_TWO = FOURCC('T', 'S', 'T', '2') };
+enum { resourceInMemory = -188, writingPastEnd = -189, inputOutOfBounds = -190, resFNotFound = -193 };
+enum { mapReadOnly = 0x80, mapChanged = 0x20 };
+
+static int res_error(void) { return (int16_t)call_trap(0xA9AF, 'W', ""); }
+
+static void add_resource(uint32_t type, int id, const char *data) {
+    call_trap(0xA9AB, 'V', "LLWL", mm_new_handle_from(data, (uint32_t)strlen(data)), type, id, 0);
+}
+
+static uint32_t open_test_file(const char *name) { return call_trap(0xA997, 'W', "L", pstring(name)); }
+
+static void test_resource_types_and_ids(void) {
+    uint32_t out = mm_new_ptr(4), file = pstring("types");
+    call_trap(0xA9B1, 'V', "L", file);
+    uint32_t ref = call_trap(0xA997, 'W', "L", file);
+    CHECK((int16_t)ref > 1);
+    CHECK_EQ(call_trap(0xA81C, 'W', ""), 0);
+    uint32_t types_before = call_trap(0xA99E, 'W', "");
+    add_resource(TYPE_ONE, 128, "a");
+    add_resource(TYPE_ONE, 130, "b");
+    add_resource(TYPE_TWO, 5, "c");
+    CHECK_EQ(call_trap(0xA81C, 'W', ""), 2);
+    CHECK_EQ(call_trap(0xA99E, 'W', ""), types_before + 2);
+    call_trap(0xA80F, 'V', "LW", out, 1);
+    CHECK_EQ(RD32(out), TYPE_ONE);
+    call_trap(0xA80F, 'V', "LW", out, 2);
+    CHECK_EQ(RD32(out), TYPE_TWO);
+    call_trap(0xA80F, 'V', "LW", out, 3);
+    CHECK_EQ(RD32(out), 0);
+    CHECK_EQ(call_trap(0xA810, 'W', "L", TYPE_ONE), 129);
+    CHECK_EQ(call_trap(0xA9C1, 'W', "L", TYPE_ONE), 129);
+    CHECK_EQ(call_trap(0xA9C1, 'W', "L", TYPE_TWO), 128);
+    CHECK(call_trap(0xA80C, 'L', "LW", TYPE_TWO, 5) != 0);
+    call_trap(0xA99A, 'V', "W", ref);
+    CHECK_EQ(call_trap(0xA81C, 'W', ""), 0);
+}
+
+static void test_resource_file_attributes(void) {
+    uint32_t file = pstring("attrs");
+    call_trap(0xA9B1, 'V', "L", file);
+    uint32_t ref = call_trap(0xA997, 'W', "L", file);
+    CHECK_EQ(call_trap(0xA9F6, 'W', "W", ref), 0);
+    add_resource(TYPE_ONE, 128, "kept");
+    CHECK_EQ(call_trap(0xA9F6, 'W', "W", ref), mapChanged);
+    call_trap(0xA999, 'V', "W", ref);
+    CHECK_EQ(call_trap(0xA9F6, 'W', "W", ref), 0);
+    call_trap(0xA9F7, 'V', "WW", ref, mapReadOnly);
+    add_resource(TYPE_ONE, 129, "lost");
+    CHECK_EQ(call_trap(0xA9F6, 'W', "W", ref), mapReadOnly | mapChanged);
+    call_trap(0xA99A, 'V', "W", ref);
+    ref = open_test_file("attrs");
+    CHECK(call_trap(0xA81F, 'L', "LW", TYPE_ONE, 128) != 0);
+    CHECK_EQ(call_trap(0xA81F, 'L', "LW", TYPE_ONE, 129), 0);
+    call_trap(0xA99A, 'V', "W", ref);
+    call_trap(0xA9F6, 'W', "W", 77);
+    CHECK_EQ(res_error(), resFNotFound);
+}
+
+static void resource_dispatch(int selector, const char *sig, uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
+    D(0) = (uint32_t)selector;
+    call_trap(0xA822, 'V', sig, a, b, c, d);
+}
+
+static void test_partial_resources(void) {
+    uint32_t file = pstring("partial"), buffer = mm_new_ptr(16);
+    call_trap(0xA9B1, 'V', "L", file);
+    uint32_t ref = call_trap(0xA997, 'W', "L", file);
+    add_resource(TYPE_ONE, 128, "0123456789");
+    call_trap(0xA99A, 'V', "W", ref);
+    ref = open_test_file("partial");
+    call_trap(0xA99B, 'V', "B", 0);
+    uint32_t h = call_trap(0xA81F, 'L', "LW", TYPE_ONE, 128);
+    CHECK_EQ(deref(h), 0);
+    CHECK_EQ(call_trap(0xA9A5, 'L', "L", h), 10);
+    CHECK_EQ(call_trap(0xA821, 'L', "L", h), 10);
+    resource_dispatch(1, "LLLL", h, 3, buffer, 4);
+    CHECK_EQ(res_error(), noErr);
+    CHECK(text_is(buffer, "3456"));
+    resource_dispatch(1, "LLLL", h, 8, buffer, 4);
+    CHECK_EQ(res_error(), inputOutOfBounds);
+    memcpy(mem + buffer, "WXYZ", 4);
+    resource_dispatch(2, "LLLL", h, 8, buffer, 4);
+    CHECK_EQ(res_error(), writingPastEnd);
+    CHECK_EQ(call_trap(0xA821, 'L', "L", h), 12);
+    resource_dispatch(3, "LL", h, 11, 0, 0);
+    CHECK_EQ(res_error(), noErr);
+    call_trap(0xA99B, 'V', "B", 1);
+    call_trap(0xA9A2, 'V', "L", h);
+    CHECK(text_is(deref(h), "01234567WXY"));
+    resource_dispatch(1, "LLLL", h, 0, buffer, 2);
+    CHECK_EQ(res_error(), resourceInMemory);
+    CHECK(text_is(buffer, "01"));
+    call_trap(0xA99A, 'V', "W", ref);
+    ref = open_test_file("partial");
+    h = call_trap(0xA81F, 'L', "LW", TYPE_ONE, 128);
+    CHECK_EQ(mm_handle_size(h), 11);
+    CHECK(text_is(deref(h), "01234567WXY"));
+    call_trap(0xA99A, 'V', "W", ref);
+}
+
+static void test_dates(void) {
+    uint32_t rec = mm_new_ptr(14);
+    static const uint32_t moments[] = { 0, 86399, 5097600, 2082844800u, 3029529600u, 3034627199u, 4000000000u };
+    for (size_t i = 0; i < sizeof moments / sizeof moments[0]; i++) {
+        os_trap(0xA9C6, rec, moments[i]);
+        CHECK_EQ(os_trap(0xA9C7, rec, 0), moments[i]);
+    }
+    static const uint16_t leap_day[] = { 1996, 2, 29, 12, 30, 15 };
+    for (int i = 0; i < 6; i++) WR16(rec + 2 * i, leap_day[i]);
+    CHECK_EQ(os_trap(0xA9C7, rec, 0), 2908441815u);
+}
+
+static void test_strings(void) {
+    uint32_t s = pstring("pixel"), longer = pstring("a longer string");
+    uint32_t h = call_trap(0xA906, 'L', "L", s);
+    CHECK_EQ(mm_handle_size(h), 6);
+    CHECK(text_is(deref(h), "\005pixel"));
+    call_trap(0xA907, 'V', "LL", h, longer);
+    CHECK_EQ(mm_handle_size(h), 16);
+    CHECK(text_is(deref(h) + 1, "a longer string"));
+    uint32_t text = mm_new_ptr(8);
+    memcpy(mem + text, "aZ\x8E\x83\xD8!", 6);
+    os_trap(0xA054, text, 6);
+    CHECK(text_is(text, "AZ\x83\x83\xD9!"));
+    memcpy(mem + text, "aZ\x8E\x83", 4);
+    CHECK_EQ(os_trap(0xA056, text, 4), noErr);
+    CHECK(text_is(text, "az\x8E\x8E"));
+    memcpy(mem + text, "aZ\x8E\x83", 4);
+    os_trap(0xA256, text, 4);
+    CHECK(text_is(text, "aZeE"));
+    memcpy(mem + text, "aZ\x8E\x83", 4);
+    os_trap(0xA656, text, 4);
+    CHECK(text_is(text, "AZEE"));
+}
+
+enum { KCHR_BYTES = 260 + 2 * 128 + 2 + 4 + 2 * 2 + 2, SHIFT_MODIFIER = 2, KEY_A = 0, KEY_ACUTE = 7, KEY_X = 9 };
+
+static uint32_t make_kchr(void) {
+    static const uint8_t acute[] = { 0, 1, 0, KEY_ACUTE, 0, 2, 'a', 0x87, 'e', 0x8E, 0xAB, 0xAB };
+    uint32_t k = mm_new_ptr(KCHR_BYTES);
+    memset(mem + k, 0, KCHR_BYTES);
+    WR8(k + 2 + SHIFT_MODIFIER, 1);
+    WR16(k + 258, 2);
+    WR8(k + 260 + KEY_A, 'a');
+    WR8(k + 260 + KEY_X, 'x');
+    WR8(k + 260 + 128 + KEY_A, 'A');
+    memcpy(mem + k + 260 + 256, acute, sizeof acute);
+    return k;
+}
+
+static uint32_t key(uint32_t kchr, int code, uint32_t state) { return call_trap(0xA9C3, 'L', "LWL", kchr, code, state); }
+
+static void test_key_translation(void) {
+    uint32_t kchr = make_kchr(), state = mm_new_ptr(4);
+    WR32(state, 0);
+    CHECK_EQ(key(kchr, KEY_A, state), 'a');
+    CHECK_EQ(key(kchr, KEY_A | SHIFT_MODIFIER << 8, state), 'A');
+    CHECK_EQ(key(kchr, KEY_ACUTE, state), 0);
+    CHECK(RD32(state) != 0);
+    CHECK_EQ(key(kchr, KEY_ACUTE | 0x80, state), 0);
+    CHECK(RD32(state) != 0);
+    CHECK_EQ(key(kchr, KEY_A, state), 0x87);
+    CHECK_EQ(RD32(state), 0);
+    key(kchr, KEY_ACUTE, state);
+    CHECK_EQ(key(kchr, KEY_X, state), 0xAB0000 | 'x');
+    CHECK_EQ(key(0, KEY_A, state), 0);
+}
+
+static uint32_t test_window(void) {
+    uint32_t r = mm_new_ptr(8);
+    wr_rect(r, mkrect(100, 100, 300, 400));
+    uint32_t w = call_trap(0xA913, 'L', "LLLBWLBL", 0, r, pstring("w"), 1, 0, 0xFFFFFFFFu, 0, 0);
+    call_trap(0xA873, 'V', "L", w);
+    return w;
+}
+
+static void test_text_measures(void) {
+    test_window();
+    uint32_t text = pstring("Wide i") + 1, at = mm_new_ptr(14), info = mm_new_ptr(8), metrics = mm_new_ptr(20);
+    call_trap(0xA837, 'V', "WLL", 6, text, at);
+    for (int n = 0; n <= 6; n++) CHECK_EQ(RD16(at + 2 * n), call_trap(0xA886, 'W', "LWW", text, 0, n));
+    CHECK(RD16(at + 12) > 0);
+    call_trap(0xA88B, 'V', "L", info);
+    call_trap(0xA835, 'V', "L", metrics);
+    CHECK_EQ(RD32(metrics), (uint32_t)RD16(info) << 16);
+    CHECK_EQ(RD32(metrics + 4), (uint32_t)RD16(info + 2) << 16);
+    CHECK_EQ(RD32(metrics + 8), (uint32_t)RD16(info + 6) << 16);
+    CHECK_EQ(RD32(metrics + 12), (uint32_t)RD16(info + 4) << 16);
+    CHECK_EQ(RD32(deref(RD32(metrics + 16)) + 4 * 'W'), call_trap(0xA88D, 'W', "W", 'W') << 16);
+}
+
+enum { TE_DEST_TOP = 0, TE_LINE_HEIGHT = 24, TE_JUSTIFICATION = 58, FLUSH_RIGHT = 0xFFFF, CENTRED = 1 };
+
+static int dest_top(uint32_t te) { return (int16_t)RD16(deref(te) + TE_DEST_TOP); }
+
+static uint32_t point_of(uint32_t te, int offset) { return call_trap(0xA83D, 'L', "WLW", offset, te, 8); }
+
+static void test_text_edit(void) {
+    uint32_t w = test_window(), box = mm_new_ptr(8), text = pstring("one\rtwo\rthree\rfour\rfive\rsix") + 1;
+    wr_rect(box, mkrect(0, 0, 40, 200));
+    uint32_t te = call_trap(0xA9D2, 'L', "LL", box, box);
+    call_trap(0xA9CF, 'V', "LLL", text, 27, te);
+    int line = (int16_t)RD16(deref(te) + TE_LINE_HEIGHT), lowest = 40 - 6 * line;
+    call_trap(0xA9D1, 'V', "LLL", 27, 27, te);
+    call_trap(0xA811, 'V', "L", te);
+    CHECK_EQ(dest_top(te), 0);
+    call_trap(0xA813, 'V', "BL", 1, te);
+    call_trap(0xA811, 'V', "L", te);
+    CHECK_EQ(dest_top(te), lowest);
+    call_trap(0xA812, 'V', "WWL", 0, 1000, te);
+    CHECK_EQ(dest_top(te), 0);
+    call_trap(0xA812, 'V', "WWL", 0, (uint32_t)-1000, te);
+    CHECK_EQ(dest_top(te), lowest);
+    call_trap(0xA812, 'V', "WWL", 0, 3, te);
+    CHECK_EQ(dest_top(te), lowest + 3);
+    call_trap(0xA9DC, 'V', "WL", 'x', te);
+    CHECK_EQ(dest_top(te), lowest);
+
+    call_trap(0xA9D1, 'V', "LLL", 0, 0, te);
+    call_trap(0xA811, 'V', "L", te);
+    CHECK_EQ(dest_top(te), 0);
+    uint32_t second_line = (uint32_t)(line + 2) << 16;
+    CHECK_EQ(call_trap(0xA83C, 'W', "LL", second_line, te), 4);
+    CHECK_EQ(call_trap(0xA83C, 'W', "LL", second_line | 199, te), 7);
+    int width = (int)call_trap(0xA886, 'W', "LWW", text, 0, 3);
+    call_trap(0xA9DF, 'V', "WL", FLUSH_RIGHT, te);
+    CHECK_EQ(point_of(te, 0) & 0xFFFF, 200 - width);
+    CHECK_EQ(call_trap(0xA83C, 'W', "LL", (uint32_t)(200 - width), te), 0);
+    call_trap(0xA9DF, 'V', "WL", CENTRED, te);
+    CHECK_EQ(point_of(te, 0) & 0xFFFF, (200 - width) / 2);
+    call_trap(0xA9CD, 'V', "L", te);
+    call_trap(0xA914, 'V', "L", w);
+}
+
+static void test_menu_items(void) {
+    uint32_t menu = call_trap(0xA931, 'L', "WL", 128, pstring("M")), out = mm_new_ptr(2);
+    call_trap(0xA933, 'V', "LL", menu, pstring("One;Two"));
+    call_trap(0xA940, 'V', "LWW", menu, 2, 7);
+    call_trap(0xA93F, 'V', "LWL", menu, 2, out);
+    CHECK_EQ(RD16(out), 7);
+    call_trap(0xA93F, 'V', "LWL", menu, 1, out);
+    CHECK_EQ(RD16(out), 0);
+    call_trap(0xA942, 'V', "LWW", menu, 1, 3);
+    WR16(out, 0xFFEE);
+    call_trap(0xA941, 'V', "LWL", menu, 1, out);
+    CHECK_EQ(RD16(out), 0x03EE);
+    call_trap(0xA94A, 'V', "W", 0);
+    CHECK_EQ(call_trap(0xAA66, 'L', ""), 0);
+}
+
+static int dark_in(uint32_t w, Rect r) {
+    Point o = port_origin(w);
+    int n = 0;
+    for (int y = r.top; y < r.bottom; y++)
+        for (int x = r.left; x < r.right; x++)
+            if ((wm_screen_pixel(x - o.h, y - o.v) & 0xFF) < 0x80) n++;
+    return n;
+}
+
+static uint32_t text_items(void) {
+    static const char *const labels[] = { "MMMM", "WWWW" };
+    uint32_t h = mm_new_handle(2 + 2 * 18), p = deref(h);
+    WR16(p, 1);
+    for (int i = 0; i < 2; i++) {
+        uint32_t q = p + 2 + 18 * (uint32_t)i;
+        WR32(q, 0);
+        wr_rect(q + 4, mkrect(10 + 40 * i, 10, 30 + 40 * i, 100));
+        WR8(q + 12, 4);
+        WR8(q + 13, 4);
+        memcpy(mem + q + 14, labels[i], 4);
+    }
+    return h;
+}
+
+static uint32_t dialog_dispatch(int selector, char ret, const char *sig, uint32_t a, uint32_t b, uint32_t c) {
+    D(0) = (uint32_t)selector;
+    return call_trap(0xAA68, ret, sig, a, b, c);
+}
+
+static void test_dialogs(void) {
+    uint32_t bounds = mm_new_ptr(8), ev = mm_new_ptr(16), item = mm_new_ptr(2);
+    wr_rect(bounds, mkrect(50, 50, 200, 250));
+    uint32_t d = call_trap(0xA97D, 'L', "LLLBWLBLL", 0, bounds, pstring(""), 1, 2, 0xFFFFFFFFu, 0, 0, text_items());
+    call_trap(0xA873, 'V', "L", d);
+    uint32_t all = mm_new_ptr(8), region = call_trap(0xA8D8, 'L', "");
+    wr_rect(all, mkrect(0, 0, 150, 200));
+    call_trap(0xA8A3, 'V', "L", all);
+    call_trap(0xA8DE, 'V', "LWWWW", region, 0, 40, 200, 100);
+    call_trap(0xA978, 'V', "LL", d, region);
+    CHECK_EQ(dark_in(d, mkrect(10, 10, 30, 100)), 0);
+    CHECK(dark_in(d, mkrect(50, 10, 70, 100)) > 0);
+    call_trap(0xA981, 'V', "L", d);
+    CHECK(dark_in(d, mkrect(10, 10, 30, 100)) > 0);
+
+    memset(mem + ev, 0, 16);
+    WR16(ev, evKeyDown);
+    WR32(ev + 2, 0x1B);
+    CHECK_EQ(dialog_dispatch(0x0603, 'B', "LLL", d, ev, item), 0);
+    CHECK_EQ(dialog_dispatch(0x0305, 'W', "LW", d, 2, 0), noErr);
+    CHECK_EQ(dialog_dispatch(0x0304, 'W', "LW", d, 1, 0), noErr);
+    CHECK_EQ(dialog_dispatch(0x0603, 'B', "LLL", d, ev, item), 1);
+    CHECK_EQ(RD16(item), 2);
+    WR32(ev + 2, '\r');
+    CHECK_EQ(dialog_dispatch(0x0603, 'B', "LLL", d, ev, item), 1);
+    CHECK_EQ(RD16(item), 1);
+    CHECK_EQ((int16_t)dialog_dispatch(0x0203, 'W', "L", item, 0, 0), paramErr);
+    call_trap(0xA983, 'V', "L", d);
+}
+
+static void test_drawing_helpers(void) {
+    uint32_t w = test_window(), bits = mm_new_ptr(14);
+    call_trap(0xA872, 'V', "W", 5);
+    CHECK_EQ(RD16(w), 5);
+    call_trap(0xA833, 'V', "L", bits);
+    CHECK_EQ(RD16(bits + 10), screen_h);
+    CHECK_EQ(RD16(bits + 12), screen_w);
+    CHECK_EQ(call_trap(0xA8BC, 'L', "W", 45), (uint32_t)-65536);
+    CHECK_EQ(call_trap(0xA8BC, 'L', "W", 135), 65536);
+    CHECK_EQ(call_trap(0xA8BC, 'L', "W", 0), 0);
+    call_trap(0xA814, 'V', "B", 1);
+}
+
+static void test_copy_palette(void) {
+    uint32_t from = call_trap(0xAA91, 'L', "WLWW", 4, 0, 2, 0), to = call_trap(0xAA91, 'L', "WLWW", 2, 0, 0, 0);
+    uint32_t rgb = mm_new_ptr(6);
+    memset(mem + rgb, 0x5A, 6);
+    call_trap(0xAA9C, 'V', "LWL", from, 3, rgb);
+    call_trap(0xAAA1, 'V', "LLWWW", from, to, 2, 5, 9);
+    CHECK_EQ(RD16(deref(to)), 7);
+    memset(mem + rgb, 0, 6);
+    call_trap(0xAA9B, 'V', "LWL", to, 6, rgb);
+    CHECK_EQ(RD32(rgb), 0x5A5A5A5A);
+}
+
+static uint32_t notification(uint32_t response) {
+    uint32_t request = mm_new_ptr(36);
+    memset(mem + request, 0, 36);
+    WR16(request + 4, 8);
+    WR32(request + 28, response);
+    return request;
+}
+
+static void test_notifications(void) {
+    uint32_t brief = notification(0xFFFFFFFFu), kept = notification(0), ev = mm_new_ptr(16);
+    CHECK_EQ((int16_t)os_trap(0xA05E, kept, 0), noErr);
+    CHECK_EQ((int16_t)os_trap(0xA05E, brief, 0), noErr);
+    CHECK_EQ(RD32(kept), brief);
+    for (int i = 0; i < 4; i++) call_trap(0xA970, 'B', "WL", 0xFFFF, ev);
+    CHECK_EQ((int16_t)os_trap(0xA05F, brief, 0), -1);
+    CHECK_EQ((int16_t)os_trap(0xA05F, kept, 0), noErr);
+    CHECK_EQ((int16_t)os_trap(0xA05F, kept, 0), -1);
+    WR16(brief + 4, 0);
+    CHECK_EQ((int16_t)os_trap(0xA05E, brief, 0), -299);
+}
+
+static void test_system_calls(void) {
+    uint64_t before = plat_microseconds();
+    uint32_t low = os_trap(0xA193, 0, 0);
+    CHECK(((uint64_t)A(0) << 32 | low) >= before);
+    CHECK_EQ((int16_t)os_trap(0xA06E, 0, 0), -300);
+    CHECK_EQ(os_trap(0xA077, 0, 9), 0);
+    CHECK_EQ((int16_t)os_trap(0xA07C, 0, 0), -1);
+    uint32_t launch = mm_new_ptr(48);
+    memset(mem + launch, 0, 48);
+    WR16(launch + 6, 0x4C43);
+    WR16(launch + 14, 0x4000);
+    CHECK_EQ((int16_t)os_trap(0xA9F2, launch, 0), fnfErr);
+    uint32_t task = mm_new_ptr(14);
+    memset(mem + task, 0, 14);
+    WR16(task + 4, 1);
+    WR16(task + 10, 30000);
+    CHECK_EQ((int16_t)os_trap(0xA06F, task, 9), noErr);
+    CHECK_EQ((int16_t)os_trap(0xA070, task, 9), noErr);
+    call_trap(0xA895, 'V', "LWW", 0x1234, 1, 3);
+    call_trap(0xA895, 'V', "LW", 0x1234, 4);
+    call_trap(0xA9E5, 'V', "W", 6);
+    call_trap(0xA9E6, 'V', "");
+    call_trap(0xA9B5, 'V', "L", 0);
+}
+
+#if RT_CPU_PPC
+static uint32_t import(const char *name, uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
+    int at = -1;
+    for (int i = 0; i < rt_import_count; i++)
+        if (!strcmp(rt_import_names[i], name)) at = i;
+    ppc.r[3] = a;
+    ppc.r[4] = b;
+    ppc.r[5] = c;
+    ppc.r[6] = d;
+    ppc_call_import((unsigned)at);
+    return ppc.r[3];
+}
+
+static void test_imports(void) {
+    uint32_t out = mm_new_ptr(16), name = pstring("caf\x8E");
+    WR32(out, 0);
+    CHECK_EQ(import("KeyTranslate", make_kchr(), KEY_A | SHIFT_MODIFIER << 8, out, 0), 'A');
+    static const uint16_t start_of_1905[] = { 1905, 1, 1, 0, 0, 0 };
+    for (int i = 0; i < 6; i++) WR16(out + 2 * i, start_of_1905[i]);
+    uint32_t seconds = mm_new_ptr(8);
+    import("DateToSeconds", out, seconds, 0, 0);
+    CHECK_EQ(RD32(seconds), 366u * 86400u);
+    import("Microseconds", seconds, 0, 0, 0);
+    CHECK_EQ(RD32(seconds), 0);
+    import("UpperString", name, 1, 0, 0);
+    CHECK(text_is(name, "\004CAF\x83"));
+    import("ReadPartialResource", 0, 0, out, 1);
+    CHECK_EQ(res_error(), resNotFound);
+}
+#endif
+
+int main(int argc, char **argv) {
+    if (argc != 2) return 2;
+    plat_set_data_dir(argv[1]);
+    screen_w = 800;
+    screen_h = 600;
+    screen_fixed = true;
+    rt_init(true, 1, NULL);
+    call_trap(0xA86E, 'V', "L", mm_new_ptr(512) + 256);
+    call_trap(0xA912, 'V', "");
+    call_trap(0xA930, 'V', "");
+    call_trap(0xA97B, 'V', "L", 0);
+    test_resource_types_and_ids();
+    test_resource_file_attributes();
+    test_partial_resources();
+    test_dates();
+    test_strings();
+    test_key_translation();
+    test_text_measures();
+    test_text_edit();
+    test_menu_items();
+    test_dialogs();
+    test_drawing_helpers();
+    test_copy_palette();
+    test_notifications();
+    test_system_calls();
+#if RT_CPU_PPC
+    test_imports();
+#endif
+    if (failures)
+        fprintf(stderr, "toolbox tests: %d failure(s)\n", failures);
+    else
+        printf("toolbox tests: ok\n");
+    return failures ? 1 : 0;
+}

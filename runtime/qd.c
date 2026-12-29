@@ -822,6 +822,8 @@ static void qd_init_screen(void) {
     fill_display_pages(0x808080);
 }
 
+#define SCREEN_BITS_BELOW_GLOBALS 122
+
 static void qd_write_screen_bits(uint32_t g) {
     if (!g) return;
     WR32(g - 122, display_draw_page());
@@ -5047,6 +5049,20 @@ void t_AngleFromSlope(uint32_t op) {
     ret_w((uint16_t)a);
 }
 
+void t_SlopeFromAngle(uint32_t op) {
+    (void)op;
+    int angle = pop_w() % 180;
+    double slope = angle % 90 || !angle ? -tan(angle * 3.14159265358979323846 / 180.0) * 65536.0 : INT32_MIN;
+    ret_l((uint32_t)(int32_t)floor(slope + 0.5));
+}
+
+void t_GrafDevice(uint32_t op) { (void)op; WR16(cur_port_checked(), (uint16_t)pop_w()); }
+
+void t_ScrnBitMap(uint32_t op) {
+    (void)op;
+    qd_write_screen_bits(pop_l() + SCREEN_BITS_BELOW_GLOBALS);
+}
+
 void t_OpenPoly(uint32_t op) {
     (void)op;
     uint32_t h = mm_new_handle(10);
@@ -7615,6 +7631,9 @@ void qd_register(void) {
     TB(0xA8C2, t_FillArc);
     TB(0xA8C3, t_PtToAngle);
     TB(0xA8C4, t_AngleFromSlope);
+    TB(0xA8BC, t_SlopeFromAngle);
+    TB(0xA872, t_GrafDevice);
+    TB(0xA833, t_ScrnBitMap);
     TB(0xA8C6, t_FramePoly);
     TB(0xA8C7, t_PaintPoly);
     TB(0xA8C8, t_ErasePoly);

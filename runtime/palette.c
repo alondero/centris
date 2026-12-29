@@ -614,6 +614,21 @@ void t_CTab2Palette(uint32_t op) {
         memset(mem + e + 10, 0, 6);
     }
 }
+void t_CopyPalette(uint32_t op) {
+    (void)op;
+    int count = pop_w(), to = pop_w(), from = pop_w();
+    uint32_t dst = pop_l(), src = pop_l();
+    if (!palette_ptr(src) || !palette_ptr(dst) || from < 0 || to < 0 || count <= 0) return;
+    if (count > palette_count(src) - from) count = palette_count(src) - from;
+    if (count <= 0) return;
+    if (to + count > palette_count(dst)) {
+        uint32_t old_size = mm_handle_size(dst), size = (uint32_t)(16 + 16 * (to + count));
+        if (mm_set_handle_size(dst, size) != noErr) return;
+        if (size > old_size) memset(mem + palette_ptr(dst) + old_size, 0, size - old_size);
+        WR16(palette_ptr(dst), (uint16_t)(to + count));
+    }
+    memmove(mem + palette_entry_ptr(dst, to), mem + palette_entry_ptr(src, from), (size_t)count * 16);
+}
 void t_Palette2CTab(uint32_t op) {
     (void)op;
     uint32_t ctab = pop_l(), pal = pop_l();
@@ -684,5 +699,6 @@ void palette_register(void) {
     TB(0xAA9E, t_SetEntryUsage);
     TB(0xAA9F, t_CTab2Palette);
     TB(0xAAA0, t_Palette2CTab);
+    TB(0xAAA1, t_CopyPalette);
     TB(0xAAA2, t_PaletteDispatch);
 }

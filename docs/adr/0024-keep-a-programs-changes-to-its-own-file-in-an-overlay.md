@@ -17,6 +17,8 @@ Changes go to an overlay resource file in the data folder, merged over the embed
 - `rsrc_loaded_data` (`runtime/rsrc.c`): An application resource the program changes stops being a view of the embedded fork.
 - `t_SetResAttrs` (`runtime/rsrc.c`): Attributes are saved only with a changed resource, as on a Mac.
 - `open_named_resource_file` (`runtime/rsrc.c`): Opening the program's own file by name finds it already open.
+- `sync_entry_from_handle` (`runtime/rsrc.c`): A resource got with loading off has an empty handle. That is not an empty resource: its size and data still come from the file.
+- `change_loaded_copy` (`runtime/rsrc.c`): WritePartialResource also updates a copy in memory. A Mac leaves that copy alone, but here changed handles are written back when the file closes, which would undo the partial write.
 
 ## Consequences
 

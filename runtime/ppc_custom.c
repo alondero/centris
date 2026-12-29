@@ -308,6 +308,35 @@ void ppc_custom_StringToNum(void) {
 void ppc_custom_GetDateTime(void) {
     if (ppc.r[3]) WR32(ppc.r[3], rt_mactime());
 }
+static void ret_oserr(int err) { ppc.r[3] = (uint32_t)(int32_t)err; }
+
+void ppc_custom_DateToSeconds(void) { WR32(ppc_arg(1), rt_date_to_seconds(ppc_arg(0))); }
+void ppc_custom_Date2Secs(void) { ppc_custom_DateToSeconds(); }
+
+void ppc_custom_Microseconds(void) {
+    uint64_t now = plat_microseconds();
+    WR32(ppc_arg(0), (uint32_t)(now >> 32));
+    WR32(ppc_arg(0) + 4, (uint32_t)now);
+}
+
+void ppc_custom_NMInstall(void) { ret_oserr(nm_install(ppc_arg(0))); }
+void ppc_custom_NMRemove(void) { ret_oserr(nm_remove(ppc_arg(0))); }
+void ppc_custom_ReadPartialResource(void) {
+    rsrc_read_partial(ppc_arg(0), ppc_arg(1), ppc_arg(2), ppc_arg(3));
+}
+void ppc_custom_WritePartialResource(void) {
+    rsrc_write_partial(ppc_arg(0), ppc_arg(1), ppc_arg(2), ppc_arg(3));
+}
+void ppc_custom_SetResourceSize(void) { rsrc_set_size(ppc_arg(0), ppc_arg(1)); }
+void ppc_custom_SetDialogDefaultItem(void) { ret_oserr(dialog_set_default_item(ppc_arg(0), (int16_t)ppc_arg(1))); }
+void ppc_custom_SetDialogCancelItem(void) { ret_oserr(dialog_set_cancel_item(ppc_arg(0), (int16_t)ppc_arg(1))); }
+void ppc_custom_StdFilterProc(void) {
+    ppc.r[3] = (uint32_t)dialog_standard_filter(ppc_arg(0), ppc_arg(1), ppc_arg(2));
+}
+void ppc_custom_ShutDwnPower(void) { rt_shut_down(0); }
+void ppc_custom_ShutDwnStart(void) { rt_shut_down(1); }
+void ppc_custom_UpperString(void) { rt_text_case(ppc_arg(0) + 1, RD8(ppc_arg(0)), 1, !(ppc_arg(1) & 0xFF)); }
+
 void ppc_custom_IUDatePString(void) {
     int32_t dt = (int32_t)ppc.r[3];
     int longFlag = (int16_t)ppc.r[4];

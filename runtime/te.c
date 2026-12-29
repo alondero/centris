@@ -14,6 +14,7 @@
 #define TE_CLICKTIME 46
 #define TE_CARETSTATE 56
 #define TE_JUST 58
+#define TE_DISPATCH 66
 #define TE_LENGTH 60
 #define TE_HTEXT 62
 #define TE_CRONLY 72
@@ -25,9 +26,12 @@
 #define TE_NLINES 94
 #define TE_LINESTARTS 96
 #define TE_RESERVE_LINES 1024
+#define CARET_WIDTH 1
 
 #define LM_TEScrpLength 0xAB0
 #define LM_TEScrpHandle 0xAB4
+
+enum { teFlushRight = -1, teCenter = 1 };
 
 static uint32_t tp(uint32_t h) { return deref(h); }
 static int g16(uint32_t h, int off) { return (int16_t)RD16(tp(h) + off); }
@@ -85,6 +89,17 @@ static int line_of(uint32_t h, int pos) {
     return n > 0 ? n - 1 : 0;
 }
 
+static int line_left(uint32_t h, int k) {
+    Rect dest = rd_rect(tp(h) + TE_DEST);
+    int just = g16(h, TE_JUST);
+    if ((just != teCenter && just != teFlushRight) || k >= g16(h, TE_NLINES)) return dest.left;
+    int a = line_start(h, k), b = line_start(h, k + 1);
+    uint32_t t = te_text(h);
+    if (b > a && RD8(t + b - 1) == '\r') b--;
+    int slack = dest.right - dest.left - width_of(h, t + a, b - a);
+    return dest.left + (just == teCenter ? slack / 2 : slack);
+}
+
 static void prep_ctx(uint32_t h, DrawCtx *c, const Rect *update) {
     uint32_t port = RD32(tp(h) + TE_INPORT);
     ctx_from_port(c, port);
@@ -114,12 +129,13 @@ static void draw_line(uint32_t h, DrawCtx *c, int k) {
         uint8_t buf[1024];
         int len = e - a < (int)sizeof buf ? e - a : (int)sizeof buf;
         memcpy(buf, mem + t + a, len);
-        ctx_draw_text(c, dest.left, top + asc, buf, len, font, size, face, mode);
+        ctx_draw_text(c, line_left(h, k), top + asc, buf, len, font, size, face, mode);
     }
     int ss = g16(h, TE_SELSTART), se = g16(h, TE_SELEND);
     if (g16(h, TE_ACTIVE) && ss < se && se > a && ss < b) {
-        int x0 = dest.left + width_of(h, t + a, (ss > a ? ss : a) - a);
-        int x1 = dest.left + width_of(h, t + a, (se < e ? se : e) - a);
+        int left = line_left(h, k);
+        int x0 = left + width_of(h, t + a, (ss > a ? ss : a) - a);
+        int x1 = left + width_of(h, t + a, (se < e ? se : e) - a);
         if (se >= b) x1 = lr.right;
         ctx_invert_rect(c, mkrect(top, x0, top + lh, x1));
     }
@@ -201,8 +217,9 @@ static int pos_from_point(uint32_t h, Point p) {
     int a = line_start(h, k), b = line_start(h, k + 1);
     uint32_t t = te_text(h);
     if (b > a && RD8(t + b - 1) == '\r') b--;
+    int left = line_left(h, k);
     for (int i = a; i < b; i++) {
-        int x0 = dest.left + width_of(h, t + a, i - a), x1 = dest.left + width_of(h, t + a, i + 1 - a);
+        int x0 = left + width_of(h, t + a, i - a), x1 = left + width_of(h, t + a, i + 1 - a);
         if (p.h < (x0 + x1) / 2) return i;
     }
     return b;
@@ -282,6 +299,7 @@ void t_TEDispose(uint32_t op) {
     (void)op;
     uint32_t h = pop_l();
     hide_text_field(h);
+    if (RD32(tp(h) + TE_DISPATCH)) mm_dispose_handle(RD32(tp(h) + TE_DISPATCH));
     mm_dispose_handle(RD32(tp(h) + TE_HTEXT));
     mm_dispose_handle(h);
 }
@@ -312,14 +330,81 @@ void t_TEUpdate(uint32_t op) {
     te_redraw_all(h, &r);
 }
 
+static void scroll_text(uint32_t h, int dh, int dv) {
+    if (!dh && !dv) return;
+    uint32_t p = tp(h);
+    wr_rect(p + TE_DEST, rect_offset(rd_rect(p + TE_DEST), dh, dv));
+    te_redraw_all(h, NULL);
+}
+
 void t_TEScroll(uint32_t op) {
     (void)op;
     uint32_t h = pop_l();
     int16_t dv = pop_w(), dh = pop_w();
     if (!dh && !dv) return;
-    uint32_t p = tp(h);
-    wr_rect(p + TE_DEST, rect_offset(rd_rect(p + TE_DEST), dh, dv));
-    te_redraw_all(h, NULL);
+    scroll_text(h, dh, dv);
+}
+
+static int clamp_scroll(int d, int text_start, int text_end, int view_start, int view_end) {
+    if (d < 0) {
+        int most = view_end - text_end;
+        return most > 0 ? 0 : d < most ? most : d;
+    }
+    int most = view_start - text_start;
+    return most < 0 ? 0 : d > most ? most : d;
+}
+
+void t_TEPinScroll(uint32_t op) {
+    (void)op;
+    uint32_t h = pop_l();
+    int16_t dv = pop_w(), dh = pop_w();
+    Rect dest = rd_rect(tp(h) + TE_DEST), view = rd_rect(tp(h) + TE_VIEW);
+    int bottom = dest.top + g16(h, TE_NLINES) * g16(h, TE_LINEH);
+    scroll_text(h, clamp_scroll(dh, dest.left, dest.right, view.left, view.right),
+                clamp_scroll(dv, dest.top, bottom, view.top, view.bottom));
+}
+
+static int auto_scrolls(uint32_t h) {
+    uint32_t state = RD32(tp(h) + TE_DISPATCH);
+    return state && RD16(deref(state));
+}
+
+static int scroll_into(int start, int end, int view_start, int view_end) {
+    return start < view_start ? view_start - start : end > view_end ? view_end - end : 0;
+}
+
+static void show_selection(uint32_t h) {
+    if (!auto_scrolls(h)) return;
+    Rect dest = rd_rect(tp(h) + TE_DEST), view = rd_rect(tp(h) + TE_VIEW);
+    int pos = g16(h, TE_SELEND), lh = g16(h, TE_LINEH), k = line_of(h, pos), a = line_start(h, k);
+    int x = line_left(h, k) + width_of(h, te_text(h) + a, pos - a), y = dest.top + k * lh;
+    scroll_text(h, scroll_into(x, x + CARET_WIDTH, view.left, view.right),
+                scroll_into(y, y + lh, view.top, view.bottom));
+}
+
+void t_TESelView(uint32_t op) { (void)op; show_selection(pop_l()); }
+
+void t_TEAutoView(uint32_t op) {
+    (void)op;
+    uint32_t h = pop_l();
+    int on = pop_bool();
+    if (!RD32(tp(h) + TE_DISPATCH)) {
+        uint32_t state = mm_new_handle(2);
+        WR32(tp(h) + TE_DISPATCH, state);
+    }
+    WR16(deref(RD32(tp(h) + TE_DISPATCH)), (uint16_t)on);
+}
+
+void t_TESetJust(uint32_t op) {
+    (void)op;
+    uint32_t h = pop_l();
+    s16(h, TE_JUST, pop_w());
+}
+
+void t_TEGetOffset(uint32_t op) {
+    (void)op;
+    uint32_t h = pop_l();
+    ret_w((uint16_t)pos_from_point(h, pt_from_l(pop_l())));
 }
 
 void t_TEKey(uint32_t op) {
@@ -340,6 +425,7 @@ void t_TEKey(uint32_t op) {
         uint8_t c = (uint8_t)ch;
         replace_range(h, a, b, &c, 1);
     }
+    show_selection(h);
 }
 
 void t_TEDelete(uint32_t op) {
@@ -388,6 +474,7 @@ void t_TEPaste(uint32_t op) {
     if (n > 0) memcpy(buf, mem + deref(sh), n);
     replace_range(h, a, b, buf, n > 0 ? n : 0);
     free(buf);
+    show_selection(h);
 }
 
 void t_TEActivate(uint32_t op) {
@@ -408,6 +495,14 @@ void t_TEDeactivate(uint32_t op) {
 
 void t_TEIdle(uint32_t op) { (void)op; pop_l(); }
 
+static void scroll_towards_mouse(uint32_t h, Point p) {
+    if (!auto_scrolls(h)) return;
+    Rect view = rd_rect(tp(h) + TE_VIEW), dest = rd_rect(tp(h) + TE_DEST);
+    int lh = g16(h, TE_LINEH), dv = p.v < view.top ? lh : p.v > view.bottom ? -lh : 0;
+    int bottom = dest.top + g16(h, TE_NLINES) * lh;
+    scroll_text(h, 0, clamp_scroll(dv, dest.top, bottom, view.top, view.bottom));
+}
+
 void t_TEClick(uint32_t op) {
     (void)op;
     uint32_t h = pop_l();
@@ -424,6 +519,7 @@ void t_TEClick(uint32_t op) {
             te_redraw_all(h, NULL);
         }
         if (!plat_button()) break;
+        scroll_towards_mouse(h, wm_to_local(port, plat_mouse()));
         wm_track_pump();
         cur = pos_from_point(h, wm_to_local(port, plat_mouse()));
     }
@@ -531,7 +627,7 @@ void t_TEDispatch(uint32_t op) {
         int pos = (int16_t)pop_w();
         Rect dest = rd_rect(tp(h) + TE_DEST);
         int line = line_of(h, pos), a = line_start(h, line);
-        int x = dest.left + width_of(h, te_text(h) + a, pos - a);
+        int x = line_left(h, line) + width_of(h, te_text(h) + a, pos - a);
         int y = dest.top + line * g16(h, TE_LINEH) + g16(h, TE_ASCENT);
         ret_l(((uint32_t)(uint16_t)y << 16) | (uint16_t)x);
         break;
@@ -631,6 +727,11 @@ void te_register(void) {
     TB(0xA9D1, t_TESetSelect);
     TB(0xA9D3, t_TEUpdate);
     TB(0xA9DD, t_TEScroll);
+    TB(0xA811, t_TESelView);
+    TB(0xA812, t_TEPinScroll);
+    TB(0xA813, t_TEAutoView);
+    TB(0xA83C, t_TEGetOffset);
+    TB(0xA9DF, t_TESetJust);
     TB(0xA9DC, t_TEKey);
     TB(0xA9D7, t_TEDelete);
     TB(0xA9D5, t_TECopy);

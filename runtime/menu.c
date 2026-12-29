@@ -334,6 +334,8 @@ void t_ClearMenuBar(uint32_t op) { (void)op; nbar = nsubs = 0; plat_menu_changed
 void t_DrawMenuBar(uint32_t op) { (void)op; plat_menu_changed(); wm_draw_menu_bar(); }
 void t_InvalMenuBar(uint32_t op) { t_DrawMenuBar(op); }
 void t_HiliteMenu(uint32_t op) { (void)op; hilited_id = pop_w(); }
+void t_SetMFlash(uint32_t op) { (void)op; WR16(LM_MenuFlash, (uint16_t)pop_w()); }
+void t_MenuChoice(uint32_t op) { (void)op; ret_l(RD32(LM_MenuDisable)); }
 void t_FlashMenuBar(uint32_t op) { (void)op; pop_w(); }
 void t_DisposeMenu(uint32_t op) {
     (void)op;
@@ -392,6 +394,27 @@ void t_SetItemStyle(uint32_t op) {
     int16_t i = pop_w();
     uint32_t p = item_ptr(pop_l(), i);
     if (p) WR8(p + RD8(p) + 4, st);
+}
+void t_GetItmStyle(uint32_t op) {
+    (void)op;
+    uint32_t out = pop_l();
+    int16_t i = pop_w();
+    uint32_t p = item_ptr(pop_l(), i);
+    WR8(out, p ? RD8(p + RD8(p) + 4) : 0);
+}
+void t_GetItmIcon(uint32_t op) {
+    (void)op;
+    uint32_t out = pop_l();
+    int16_t i = pop_w();
+    uint32_t p = item_ptr(pop_l(), i);
+    WR16(out, p ? RD8(p + RD8(p) + 1) : 0);
+}
+void t_SetItmIcon(uint32_t op) {
+    (void)op;
+    int icon = pop_char();
+    int16_t i = pop_w();
+    uint32_t p = item_ptr(pop_l(), i);
+    if (p) WR8(p + RD8(p) + 1, icon);
 }
 void t_GetMenuItemText(uint32_t op) {
     (void)op;
@@ -478,6 +501,11 @@ void menu_register(void) {
     TB(0xA81D, t_InvalMenuBar);
     TB(0xA938, t_HiliteMenu);
     TB(0xA94C, t_FlashMenuBar);
+    TB(0xA94A, t_SetMFlash);
+    TB(0xAA66, t_MenuChoice);
+    TB(0xA941, t_GetItmStyle);
+    TB(0xA93F, t_GetItmIcon);
+    TB(0xA940, t_SetItmIcon);
     TB(0xA932, t_DisposeMenu);
     TB(0xA948, t_CalcMenuSize);
     TB(0xA949, t_GetMenuHandle);

@@ -24,6 +24,10 @@ The runtime reports one process and one script, and keeps the parts of each reco
 - `DBL_QUEUE_MS` (`runtime/sound.c`): How much double-buffered sound to keep queued on the host. The program refills its buffers when the runtime polls, not at interrupt time, so this has to cover the longest gap between polls.
 - `start_buffer` (`runtime/sound.c`): Programs that keep samples in their own files build a sound header and queue it with `bufferCmd`. Its `samplePtr` says where the samples are, 0 meaning right behind the header; a command without a header is ignored. The sound plays once: `bufferCmd` ignores the loop points.
 - `COMMAND_QUEUE_LENGTH` (`runtime/sound.c`): A channel holds 128 commands, as the Sound Manager's `stdQLength`; a full queue answers `queueFull` or waits, as the caller asked.
+- `rt_shut_down` (`runtime/misc.c`): Shutting down or restarting the Mac ends the program, after the shutdown procedures it installed.
+- `t_Launch` (`runtime/misc.c`): No other program can be started. A program that wants to go on afterwards gets `fnfErr`; one that would have been replaced ends.
+- `t_SlotManager`, `adb_no_device` (`runtime/misc.c`): There are no slots and no ADB devices to find, and the calls say so.
+- `translate_key` (`runtime/misc.c`): The state that KeyTrans keeps between calls is the offset of the pending dead key in the `KCHR`. Programs only compare it with 0. A key-up leaves it alone.
 
 ## Consequences
 

@@ -664,6 +664,50 @@ void t_GetFontInfo(uint32_t op) {
     WR16(info + 4, (uint16_t)w);
     WR16(info + 6, (uint16_t)l);
 }
+void t_MeasureText(uint32_t op) {
+    (void)op;
+    uint32_t locations = pop_l(), text = pop_l();
+    int16_t count = pop_w();
+    int width = 0;
+    WR16(locations, 0);
+    for (int i = 0; i < count; i++) {
+        width += mem_text_width(text + i, 1);
+        WR16(locations + 2 * (i + 1), (uint16_t)width);
+    }
+}
+
+enum { WIDTH_EXTRA = 1028, WIDTH_STYLE = 1032, WIDTH_FONT_ID = 1036, WIDTH_SIZE = 1038,
+       WIDTH_TABLE_BYTES = 1072 };
+
+static uint32_t port_width_table(uint32_t port) {
+    static uint32_t table;
+    if (!table) table = mm_new_handle(WIDTH_TABLE_BYTES);
+    uint32_t p = deref(table);
+    memset(mem + p, 0, WIDTH_TABLE_BYTES);
+    for (int i = 0; i < 256; i++) {
+        uint8_t ch = (uint8_t)i;
+        WR32(p + 4 * i, (uint32_t)port_text_width(port, &ch, 1) << 16);
+    }
+    WR32(p + WIDTH_EXTRA, RD32(port + PORT_SPEXTRA));
+    WR32(p + WIDTH_STYLE, RD8(port + PORT_TXFACE));
+    WR16(p + WIDTH_FONT_ID, RD16(port + PORT_TXFONT));
+    WR16(p + WIDTH_SIZE, RD16(port + PORT_TXSIZE));
+    return table;
+}
+
+void t_FontMetrics(uint32_t op) {
+    (void)op;
+    uint32_t out = pop_l(), p = cur();
+    int ascent, descent, widest, leading;
+    font_info((int16_t)RD16(p + PORT_TXFONT), (int16_t)RD16(p + PORT_TXSIZE), RD8(p + PORT_TXFACE), &ascent, &descent,
+              &widest, &leading);
+    WR32(out, (uint32_t)ascent << 16);
+    WR32(out + 4, (uint32_t)descent << 16);
+    WR32(out + 8, (uint32_t)leading << 16);
+    WR32(out + 12, (uint32_t)widest << 16);
+    WR32(out + 16, port_width_table(p));
+}
+void t_SetFractEnable(uint32_t op) { (void)op; WR8(LM_FractEnable, pop_bool() ? 0xFF : 0); }
 void t_InitFonts(uint32_t op) { (void)op; }
 void t_GetFNum(uint32_t op) {
     (void)op;
@@ -705,6 +749,9 @@ void text_register(void) {
     TB(0xA886, t_TextWidth);
     TB(0xA88C, t_StringWidth);
     TB(0xA88D, t_CharWidth);
+    TB(0xA837, t_MeasureText);
+    TB(0xA835, t_FontMetrics);
+    TB(0xA814, t_SetFractEnable);
     TB(0xA887, t_TextFont);
     TB(0xA888, t_TextFace);
     TB(0xA889, t_TextMode);
