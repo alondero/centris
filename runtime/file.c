@@ -2689,7 +2689,9 @@ void t_FSDispatch(uint32_t op) {
     case 0x61: /* PBSetForeignPrivs */
         finish_pb(pb, paramErr);
         break;
-    default: rt_fatal("FSDispatch selector %04X not implemented", D(0) & 0xFFFF);
+    default:
+        rt_warn_once("FSDispatch", "FSDispatch selector %04X is not implemented", D(0) & 0xFFFF);
+        finish_pb(pb, paramErr);
     }
 }
 
@@ -2854,7 +2856,7 @@ void t_HighLevelFSDispatch(uint32_t op) {
         break;
     }
     default:
-        rt_fatal("HighLevelFSDispatch selector %04X not implemented", sel);
+        rt_fatal("HighLevelFSDispatch selector %04X: the size of its arguments is not known", sel);
     }
     ret_w((uint16_t)err);
     D(0) = (uint32_t)(int32_t)err;
@@ -2903,6 +2905,11 @@ int file_save_dialog(const char *prompt, const char *defname, char *out, int out
     return plat_file_dialog(1, prompt, clean, out, outlen);
 }
 
+static void pop_custom_dialog(void) {
+    for (int i = 0; i < 6; i++) pop_l();
+    pop_w();
+}
+
 void t_Pack3(uint32_t op) {
     (void)op;
     sync_env();
@@ -2947,8 +2954,23 @@ void t_Pack3(uint32_t op) {
         pop_l();
         int ok = plat_file_dialog(0, "Open", "", out, sizeof out);
         ppc_fill_std_reply(reply, ok ? out : NULL, 0);
+    } else if (sel == 7) {
+        pop_custom_dialog();
+        uint32_t reply = pop_l(), orig = pop_l(), pr = pop_l();
+        if (pr) pstr_to_c(pr, prompt, sizeof prompt);
+        if (orig) pstr_to_c(orig, def, sizeof def);
+        int ok = file_save_dialog(prompt, def, out, sizeof out);
+        ppc_fill_std_reply(reply, ok ? out : NULL, ok && plat_fs_stat(out, &st) == noErr);
+    } else if (sel == 8) {
+        pop_custom_dialog();
+        uint32_t reply = pop_l();
+        pop_l();
+        pop_w();
+        pop_l();
+        int ok = plat_file_dialog(0, "Open", "", out, sizeof out);
+        ppc_fill_std_reply(reply, ok ? out : NULL, 0);
     } else {
-        rt_fatal("Standard File selector %u not implemented", sel);
+        rt_fatal("Standard File selector %u: the size of its arguments is not known", sel);
     }
 }
 
@@ -3073,6 +3095,25 @@ int16_t ppc_FSMakeFSSpec(int16_t vref, int32_t dirID, uint32_t pname, uint32_t s
     }
     if (err != noErr && err != fnfErr) memset(&mem[spec & ADDR_MASK], 0, 72);
     return (int16_t)err;
+}
+
+int16_t file_spec_location(uint32_t spec, char *mac_path, int max, bool *is_folder) {
+    sync_env();
+    char full[RT_PATH_MAX], root[RT_PATH_MAX];
+    int vol = 0, exists = 0;
+    int err = spec_resolve(spec, full, sizeof full, &vol, &exists, 0);
+    if (err != noErr) return (int16_t)err;
+    PlatFsInfo st;
+    if (!exists || plat_fs_stat(full, &st) != noErr) return fnfErr;
+    path_clean_copy(volume_root_path(vol), root, sizeof root);
+    size_t skip = strlen(root);
+    while (full[skip] == '/' || full[skip] == '\\') skip++;
+    if (skip > strlen(full)) skip = strlen(full);
+    snprintf(mac_path, (size_t)max, "%s:%s", volumes[vol].name, full + skip);
+    for (char *c = mac_path; *c; c++)
+        if (*c == '/' || *c == '\\') *c = ':';
+    *is_folder = st.is_dir;
+    return noErr;
 }
 
 int16_t ppc_FSpOpenDF(uint32_t spec, int perm, uint32_t refp) {

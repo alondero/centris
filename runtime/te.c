@@ -462,10 +462,30 @@ void t_TEInsert(uint32_t op) {
     free(buf);
 }
 
+enum { doFont = 1, doFace = 2, doSize = 4 };
+
+static void replace_style(uint32_t h, int mode, uint32_t old, uint32_t style) {
+    uint32_t p = tp(h);
+    if ((mode & doFont && RD16(old) != RD16(p + TE_TXFONT)) || (mode & doFace && RD8(old + 2) != RD8(p + TE_TXFACE)) ||
+        (mode & doSize && RD16(old + 4) != RD16(p + TE_TXSIZE))) return;
+    if (mode & doFont) WR16(p + TE_TXFONT, RD16(style));
+    if (mode & doFace) WR8(p + TE_TXFACE, RD8(style + 2));
+    if (mode & doSize) WR16(p + TE_TXSIZE, RD16(style + 4));
+    calc_text(h);
+}
+
 void t_TEDispatch(uint32_t op) {
     (void)op;
     uint16_t sel = pop_uw();
     switch (sel) {
+    case 0: t_TEPaste(op); break;
+    case 2: {
+        uint32_t h = pop_l();
+        pop_bool();
+        uint32_t style = pop_l(), old = pop_l();
+        replace_style(h, pop_w(), old, style);
+        break;
+    }
     case 1: {
         uint32_t h = pop_l();
         pop_bool();
@@ -576,8 +596,22 @@ void t_TEDispatch(uint32_t op) {
         pop_l();
         ret_l(1);
         break;
+    case 12: {
+        pop_l();
+        uint32_t address = pop_l();
+        pop_w();
+        rt_warn_once("TECustomHook", "TECustomHook: the hook will not be called");
+        WR32(address, 0);
+        break;
+    }
+    case 14:
+        pop_l();
+        pop_w();
+        pop_w();
+        ret_w(0);
+        break;
     default:
-        rt_fatal("TEDispatch selector %u not implemented", sel);
+        rt_fatal("TEDispatch selector %u: the size of its arguments is not known", sel);
     }
 }
 

@@ -28,6 +28,7 @@ The data fork is an ordinary host file. The resource fork and Finder data live i
 - `open_resource_file` (`runtime/rsrc.c`): References are offsets in the table of 94-byte file control blocks. The first block, reference 2, is the System file's, and programs that check for it refuse to write there.
 - `plat_fs_*` (`runtime/runtime.h`): Host file-system primitives used by the platform-neutral File Manager (runtime/file.c). Paths are host paths; results are OSError values (noErr, fnfErr, permErr, ...).
 - `test_hfs_and_fsdispatch` (`tests/runtime_file_test.c`): PBMakeFSSpec uses ioMisc (offset 28) as the FSSpec pointer.
+- `new_alias` (`runtime/alias.c`): An alias record has the layout of version 2, with the full path in its extended data. Directory numbers do not survive a restart, so the path is what finds the target; if it fails, a file of the same name beside the file the search starts from is taken and the record is updated.
 
 ## Consequences
 

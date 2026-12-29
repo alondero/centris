@@ -24,6 +24,11 @@ The runtime reports one process and one script, and keeps the parts of each reco
 - `DBL_QUEUE_MS` (`runtime/sound.c`): How much double-buffered sound to keep queued on the host. The program refills its buffers when the runtime polls, not at interrupt time, so this has to cover the longest gap between polls.
 - `start_buffer` (`runtime/sound.c`): Programs that keep samples in their own files build a sound header and queue it with `bufferCmd`. Its `samplePtr` says where the samples are, 0 meaning right behind the header; a command without a header is ignored. The sound plays once: `bufferCmd` ignores the loop points.
 - `COMMAND_QUEUE_LENGTH` (`runtime/sound.c`): A channel holds 128 commands, as the Sound Manager's `stdQLength`; a full queue answers `queueFull` or waits, as the caller asked.
+- `t_OSDispatch` (`runtime/extras.c`): No other program can send or receive high-level events, so the calls report that there is none waiting or no connection.
+- `t_Pack2` (`runtime/extras.c`): There is no disk drive. Formatting, verifying and erasing a disk answer `nsDrvErr` instead of claiming success.
+- `t_Pack6` (`runtime/extras.c`): Dates, times and comparisons follow the United States resources. A program's own `itl0` and `itl1` are handed out by IUGetIntl but do not change the formats.
+- `is_fixed_style` (`runtime/sane.c`): Pascal and C store the style of a decimal format in the high byte of its word, assembly programs in the whole word. Both are accepted.
+- `t_FP68K` (`runtime/sane.c`): Copy-sign and next-after change their source operand, unlike the other operations with two operands.
 
 ## Consequences
 

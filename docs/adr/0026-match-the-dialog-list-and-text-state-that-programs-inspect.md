@@ -20,6 +20,7 @@ The records are real and shared rather than private copies.
 - `te_new_shared` (`runtime/te.c`): The record a dialog's textH points to. It holds no text of its own: its text handle is the handle of the edit item it is on, so programs that call TextEdit on it change the item.
 - `t_TEScroll` (`runtime/te.c`): TEScroll moves the text within the view rectangle and draws what comes into view.
 - `dark_pixels` (`tests/runtime_dialog_test.c`): TEScroll moves the text on the screen at once: programs with a scroll bar or rolling credits rely on it and do not call TEUpdate afterwards.
+- `t_TEDispatch` (`runtime/te.c`): TEFeatureFlag reports every optional feature as off, also after a request to turn it on, and TECustomHook installs nothing. A record has one style, so TEReplaceStyle changes all of the text or none of it.
 
 ## Consequences
 

@@ -281,6 +281,11 @@ void rsrc_add_system(uint32_t type, int16_t id, const uint8_t *data, uint32_t le
  * OSError. Create writes an empty resource map at path (the caller's data fork already exists).
  * Shared with the high-level File Manager calls (FSpOpenResFile / FSpCreateResFile). */
 int rsrc_open_path(const char *path);
+int16_t file_spec_location(uint32_t spec, char *mac_path, int max, bool *is_folder);
+void t_CloseResFile(uint32_t op);
+void alias_dispatch(int selector);
+void sane_text_to_decimal(bool pascal);
+void sane_decimal_to_text(void);
 int rsrc_create_path(const char *path);
 void rsrc_keep_app_changes(void);
 void rsrc_forget_app_changes(void);

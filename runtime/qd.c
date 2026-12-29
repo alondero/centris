@@ -6431,6 +6431,8 @@ void qd_dispose_screen_buffer(uint32_t pm) {
     }
 }
 
+enum { QD_OFFSCREEN_VERSION = 0x0130 };
+
 void t_QDExtensions(uint32_t op) {
     (void)op;
     int sel = D(0) & 0xFFFF;
@@ -6499,7 +6501,8 @@ void t_QDExtensions(uint32_t op) {
     case 0x13: { pop_l(); ret_bool(1); break; }
     case 0x16: { uint32_t pm = pop_l(); ret_bool(qd_pixmap_32bit(pm)); break; }
     case 0x17: { uint32_t port = pop_l(); ret_l(qd_gworld_pixmap(port)); break; }
-    default: rt_fatal("unsupported QDExtensions selector %X", D(0));
+    case 0x14: ret_l(QD_OFFSCREEN_VERSION); break;
+    default: rt_fatal("QDExtensions selector %08X: the size of its result is not known", D(0));
     }
 }
 
@@ -7453,7 +7456,10 @@ void t_Pack15(uint32_t op) {
         ret_w((uint16_t)qd_dispose_pict_info(id));
         break;
     }
-    default: rt_fatal("unsupported Pack15 selector %X", sel);
+    default:
+        rt_warn_once("Pack15", "Pack15 selector %04X is not implemented", sel);
+        A(7) += (sel >> 8) * 2;
+        ret_w((uint16_t)paramErr);
     }
 }
 
