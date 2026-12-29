@@ -16,6 +16,7 @@ static int failures;
 } while (0)
 
 #define REFILL 0x20000u
+#define PLAYED 0x20010u
 static int refills, module_calls;
 static uint32_t refill_channel, module_base;
 
@@ -33,8 +34,21 @@ static void module_entry(void) {
     cpu.pc = POP32();
 }
 
-const FuncEntry rt_functions[] = {{REFILL, refill}};
-const int rt_function_count = 1;
+static int callbacks;
+static uint32_t callback_tick, callback_param;
+static void (*on_callback)(uint32_t chan);
+
+static void played(void) {
+    uint32_t back = POP32(), command = POP32(), chan = POP32();
+    callbacks++;
+    callback_tick = plat_ticks();
+    callback_param = RD32(command + 4);
+    if (on_callback) on_callback(chan);
+    cpu.pc = back;
+}
+
+const FuncEntry rt_functions[] = {{REFILL, refill}, {PLAYED, played}};
+const int rt_function_count = 2;
 const ImageBlob rt_blobs[] = {{0, 0, NULL}};
 const int rt_blob_count = 0;
 const MdefEntry rt_mdefs[] = {{0, 0}};
@@ -152,6 +166,173 @@ static void test_double_buffered_sound(void) {
     WR16(header + 4, 3);                /* a compressed format */
     D(0) = 0x04200008;
     CHECK((int16_t)call_trap(0xA800, 'W', "LL", chan, header) < 0);
+}
+
+enum { flushCmd = 4, quietCmd = 3, callBackCmd = 13, bufferCmd = 81, queueFull = -203, badChannel = -205 };
+enum { SAMPLE_RATE = 11127, HALF_SECOND = SAMPLE_RATE / 2, QUEUE_LENGTH = 128 };
+
+static uint32_t command_record(int cmd, uint32_t param) {
+    static uint32_t record;
+    if (!record) record = mm_new_ptr(8);
+    WR16(record, (uint32_t)cmd);
+    WR16(record + 2, 0);
+    WR32(record + 4, param);
+    return record;
+}
+
+static int send_command(uint32_t trap, uint32_t chan, int cmd, uint32_t param) {
+    uint32_t record = command_record(cmd, param);
+    uint32_t result = trap == 0xA803 ? call_trap(trap, 'W', "LLB", chan, record, 1)
+                                     : call_trap(trap, 'W', "LL", chan, record);
+    return (int16_t)result;
+}
+
+static int send_command_waiting_for_room(uint32_t chan, int cmd, uint32_t param) {
+    return (int16_t)call_trap(0xA803, 'W', "LLB", chan, command_record(cmd, param), 0);
+}
+
+static uint32_t new_channel(void) {
+    uint32_t chanp = mm_new_ptr(4);
+    WR32(chanp, 0);
+    CHECK_EQ(call_trap(0xA807, 'W', "LWLL", chanp, 5, 0, PLAYED), 0);
+    uint32_t chan = RD32(chanp);
+    mm_dispose_ptr(chanp);
+    return chan;
+}
+
+static void dispose_channel(uint32_t chan) {
+    CHECK_EQ(call_trap(0xA801, 'W', "LB", chan, 1), 0);
+}
+
+static int channel_busy(uint32_t chan) {
+    static uint32_t status;
+    if (!status) status = mm_new_ptr(24);
+    D(0) = 0x00100008;
+    CHECK_EQ(call_trap(0xA800, 'W', "LWL", chan, 24, status), 0);
+    return (int)RD8(status + 12);
+}
+
+static void wait_ticks(uint32_t ticks) {
+    uint32_t start = plat_ticks();
+    while (plat_ticks() - start < ticks) TRAP(0xA9B4);
+}
+
+static uint32_t new_sound_header(uint32_t samples, uint32_t length) {
+    uint32_t header = mm_new_ptr(22);
+    memset(mem + header, 0, 22);
+    WR32(header, samples);
+    WR32(header + 4, length);
+    WR32(header + 8, (uint32_t)SAMPLE_RATE << 16);
+    WR8(header + 21, 60);
+    return header;
+}
+
+static void test_buffer_commands_play_in_order(void) {
+    uint32_t samples = mm_new_ptr(HALF_SECOND);
+    memset(mem + samples, 0x80, HALF_SECOND);
+    uint32_t header = new_sound_header(samples, HALF_SECOND);
+    uint32_t chan = new_channel(), start = plat_ticks();
+    CHECK_EQ(send_command(0xA803, chan, bufferCmd, header), 0);
+    CHECK_EQ(channel_busy(chan), 1);
+    CHECK_EQ(send_command(0xA803, chan, bufferCmd, header), 0);
+    callbacks = 0;
+    CHECK_EQ(send_command(0xA803, chan, callBackCmd, 0xC0DE), 0);
+    wait_ticks(40);
+    CHECK_EQ(channel_busy(chan), 1);
+    CHECK_EQ(callbacks, 0);
+    wait_ticks(40);
+    CHECK_EQ(callbacks, 1);
+    CHECK_EQ(callback_param, 0xC0DE);
+    CHECK(callback_tick - start >= 58 && callback_tick - start <= 66);
+    CHECK_EQ(channel_busy(chan), 0);
+
+    static const int stopping[] = {quietCmd, flushCmd};
+    for (int i = 0; i < 2; i++) {
+        CHECK_EQ(send_command(0xA804, chan, bufferCmd, header), 0);
+        CHECK_EQ(send_command(0xA803, chan, bufferCmd, header), 0);
+        CHECK_EQ(channel_busy(chan), 1);
+        CHECK_EQ(send_command(0xA804, chan, stopping[i], 0), 0);
+        CHECK_EQ(channel_busy(chan), 0);
+    }
+
+    CHECK_EQ(send_command(0xA803, chan, bufferCmd, 0), 0);
+    CHECK_EQ(channel_busy(chan), 0);
+    CHECK_EQ(send_command(0xA804, chan, bufferCmd, 0), 0);
+    CHECK_EQ(channel_busy(chan), 0);
+    dispose_channel(chan);
+}
+
+static uint32_t channel_with_full_queue(void) {
+    uint32_t samples = mm_new_ptr(HALF_SECOND), chan = new_channel();
+    memset(mem + samples, 0x80, HALF_SECOND);
+    CHECK_EQ(send_command(0xA803, chan, bufferCmd, new_sound_header(samples, HALF_SECOND)), 0);
+    for (int i = 0; i < QUEUE_LENGTH; i++)
+        CHECK_EQ(send_command(0xA803, chan, callBackCmd, 0), 0);
+    callbacks = 0;
+    return chan;
+}
+
+static void test_full_command_queue(void) {
+    uint32_t start = plat_ticks(), chan = channel_with_full_queue();
+    CHECK_EQ(send_command(0xA803, chan, callBackCmd, 0), queueFull);
+    CHECK_EQ(callbacks, 0);
+    CHECK_EQ(send_command_waiting_for_room(chan, callBackCmd, 0xC0DE), 0);
+    CHECK(plat_ticks() - start >= 29 && plat_ticks() - start <= 33);
+    CHECK_EQ(callbacks, QUEUE_LENGTH);
+    wait_ticks(2);
+    CHECK_EQ(callbacks, QUEUE_LENGTH + 1);
+    CHECK_EQ(callback_param, 0xC0DE);
+    dispose_channel(chan);
+
+    chan = channel_with_full_queue();
+    on_callback = dispose_channel;
+    CHECK_EQ(send_command_waiting_for_room(chan, callBackCmd, 0), badChannel);
+    on_callback = NULL;
+    CHECK_EQ(callbacks, 1);
+}
+
+static uint32_t replacement;
+
+static void replace_channel(uint32_t chan) {
+    on_callback = NULL;
+    dispose_channel(chan);
+    replacement = new_channel();
+    CHECK_EQ(send_command(0xA803, replacement, callBackCmd, 0), 0);
+}
+
+static void test_callback_replaces_its_channel(void) {
+    uint32_t chan = new_channel();
+    CHECK_EQ(send_command(0xA803, chan, callBackCmd, 0), 0);
+    callbacks = 0;
+    on_callback = replace_channel;
+    sound_idle();
+    CHECK_EQ(callbacks, 1);
+    sound_idle();
+    CHECK_EQ(callbacks, 2);
+    dispose_channel(replacement);
+}
+
+enum { AUDIBLE_LENGTH = 1000 };
+
+static void fill_samples(uint32_t samples, uint8_t first) {
+    for (int i = 0; i < AUDIBLE_LENGTH; i++) WR8(samples + i, (uint32_t)(first + i % 100));
+}
+
+static void play_audibly(int samples_follow_header) {
+    uint32_t header = mm_new_ptr(22 + AUDIBLE_LENGTH), elsewhere = mm_new_ptr(AUDIBLE_LENGTH);
+    memset(mem + header, 0, 22);
+    WR32(header, samples_follow_header ? 0 : elsewhere);
+    WR32(header + 4, AUDIBLE_LENGTH);
+    WR32(header + 8, (uint32_t)SAMPLE_RATE << 16);
+    fill_samples(header + 22, 1);
+    fill_samples(elsewhere, 151);
+    uint32_t chan = new_channel();
+    plat_headless = false;
+    CHECK_EQ(send_command(0xA803, chan, bufferCmd, header), 0);
+    for (int waited = 0; channel_busy(chan) && waited < 5000; waited += 5) plat_sleep_ms(5);
+    CHECK_EQ(channel_busy(chan), 0);
+    dispose_channel(chan);
+    plat_headless = true;
 }
 
 static void test_sound_low_memory(void) {
@@ -320,10 +501,16 @@ int main(int argc, char **argv) {
     int second = argc > 1 && !strcmp(argv[1], "second");
     rt_init(true, 1, NULL);
     call_trap(0xA86E, 'V', "L", mm_new_ptr(512) + 256);
-    test_own_resources(second);
-    if (!second) {
+    int follow = argc > 1 && !strcmp(argv[1], "play-following-samples");
+    int elsewhere = argc > 1 && !strcmp(argv[1], "play-samples-elsewhere");
+    if (follow || elsewhere) play_audibly(follow);
+    else test_own_resources(second);
+    if (argc == 1) {
         test_sound_versions_and_status();
         test_double_buffered_sound();
+        test_buffer_commands_play_in_order();
+        test_full_command_queue();
+        test_callback_replaces_its_channel();
         test_sound_low_memory();
         test_posted_event_is_rewritten_in_place();
         test_loaded_module();
