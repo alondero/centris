@@ -15,6 +15,12 @@ from ..formats.pef import DATA_SECTION, PEF, VECTOR_SYMBOL
 from .decode import decode
 
 BRANCH_ALWAYS = 0b10100
+IMPORT_STUB_SIZE, VECTOR_STUB_SIZE = 24, 20
+
+
+def always_leaves(ins):
+    """Whether control never goes on to the next instruction."""
+    return not ins.lk and (ins.op == "b" or (ins.op in ("bc", "bclr", "bcctr") and ins.bo & BRANCH_ALWAYS == BRANCH_ALWAYS))
 
 
 class Analysis:
@@ -58,6 +64,7 @@ class Analysis:
         self._find_tvectors()
         self._find_functions()
         self._analyse_switches()
+        self._find_shared_tails()
 
     def _patched(self, code, patches):
         code = bytearray(code)
@@ -112,7 +119,11 @@ class Analysis:
                 self.tvector_stub = off
                 self.stub_offsets.add(off)
                 break
-        self.code_end = min(self.stub_offsets) if self.stub_offsets else len(code) & ~3
+        self.stub_words = {word for off in self.stub_offsets
+                           for word in range(off, off + (VECTOR_STUB_SIZE if off == self.tvector_stub else IMPORT_STUB_SIZE), 4)}
+        last_pointer = max((struct.unpack_from(">I", self.data, off)[0] - self.layout.CODE_BASE
+                            for off in self.code_reloc_offsets), default=0)
+        self.code_end = min((off for off in self.stub_offsets if off > last_pointer), default=len(code) & ~3)
 
     def _find_tvectors(self):
         """Find transition vectors: (code address, TOC pointer) pairs in data."""
@@ -156,11 +167,10 @@ class Analysis:
         waiting = list(starts)
         while waiting:
             addr = waiting.pop()
-            if addr in found or addr in self.insns or not 0 <= addr < self.code_end:
+            if addr in found or addr in self.insns or addr in self.stub_words or not 0 <= addr < self.code_end:
                 continue
             ins = found[addr] = self._decode_at(addr)
-            always_leaves = ins.op == "b" or (ins.op in ("bc", "bclr", "bcctr") and ins.bo & BRANCH_ALWAYS == BRANCH_ALWAYS)
-            if ins.lk or not always_leaves:
+            if not always_leaves(ins):
                 waiting.append(addr + 4)
             target = self._direct_target(ins)
             if target is not None:
@@ -199,7 +209,7 @@ class Analysis:
     def _unreached_ranges(self):
         start = None
         for addr in range(0, self.code_end + 4, 4):
-            if addr < self.code_end and addr not in self.insns:
+            if addr < self.code_end and addr not in self.insns and addr not in self.stub_words:
                 start = addr if start is None else start
             elif start is not None:
                 yield start, addr
@@ -213,7 +223,7 @@ class Analysis:
             if called is not None:
                 return called in reached_entries or (called in self.insns and called not in reached)
             target = self._direct_target(ins)
-            if target is None or ins.lk:
+            if target is None or ins.lk or target in self.stub_offsets:
                 return True
             return target in self.insns and bisect_right(entries, target) == bisect_right(entries, ins.addr)
 
@@ -283,6 +293,28 @@ class Analysis:
                     targets.append(v)
                 self.switches[ins.addr] = targets
 
+    def _find_shared_tails(self):
+        """Give each branch into the middle of another function a function of its own there. It has all of
+        that function's code, because what follows the target may branch back before it."""
+        starts = [f["entry"] for f in self.functions]
+        tails = {}
+        for func in self.functions:
+            for ins in func["insns"]:
+                target = self.leaving_target(ins, func)
+                if target is None or target in self.entry_set or target in self.stub_offsets or target in tails:
+                    continue
+                if target not in self.insns:
+                    raise ValueError(f"branch to unknown target {target:06x} at {ins.addr:06x}")
+                owner = self.functions[bisect_right(starts, target) - 1]
+                tails[target] = {**owner, "entry": target}
+        self.functions = sorted([*self.functions, *tails.values()], key=lambda f: f["entry"])
+        self.entry_set.update(tails)
+
+    def leaving_target(self, ins, func):
+        """Where a branch without a link leaves the function to, or None."""
+        target = None if ins.lk else self._direct_target(ins)
+        return None if target is None or func["insns"][0].addr <= target < func["end"] else target
+
     def _require_code(self, target, switch):
         if target in self.pointers_to_no_code:
             raise ValueError(f"switch at {switch.addr:06x}, case {target:06x}: {self.pointers_to_no_code[target]}")
@@ -299,17 +331,10 @@ class Analysis:
         return targets
 
     def labels_for(self, func):
-        labels = set()
-        lo, hi = func["entry"], func["end"]
+        labels = {func["entry"]} if func["entry"] != func["insns"][0].addr else set()
         for ins in func["insns"]:
-            if ins.op == "b" and ins.lk == 0:
-                t = (ins.li - self.layout.CODE_BASE) if ins.aa else (ins.addr + ins.li)
-                labels.add(t)
-            elif ins.op in ("bc", "bclr", "bcctr"):
-                if ins.op == "bc" and not ins.lk:
-                    t = (ins.bd - self.layout.CODE_BASE) if ins.aa else (ins.addr + ins.bd)
-                    if lo <= t < hi:
-                        labels.add(t)
-                elif ins.op == "bcctr" and ins.addr in self.switches:
-                    labels.update(self.switches[ins.addr])
+            target = self._direct_target(ins)
+            if target is not None and not ins.lk and self.leaving_target(ins, func) is None:
+                labels.add(target)
+            labels.update(self.switches.get(ins.addr, ()))
         return labels

@@ -268,8 +268,16 @@ def ppc_cases():
     def undefined_quotient(words):
         return zero_divisor(words) or (words[3] == 0x80000000 and words[4] == 0xFFFFFFFF)
 
+    record_overflow = 0x400
     for rc in (0, 1):
         dot = "." * rc
+        for name, xo in (("add", 266), ("addc", 10), ("adde", 138), ("subf", 40), ("subfc", 8), ("subfe", 136), ("mullw", 235)):
+            add(f"{name}o{dot} r5,r3,r4", X(31, 5, 3, 4, xo, rc) | record_overflow)
+            add(f"{name}o{dot} r3,r3,r4", X(31, 3, 3, 4, xo, rc) | record_overflow)
+        add(f"divwo{dot} r5,r3,r4", X(31, 5, 3, 4, 491, rc) | record_overflow, skip=undefined_quotient)
+        add(f"divwuo{dot} r5,r3,r4", X(31, 5, 3, 4, 459, rc) | record_overflow, skip=zero_divisor)
+        for name, xo in (("addze", 202), ("addme", 234), ("subfze", 200), ("subfme", 232), ("neg", 104)):
+            add(f"{name}o{dot} r5,r3", X(31, 5, 3, 0, xo, rc) | record_overflow)
         for name, xo in (("add", 266), ("addc", 10), ("adde", 138), ("subf", 40), ("subfc", 8), ("subfe", 136), ("mullw", 235),
                          ("mulhw", 75), ("mulhwu", 11)):
             add(f"{name}{dot} r5,r3,r4", X(31, 5, 3, 4, xo, rc))
@@ -306,6 +314,10 @@ def ppc_cases():
     for name, xo in (("lwzx", 23), ("lbzx", 87), ("lhzx", 279), ("lhax", 343), ("lwzux", 55), ("lhaux", 375), ("lwbrx", 534),
                      ("lhbrx", 790), ("stwx", 151), ("stbx", 215), ("sthx", 407), ("stwux", 183), ("stwbrx", 662), ("sthbrx", 918)):
         add(f"{name} r3,r6,r7", X(31, 3, 6, 7, xo))
+    lwarx, store_r3, store_r4 = X(31, 5, 0, 6, 20), X(31, 3, 0, 6, 150, 1), X(31, 4, 0, 6, 150, 1)
+    add("lwarx r5,0,r6; stwcx. r3,0,r6", lwarx, store_r3)
+    add("lwarx r5,0,r6; stwcx. r3,0,r6; stwcx. r4,0,r6", lwarx, store_r3, store_r4)
+    add("stwcx. r3,0,r6 without a reservation", store_r3)
     add("lmw r28,0(r6)", D(46, 28, 6, 0))
     add("stmw r28,0(r6)", D(47, 28, 6, 0))
     for name, xo in (("crand", 257), ("cror", 449), ("crxor", 193), ("crnor", 33), ("crandc", 129), ("creqv", 289)):

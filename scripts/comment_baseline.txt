@@ -445,13 +445,6 @@
 /* StandardPutFile */
 /* StandardPutFile(prompt, defaultName, reply) */
 /* StyledLineBreak: a byte result */
-/* TEContinuousStyle */
-/* TEGetHeight */
-/* TEGetPoint */
-/* TEGetStyle */
-/* TEGetStyleScrapHandle */
-/* TENumStyles */
-/* TESetStyleHandle */
 /* TempDisposeHandle(h, VAR result) */
 /* TempFreeMem */
 /* TempHLock, TempHUnlock(h, VAR result) */

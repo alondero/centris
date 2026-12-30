@@ -1,4 +1,7 @@
 """Emit C source for the recompiled PowerPC functions."""
+import copy
+
+from .analyze import always_leaves
 
 
 def fname(an, offset):
@@ -11,20 +14,20 @@ _FP_SINGLE = {
     "fsubs": "((float)ppc_fd(%(a)d) - (float)ppc_fd(%(b)d))",
     "fdivs": "((float)ppc_fd(%(a)d) / (float)ppc_fd(%(b)d))",
     "fmuls": "((float)ppc_fd(%(a)d) * (float)ppc_fd(%(c)d))",
-    "fmadds": "((float)ppc_fd(%(a)d) * (float)ppc_fd(%(c)d) + (float)ppc_fd(%(b)d))",
-    "fmsubs": "((float)ppc_fd(%(a)d) * (float)ppc_fd(%(c)d) - (float)ppc_fd(%(b)d))",
-    "fnmsubs": "(-((float)ppc_fd(%(a)d) * (float)ppc_fd(%(c)d) - (float)ppc_fd(%(b)d)))",
-    "fnmadds": "(-((float)ppc_fd(%(a)d) * (float)ppc_fd(%(c)d) + (float)ppc_fd(%(b)d)))",
+    "fmadds": "fmaf((float)ppc_fd(%(a)d), (float)ppc_fd(%(c)d), (float)ppc_fd(%(b)d))",
+    "fmsubs": "fmaf((float)ppc_fd(%(a)d), (float)ppc_fd(%(c)d), -(float)ppc_fd(%(b)d))",
+    "fnmsubs": "-fmaf((float)ppc_fd(%(a)d), (float)ppc_fd(%(c)d), -(float)ppc_fd(%(b)d))",
+    "fnmadds": "-fmaf((float)ppc_fd(%(a)d), (float)ppc_fd(%(c)d), (float)ppc_fd(%(b)d))",
 }
 _FP_DOUBLE = {
     "fadd": "ppc_fd(%(a)d) + ppc_fd(%(b)d)",
     "fsub": "ppc_fd(%(a)d) - ppc_fd(%(b)d)",
     "fdiv": "ppc_fd(%(a)d) / ppc_fd(%(b)d)",
     "fmul": "ppc_fd(%(a)d) * ppc_fd(%(c)d)",
-    "fmadd": "ppc_fd(%(a)d) * ppc_fd(%(c)d) + ppc_fd(%(b)d)",
-    "fmsub": "ppc_fd(%(a)d) * ppc_fd(%(c)d) - ppc_fd(%(b)d)",
-    "fnmsub": "-(ppc_fd(%(a)d) * ppc_fd(%(c)d) - ppc_fd(%(b)d))",
-    "fnmadd": "-(ppc_fd(%(a)d) * ppc_fd(%(c)d) + ppc_fd(%(b)d))",
+    "fmadd": "fma(ppc_fd(%(a)d), ppc_fd(%(c)d), ppc_fd(%(b)d))",
+    "fmsub": "fma(ppc_fd(%(a)d), ppc_fd(%(c)d), -ppc_fd(%(b)d))",
+    "fnmsub": "-fma(ppc_fd(%(a)d), ppc_fd(%(c)d), -ppc_fd(%(b)d))",
+    "fnmadd": "-fma(ppc_fd(%(a)d), ppc_fd(%(c)d), ppc_fd(%(b)d))",
 }
 _CR_LOGIC = {
     "crand": "%s & %s", "crandc": "%s & !%s", "cror": "%s | %s", "crorc": "%s | !%s",
@@ -40,6 +43,20 @@ _STORE_PLAIN = {
     "stbux": "WR8(ea, ppc.r[%d])", "sthx": "WR16(ea, ppc.r[%d])", "sthux": "WR16(ea, ppc.r[%d])",
     "stwbrx": "WR32(ea, ppc_bswap32(ppc.r[%d]))", "sthbrx": "WR16(ea, ppc_bswap16(ppc.r[%d]))",
 }
+_ADDENDS = {
+    "add": ("ppc.r[%(a)d]", "ppc.r[%(b)d]"),
+    "addc": ("ppc.r[%(a)d]", "ppc.r[%(b)d]"),
+    "adde": ("ppc.r[%(a)d]", "ppc.r[%(b)d]"),
+    "addze": ("ppc.r[%(a)d]", "0u"),
+    "addme": ("ppc.r[%(a)d]", "~0u"),
+    "subf": ("~ppc.r[%(a)d]", "ppc.r[%(b)d]"),
+    "subfc": ("~ppc.r[%(a)d]", "ppc.r[%(b)d]"),
+    "subfe": ("~ppc.r[%(a)d]", "ppc.r[%(b)d]"),
+    "subfze": ("~ppc.r[%(a)d]", "0u"),
+    "subfme": ("~ppc.r[%(a)d]", "~0u"),
+    "neg": ("~ppc.r[%(a)d]", "0u"),
+}
+_CHECKED = {"mullw": "ppc_mullwo", "divw": "ppc_divwo", "divwu": "ppc_divwuo"}
 _FP_INDEXED_LOAD = {"lfsx": "ppc_load_f32(ea)", "lfsux": "ppc_load_f32(ea)",
                     "lfdx": "ppc_rd64(ea)", "lfdux": "ppc_rd64(ea)"}
 _FP_INDEXED_STORE = {"stfsx": "ppc_store_f32(ea, ppc_fd(%d))", "stfsux": "ppc_store_f32(ea, ppc_fd(%d))",
@@ -62,7 +79,19 @@ def emit_insn(ins, an):
     def fatal(what):
         out.append('rt_fatal_at(0x%06Xu, "%s");' % (an.layout.CODE_BASE + ins.addr, what))
 
-    if op == "addi":
+    if ins.oe and op in _ADDENDS:
+        first, second = (term % {"a": ra, "b": rb} for term in _ADDENDS[op])
+        plain = copy.copy(ins)
+        plain.oe = plain.rc = 0
+        out.append("{ uint32_t first = %s, second = %s; %s ppc_set_add_overflow(first, second, ppc.r[%d]); }" % (
+            first, second, " ".join(emit_insn(plain, an)), rd))
+        if ins.rc:
+            cr0()
+    elif ins.oe:
+        out.append("ppc.r[%d] = %s(ppc.r[%d], ppc.r[%d]);" % (rd, _CHECKED[op], ra, rb))
+        if ins.rc:
+            cr0()
+    elif op == "addi":
         if ra == 0:
             out.append("ppc.r[%d] = (uint32_t)(int32_t)%d;" % (rd, ins.simm))
         else:
@@ -328,10 +357,10 @@ def emit_insn(ins, an):
                 base, rb, _STORE_PLAIN[op] % rs))
     elif op == "lwarx":
         base = "ppc.r[%d]" % ra if ra else "0u"
-        out.append("{ uint32_t ea = %s + ppc.r[%d]; ppc.r[%d] = RD32(ea); }" % (base, rb, rd))
+        out.append("{ uint32_t ea = %s + ppc.r[%d]; ppc.r[%d] = ppc_lwarx(ea); }" % (base, rb, rd))
     elif op == "stwcx.":
         base = "ppc.r[%d]" % ra if ra else "0u"
-        out.append("{ uint32_t ea = %s + ppc.r[%d]; WR32(ea, ppc.r[%d]); ppc.cr[0] = 2u | ppc.xer_so; }" % (
+        out.append("{ uint32_t ea = %s + ppc.r[%d]; ppc_stwcx(ea, ppc.r[%d]); }" % (
             base, rb, rs))
     elif op == "lswx":
         base = "ppc.r[%d]" % ra if ra else "0u"
@@ -555,14 +584,37 @@ def emit_insn(ins, an):
     return out
 
 
+def _tail_call(an, target):
+    """What a branch to the start of another function, or to linker glue, does: whatever returns from there
+    returns to this function's caller."""
+    if target in an.glue:
+        return "WR32(ppc.r[1] + 20, ppc.r[2]); ppc_call_import(%du); return;" % an.glue[target]
+    if target == an.tvector_stub:
+        return "ppc_call_tvector(); return;"
+    return "%s(); return;" % fname(an, target)
+
+
+def _emit_leaving_branch(an, ins, target):
+    call = _tail_call(an, target)
+    if ins.op == "b":
+        return call
+    return "if (ppc_branch_cond(%d, %d)) { %s }" % (ins.bo, ins.bi, call)
+
+
 def emit_function(an, func):
     lines = ["void %s(void) {" % fname(an, func["entry"])]
     labels = an.labels_for(func)
-    for ins in func["insns"]:
+    insns = func["insns"]
+    if func["entry"] != insns[0].addr:
+        lines.append("    goto L_%06X;" % func["entry"])
+    for ins in insns:
         if ins.addr in labels:
             lines.append("L_%06X: ;" % ins.addr)
-        for line in emit_insn(ins, an):
+        target = an.leaving_target(ins, func)
+        for line in emit_insn(ins, an) if target is None else [_emit_leaving_branch(an, ins, target)]:
             lines.append("    " + line)
+    if not always_leaves(insns[-1]) and func["end"] in an.entry_set:
+        lines.append("    " + _tail_call(an, func["end"]))
     lines.append("    return;")
     lines.append("}")
     return "\n".join(lines)

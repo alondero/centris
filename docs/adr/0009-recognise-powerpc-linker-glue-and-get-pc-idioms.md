@@ -12,7 +12,8 @@ The analysis matches the exact stub sequences below. Instructions that only mana
 
 - `_find_glue_stubs` (`centris/ppc/analyze.py`): Regular stubs are six instructions: `lwz r12,disp(r2); stw r2,20(r1); lwz r0,0(r12); lwz r2,4(r12); mtctr r0; bctr`.
 - `_find_glue_stubs` (`centris/ppc/analyze.py`): The generic transition vector stub is `lwz r0,0(r12); stw r2,20(r1); mtctr r0; lwz r2,4(r12); bctr`.
-- `_find_glue_stubs` (`centris/ppc/analyze.py`): The linker puts its glue after the program's own functions.
+- `_find_glue_stubs` (`centris/ppc/analyze.py`): Some linkers put their glue after the program's own functions, others before them. The code ends at the first stub behind the last relocated code pointer; stubs before that are stepped over.
+- `_find_shared_tails` (`centris/ppc/analyze.py`): An optimiser lets a function end by branching into another. A branch to a function's start is a tail call. A branch into its middle gets a function of its own there with all of the other function's code, because splitting that function would turn its loops into recursion.
 - `_find_functions` (`centris/ppc/analyze.py`): `bcl`/`bcla 20,31,$+4` is the get-PC idiom, not a call.
 - `_find_functions` (`centris/ppc/analyze.py`): Offset 0 starts a function when there is code. Code before the first function that anything refers to is unused, but it is kept.
 - `_find_instructions` (`centris/ppc/analyze.py`): Compilers put traceback tables, constants and padding between functions. Words are followed from the main, initialisation and termination routines and the other transition vectors, and an unknown instruction there stops the build. Relocated pointers into the code are followed too, but not all of them point at code, so an unknown instruction behind one is an error only when a switch uses the pointer.

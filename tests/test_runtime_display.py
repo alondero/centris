@@ -115,6 +115,8 @@ class RuntimeDisplayTest(unittest.TestCase):
         r = subprocess.run([self.exe[cpu]], capture_output=True, text=True, timeout=120)
         self.assertEqual(r.returncode, 0, f"cpu={cpu}\nstdout:\n{r.stdout}\nstderr:\n{r.stderr}")
         self.assertIn("display tests: ok", r.stdout)
+        self.assertIn("menu 292 is drawn by 'MDEF' 77, which was not recompiled: it is drawn as a standard menu", r.stderr)
+        self.assertIn("menu 293 is drawn by 'MDEF' 77, which was not recompiled: it has no standard items", r.stderr)
 
     def test_68k_display_model(self):
         self._run(0)

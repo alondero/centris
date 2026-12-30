@@ -49,7 +49,7 @@ your copy of the game (.sit, disk image, ...)
 | `mm.c`, `rsrc.c`, `file.c`, `file_posix.inc`, `file_win32.inc` | Memory, Resource and File Managers (platform-neutral over `plat_fs_*` host primitives; resource forks in hidden sidecars) |
 | `qd.c`, `qd_region.c`, `qd_text.c` | QuickDraw: ports, pixel maps, GDevices, regions, pictures, text |
 | `display.c`, `palette.c`, `pixels.c` | display modes and pages, page flips, Palette Manager, pixel buffer arena |
-| `wm.c`, `menu.c`, `dialog.c`, `control.c`, `te.c`, `list.c`, `event.c`, `tasks.c` | windows, menus, dialogs, controls, text editing, lists, events, deferred timer and retrace callbacks |
+| `wm.c`, `menu.c`, `dialog.c`, `control.c`, `te.c`, `te_style.c`, `list.c`, `event.c`, `tasks.c` | windows, menus, dialogs, controls, text editing, lists, events, deferred timer and retrace callbacks |
 | `sound.c`, `sound_format.c`, `sane.c`, `misc.c`, `extras.c` | Sound Manager, numerics, the long tail of small traps |
 | `plat_stage.inc`, `plat_touch.inc` | the one-window display of touch screens: composing the Mac screen, window frames, on-screen keys, gestures |
 | `ppc_imports.inc`, `ppc_custom.c` | PowerPC: the system library functions by name |
@@ -202,6 +202,9 @@ The runtime has one default for each policy and lets a game override it. In orde
    | `trap_register`, `ppc_import_register`, `ppc_import_bridge` | add or replace a system call |
 
 3. **A change to the runtime**, when the behaviour is simply what a real Mac did.
+
+A program that relied on `MovePortTo` moving a window, which it does not do on a Mac, gets that back by
+registering its own handler for trap `0xA877` that calls `wm_move_window_to`.
 
 A new `if (game == …)` in the runtime is never the answer; add a hook instead.
 

@@ -465,6 +465,51 @@ class FormatTest(unittest.TestCase):
                 self.assertEqual([f.path for f in archive.unpack(direct)], ["Game"])
                 self.assertEqual([f.path for f in archive.unpack(tmp)], ["game.iso:Game"])
 
+    def test_raw_cd_sectors_unpack_up_to_the_first_audio_track(self):
+        import machfs
+
+        volume = machfs.Volume()
+        volume.name = "Test Disc"
+        volume["Game"] = machfs.File()
+        volume["Game"].data = b"level data " * 500
+        hfs = volume.write(size=400 * 1024, desktopdb=False, bootable=False)
+        entry = b"PM\0\0" + struct.pack(">III", 1, 4, len(hfs) // 512) + bytes(32) + b"Apple_HFS".ljust(32, b"\0")
+        cooked = (b"ER".ljust(512, b"\0") + entry).ljust(2048, b"\0") + hfs
+        audio = b"\x12\x34" * (archive.RAW_SECTOR_SIZE // 2) * 3
+        for mode, start in archive.RAW_SECTOR_DATA_AT.items():
+            head = (archive.RAW_SECTOR_SYNC + bytes((0, 2, 0, mode))).ljust(start, b"\0")
+            raw = b"".join((head + cooked[at:at + 2048]).ljust(archive.RAW_SECTOR_SIZE, b"\xaa")
+                           for at in range(0, len(cooked), 2048))
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                direct = os.path.join(tmp, "track.bin")
+                with open(direct, "wb") as f:
+                    f.write(raw + audio)
+                self.assertEqual([(f.path, f.data) for f in archive.unpack(direct)], [("Game", b"level data " * 500)])
+
+    def test_containers_open_at_any_depth_and_stay_files_when_unreadable(self):
+        import io
+        import zipfile
+
+        import machfs
+
+        def disk(name, data):
+            volume = machfs.Volume()
+            volume.name = "Test"
+            volume[name] = machfs.File()
+            volume[name].data = data
+            return volume.write(size=400 * 1024, desktopdb=False, bootable=False)
+
+        packed = io.BytesIO()
+        with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("inner.img", disk("Game", b"found"))
+        broken = b"SIT!" + bytes(6) + b"rLau" + b"not an archive"
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, data in (("outer.img", disk("files.zip", packed.getvalue())), ("broken.sit", broken)):
+                with open(os.path.join(tmp, name), "wb") as f:
+                    f.write(data)
+            self.assertEqual({f.path: f.data for f in archive.unpack(tmp)},
+                             {"outer.img:files.zip:inner.img:Game": b"found", "broken.sit": broken})
+
     def test_segmented_stuffit_archives_are_joined(self):
         whole = b"SIT!" + struct.pack(">HI", 1, 40) + b"rLau" + bytes(range(26))
 
@@ -779,6 +824,9 @@ void rt_fatal_at(uint32_t pc, const char *msg) { fprintf(stderr, "fatal %06X %s\
         def labels_for(self, func):
             return self.labels
 
+        def leaving_target(self, ins, func):
+            return None
+
     @staticmethod
     def X(op, rd=1, ra=2, rb=3, xo=0, rc=0):
         return (op << 26) | (rd << 21) | (ra << 16) | (rb << 11) | (xo << 1) | rc
@@ -824,7 +872,7 @@ int main(void) {
         self.assertEqual((ins.op, ins.frc, ins.rc), ("fmadds", 4, 1))
         ins = ppc_decode(0, A(63, 1, 2, 3, 4, 23))
         self.assertEqual((ins.op, ins.frc), ("fsel", 4))
-        ins = ppc_decode(0, (63 << 26) | (1 << 21) | (3 << 11) | (24 << 1))
+        ins = ppc_decode(0, (59 << 26) | (1 << 21) | (3 << 11) | (24 << 1))
         self.assertEqual((ins.op, ins.frt, ins.frb), ("fres", 1, 3))
         ins = ppc_decode(0, (63 << 26) | (1 << 21) | (3 << 11) | (26 << 1))
         self.assertEqual(ins.op, "frsqrte")
@@ -1067,6 +1115,34 @@ int main(void) {
                             "if (ppc.r[18] != 0x11223344u) return 10;")
         self.run_case(words, body)
 
+    def test_powerpc_multiply_add_rounds_once(self):
+        A = self.A
+        words = [A(op, frt, 1, 2, 1, xo) for op, frt, xo in ((63, 3, 29), (63, 4, 28), (63, 5, 31), (63, 6, 30))]
+        words += [A(op, frt, 7, 8, 7, xo) for op, frt, xo in ((59, 9, 29), (59, 10, 28), (59, 11, 31), (59, 12, 30))]
+        self.run_case(words, r'''
+    const double step = 0x1p-30, single_step = 0x1p-12;
+    ppc_fs(1, 1 + step); ppc_fs(2, -(1 + 2 * step));
+    ppc_fs(7, 1 + single_step); ppc_fs(8, -(1 + 2 * single_step));
+    %(name)s();
+    if (ppc_fd(3) != step * step || ppc_fd(5) != -step * step) return 1;
+    if (ppc_fd(9) != single_step * single_step || ppc_fd(11) != -single_step * single_step) return 2;
+    ppc_fs(2, -ppc_fd(2)); ppc_fs(8, -ppc_fd(8));
+    %(name)s();
+    if (ppc_fd(4) != step * step || ppc_fd(6) != -step * step) return 3;
+    if (ppc_fd(10) != single_step * single_step || ppc_fd(12) != -single_step * single_step) return 4;
+''' % {"name": ppc_fname(self.AnalysisStub(), 0)})
+
+    def test_powerpc_undefined_quotients_do_not_stop_the_program(self):
+        X, overflow_form = self.X, 0x400
+        words = [X(31, 5, 3, 4, 491), X(31, 6, 3, 4, 491) | overflow_form, X(31, 7, 3, 8, 491) | overflow_form,
+                 X(31, 9, 3, 8, 459) | overflow_form]
+        self.run_case(words, r'''
+    ppc.r[3] = 0x80000000u; ppc.r[4] = 0xFFFFFFFFu; ppc.r[8] = 0;
+    %s();
+    if (ppc.r[5] != 0x80000000u) return 1;
+    if (!ppc.xer_ov || !ppc.xer_so) return 2;
+''' % ppc_fname(self.AnalysisStub(), 0))
+
     def test_powerpc_branch_emit_executes(self):
         name = ppc_fname(self.AnalysisStub(), 0)
         mtctr = (31 << 26) | (5 << 21) | (9 << 16) | (467 << 1)
@@ -1301,6 +1377,47 @@ int main(void) {
         an = self.analyse_pef([self.NOP, self.BLR, self.BLR], main_code=8)
         self.assertEqual([(f["entry"], f["end"]) for f in an.functions], [(0, 8), (8, an.code_end)])
 
+    IMPORT_GLUE = (0x81820010, 0x90410014, 0x800C0000, 0x804C0004, 0x7C0903A6, 0x4E800420)
+    VECTOR_GLUE = (0x800C0000, 0x90410014, 0x7C0903A6, 0x804C0004, 0x4E800420)
+
+    def analyse_with_glue(self, words, main_code):
+        """An analysis of code whose IMPORT_GLUE calls the one import, through the TOC slot at 16."""
+        from tests.sample_programs import RELOCATE_IMPORTS, ImportLibrary, ImportSymbol, relocate
+        skip_two_words = 2 << 6
+        return self.analyse_pef(words, main_code=main_code,
+                                libraries=[ImportLibrary("InterfaceLib", [ImportSymbol("SysBeep")])],
+                                relocations=[skip_two_words, relocate(RELOCATE_IMPORTS)])
+
+    def test_powerpc_glue_may_come_before_the_program(self):
+        first = 4 * len(self.IMPORT_GLUE)
+        an = self.analyse_with_glue([*self.IMPORT_GLUE, self.NOP, self.BLR, *self.VECTOR_GLUE], first)
+        self.assertEqual((an.glue, an.tvector_stub), ({0: 0}, first + 8))
+        self.assertEqual([(f["entry"], [i.addr for i in f["insns"]]) for f in an.functions], [(first, [first, first + 4])])
+        self.assertEqual(an.gaps, [])
+
+    def test_powerpc_branches_out_of_a_function(self):
+        call_1c, branch_28, branch_24, call_3c, branch_glue = 0x4800001D, 0x48000024, 0x48000008, 0x48000009, 0x48000004
+        compare_10, back_to_20_if_less = 0x2C03000A, 0x4180FFF0
+        compare_100, to_the_start_if_more = 0x2C030064, 0x4181FFBC
+        add_3, add_4, subtract_1 = (0x38630000 | n & 0xFFFF for n in (3, 4, -1))
+        caller = [call_1c, branch_28, *[self.NOP] * 4, self.BLR]
+        loop = [branch_24, add_4, self.NOP, subtract_1, compare_10, back_to_20_if_less, call_3c, self.NOP]
+        main = [*caller, *loop, add_3, compare_100, to_the_start_if_more, branch_glue]
+        an = self.analyse_with_glue([*main, *self.IMPORT_GLUE], 0)
+        self.assertEqual([f["entry"] for f in an.functions], [0, 0x1C, 0x28, 0x3C])
+        functions = "\n".join(ppc_emit_function(an, f) for f in an.functions)
+        prototypes = "\n".join(f"void fn_{an.layout.CODE_BASE + f['entry']:06X}(void);" for f in an.functions)
+        prelude = self.PRELUDE.replace("void ppc_call_import(unsigned i) { (void)i; }",
+                                       "static int imports; void ppc_call_import(unsigned i) { imports += i + 1; }")
+        self.assertNotEqual(prelude, self.PRELUDE)
+        compile_and_run_c(prelude + prototypes + functions + r'''
+int main(void) {
+    ppc.r[1] = 0x1000u;
+    fn_020000();
+    return imports == 4 && ppc.r[3] == 22u ? 0 : 1;
+}
+''')
+
     CALL_12_AHEAD, CALL_16_AHEAD, BRANCH_FAR_BACK, NO_OPCODE = 0x4800000D, 0x48000011, 0x4BFF0000, 0x00000000
     TRACEBACK_TABLE = (NO_OPCODE, 0x00092041, 0x80010000, 0x00000010, 0x00044A4B, 0x4C4D4142)
 
@@ -1454,7 +1571,7 @@ int main(void) {
             (63 << 26) | (16 << 21) | (2 << 11) | (12 << 1),    # frsp f16, f2
             A(63, 17, 1, 2, 4, 23),            # fsel f17, f1, f2, f4
             A(63, 18, 3, 2, 4, 23),            # fsel f18, f3, f2, f4
-            (63 << 26) | (19 << 21) | (2 << 11) | (24 << 1),    # fres f19, f2
+            (59 << 26) | (19 << 21) | (2 << 11) | (24 << 1),    # fres f19, f2
             (63 << 26) | (20 << 21) | (4 << 11) | (26 << 1),    # frsqrte f20, f4
             (63 << 26) | (21 << 21) | (3 << 11) | (15 << 1),    # fctiwz f21, f3
             (63 << 26) | (22 << 21) | (2 << 11) | (14 << 1),    # fctiw f22, f2
