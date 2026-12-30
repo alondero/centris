@@ -1877,6 +1877,35 @@ static void test_move_port_to(void) {
     mm_dispose_ptr(fg_red); mm_dispose_ptr(clipr); mm_dispose_ptr(port);
 }
 
+static void test_move_port_to_leaves_the_window_where_it_is(void) {
+    const Rect content = mkrect(100, 120, 180, 240);
+    enum { DOWN = 16, RIGHT = 8, BLACK = 0x000000, WHITE = 0xFFFFFF };
+    for (int colour = 0; colour < 2; colour++) {
+        uint32_t w = wm_new_window(0, content, "moved port", 1, 0, 0xFFFFFFFFu, 0, 0, colour);
+        uint32_t square = put_rect(mm_new_ptr(8), mkrect(0, 0, 4, 4));
+        call_trap(0xA873, 'V', "L", w);
+        Rect port_rect = rd_rect(w + PORT_RECT);
+
+        call_trap(0xA877, 'V', "WW", content.left + RIGHT, content.top + DOWN);
+
+        Rect now = wm_content_global(w);
+        CHECK(now.top == content.top && now.left == content.left && now.bottom == content.bottom && now.right == content.right);
+        now = rd_rect(w + PORT_RECT);
+        CHECK(now.top == port_rect.top && now.left == port_rect.left && now.bottom == port_rect.bottom);
+        Point corner = port_origin(w);
+        CHECK_EQ(corner.v, -(content.top + DOWN));
+        CHECK_EQ(corner.h, -(content.left + RIGHT));
+        call_trap(0xA8A2, 'V', "L", square);
+        CHECK_EQ(wm_content_pixel(w, 0, 0), WHITE);
+        CHECK_EQ(wm_content_pixel(w, RIGHT, DOWN), BLACK);
+        CHECK_EQ(wm_content_pixel(w, RIGHT + 3, DOWN + 3), BLACK);
+        CHECK_EQ(wm_content_pixel(w, RIGHT + 4, DOWN), WHITE);
+
+        wm_dispose(w, 1);
+        mm_dispose_ptr(square);
+    }
+}
+
 static void test_devices_and_gray(void) {
     uint32_t main_gd = qd_get_device_list();
     CHECK(main_gd != 0);
@@ -4776,6 +4805,7 @@ int main(void) {
     test_seed_colour();
     test_std_traps();
     test_move_port_to();
+    test_move_port_to_leaves_the_window_where_it_is();
     test_port_geometry();
     test_near_matches_on_indexed_surfaces();
     test_inset_region();
