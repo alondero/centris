@@ -642,21 +642,31 @@ static void test_default_size_grows(void) {
     call_trap(0xA914, 'V', "L", w);
 }
 
+typedef struct { int ascent, below; } LineSpace;
+
+static LineSpace space_of(int font, int size) {
+    int ascent, descent, widest, leading;
+    font_info(font, size, 0, &ascent, &descent, &widest, &leading);
+    return (LineSpace){ascent, descent + leading};
+}
+
+static bool need_more_together(LineSpace a, LineSpace b) {
+    return (a.ascent > b.ascent && a.below < b.below) || (a.ascent < b.ascent && a.below > b.below);
+}
+
 static void test_mixed_line_has_room_for_every_run(void) {
-    enum { SIZE = 15 };
+    enum { SMALLEST = 9, LARGEST = 48 };
+    int monaco = SMALLEST, geneva = SMALLEST;
+    while (monaco <= LARGEST && !need_more_together(space_of(MONACO, monaco), space_of(GENEVA, geneva)))
+        if (++geneva > LARGEST) { geneva = SMALLEST; monaco++; }
+    CHECK(monaco <= LARGEST);
+    LineSpace a = space_of(MONACO, monaco), b = space_of(GENEVA, geneva);
     uint32_t w = test_window(), te = styled_text("gggg");
-    int most_ascent = 0, most_below = 0, tallest = 0, fonts[] = {MONACO, GENEVA};
-    for (int i = 0; i < 2; i++) {
-        int ascent, descent, widest, leading;
-        font_info(fonts[i], SIZE, 0, &ascent, &descent, &widest, &leading);
-        if (ascent > most_ascent) most_ascent = ascent;
-        if (descent + leading > most_below) most_below = descent + leading;
-        if (ascent + descent + leading > tallest) tallest = ascent + descent + leading;
-        select_text(te, 2 * i, 2 * i + 2);
-        set_style(te, DO_FONT | DO_SIZE, text_style(fonts[i], 0, SIZE, 0));
-    }
-    CHECK(most_ascent + most_below > tallest);
-    CHECK_EQ(text_height(te, 1, 1), most_ascent + most_below);
+    select_text(te, 0, 2);
+    set_style(te, DO_FONT | DO_SIZE, text_style(MONACO, 0, monaco, 0));
+    select_text(te, 2, 4);
+    set_style(te, DO_FONT | DO_SIZE, text_style(GENEVA, 0, geneva, 0));
+    CHECK_EQ(text_height(te, 1, 1), (a.ascent > b.ascent ? a.ascent : b.ascent) + (a.below > b.below ? a.below : b.below));
     call_trap(0xA9CD, 'V', "L", te);
     call_trap(0xA914, 'V', "L", w);
 }
