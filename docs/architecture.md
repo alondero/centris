@@ -49,7 +49,7 @@ your copy of the game (.sit, disk image, ...)
 | `mm.c`, `rsrc.c`, `file.c`, `file_posix.inc`, `file_win32.inc` | Memory, Resource and File Managers (platform-neutral over `plat_fs_*` host primitives; resource forks in hidden sidecars) |
 | `qd.c`, `qd_region.c`, `qd_text.c` | QuickDraw: ports, pixel maps, GDevices, regions, pictures, text |
 | `display.c`, `palette.c`, `pixels.c` | display modes and pages, page flips, Palette Manager, pixel buffer arena |
-| `wm.c`, `menu.c`, `dialog.c`, `control.c`, `te.c`, `list.c`, `event.c`, `tasks.c` | windows, menus, dialogs, controls, text editing, lists, events, deferred timer and retrace callbacks |
+| `wm.c`, `menu.c`, `dialog.c`, `control.c`, `te.c`, `te_style.c`, `list.c`, `event.c`, `tasks.c` | windows, menus, dialogs, controls, text editing, lists, events, deferred timer and retrace callbacks |
 | `sound.c`, `sound_format.c`, `sane.c`, `misc.c`, `extras.c` | Sound Manager, numerics, the long tail of small traps |
 | `plat_stage.inc`, `plat_touch.inc` | the one-window display of touch screens: composing the Mac screen, window frames, on-screen keys, gestures |
 | `ppc_imports.inc`, `ppc_custom.c` | PowerPC: the system library functions by name |

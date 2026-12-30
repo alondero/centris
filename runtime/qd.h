@@ -241,6 +241,7 @@ typedef struct {
     uint8_t *bits[256];  /* gw x height, one byte per pixel */
 } Strike;
 
+int font_actual_size(int family, int size);
 const Strike *font_strike(int family, int size, int face);
 uint32_t mac_roman_unicode(int byte);
 int mac_roman_from_unicode(uint32_t cp);
