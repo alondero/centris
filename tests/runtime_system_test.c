@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "runtime.h"
+#include "sound_format.h"
 #include "display.h"
 #include "qd.h"
 #include "wm.h"
@@ -479,6 +480,34 @@ static void test_sound_files_play_from_disk(void) {
     close_tune(file);
 }
 
+static void test_sample_sizes(void) {
+    enum { DATA = 64, extSH = 0xFF, TWELVE_BITS = 12 };
+    static const uint8_t twelve_bit_file[] = {
+        'F', 'O', 'R', 'M', 0, 0, 0, 50, 'A', 'I', 'F', 'F',
+        'C', 'O', 'M', 'M', 0, 0, 0, 18, 0, 1, 0, 0, 0, 2, 0, TWELVE_BITS, 0x40, 0x0D, 0xAC, 0x44, 0, 0, 0, 0, 0, 0,
+        'S', 'S', 'N', 'D', 0, 0, 0, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0x12, 0x30, 0xFE, 0xD0,
+    };
+    SampledSound sound;
+    CHECK(sound_from_aiff(twelve_bit_file, sizeof twelve_bit_file, &sound));
+    CHECK_EQ(sound.frames, 2);
+    uint8_t *samples = sound_host_samples(&sound);
+    CHECK_EQ(((int16_t *)samples)[0], 0x1230);
+    CHECK_EQ(((int16_t *)samples)[1], -0x0130);
+    free(samples);
+
+    uint32_t header = mm_new_ptr(DATA + 16);
+    memset(mem + header, 0, DATA + 16);
+    WR32(header + 4, 1);
+    WR32(header + 8, (uint32_t)TUNE_RATE << 16);
+    WR8(header + 20, extSH);
+    WR32(header + 22, 4);
+    for (uint32_t bits = 1; bits <= 32; bits++) {
+        WR16(header + 48, bits);
+        CHECK_EQ(sound_from_header(header, 0, &sound), bits == 8 || bits == 16);
+    }
+    mm_dispose_ptr(header);
+}
+
 static void play_file_audibly(const char *compression, int channels, int bits) {
     write_tune(strlen(compression) == 4 ? FOURCC(compression[0], compression[1], compression[2], compression[3]) : 0, channels, bits,
                TUNE_FRAMES);
@@ -730,6 +759,7 @@ int main(int argc, char **argv) {
         test_full_command_queue();
         test_callback_replaces_its_channel();
         test_sound_files_play_from_disk();
+    test_sample_sizes();
         test_sound_low_memory();
         test_posted_event_is_rewritten_in_place();
         test_loaded_module();

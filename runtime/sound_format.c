@@ -62,6 +62,10 @@ bool sound_from_header(uint32_t header, uint32_t resource_end, SampledSound *out
             if (!set_encoding(out, format ? format : FOURCC('M', 'A', 'C', 'E'))) return false;
         }
         uint32_t bits = RD16(header + (encode == extSH ? SH_SAMPLE_SIZE : CMP_SAMPLE_SIZE));
+        if (bits != 8 && bits != 16) {
+            rt_warn_once("sndbits", "a sound header with samples of %u bits is not supported", bits);
+            return false;
+        }
         if (!set_sample_size(out, RD32(header + SH_CHANNELS), bits)) return false;
         out->frames = RD32(header + SH_FRAMES);
     } else {
