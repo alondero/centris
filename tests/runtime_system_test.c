@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "runtime.h"
+#include "sound_format.h"
 #include "display.h"
 #include "qd.h"
 #include "wm.h"
@@ -17,6 +18,7 @@ static int failures;
 
 #define REFILL 0x20000u
 #define PLAYED 0x20010u
+#define FILE_ENDED 0x20020u
 static int refills, module_calls;
 static uint32_t refill_channel, module_base;
 
@@ -47,8 +49,18 @@ static void played(void) {
     cpu.pc = back;
 }
 
-const FuncEntry rt_functions[] = {{REFILL, refill}, {PLAYED, played}};
-const int rt_function_count = 2;
+static int files_ended;
+static uint32_t ended_channel;
+
+static void file_ended(void) {
+    uint32_t back = POP32();
+    ended_channel = POP32();
+    files_ended++;
+    cpu.pc = back;
+}
+
+const FuncEntry rt_functions[] = {{REFILL, refill}, {PLAYED, played}, {FILE_ENDED, file_ended}};
+const int rt_function_count = 3;
 const ImageBlob rt_blobs[] = {{0, 0, NULL}};
 const int rt_blob_count = 0;
 const MdefEntry rt_mdefs[] = {{0, 0}};
@@ -122,8 +134,6 @@ static void test_sound_versions_and_status(void) {
     D(0) = 0x03140008;                                           /* SndManagerStatus */
     CHECK_EQ(call_trap(0xA800, 'W', "WL", 6, status), 0);
     CHECK_EQ(RD16(status + 2), 1);
-    D(0) = 0x0D000008;                                           /* SndStartFilePlay: refused, but cleanly */
-    CHECK_EQ((int16_t)call_trap(0xA800, 'W', "LWWLLLLB", 0, 0, 0, 0, 0, 0, 0, 0), -4);
     CHECK_EQ(call_trap(0xA801, 'W', "LB", RD32(chanp), 1), 0);
     mm_dispose_ptr(status);
     mm_dispose_ptr(chanp);
@@ -326,6 +336,202 @@ static void play_audibly(int samples_follow_header) {
     WR32(header + 8, (uint32_t)SAMPLE_RATE << 16);
     fill_samples(header + 22, 1);
     fill_samples(elsewhere, 151);
+    uint32_t chan = new_channel();
+    plat_headless = false;
+    CHECK_EQ(send_command(0xA803, chan, bufferCmd, header), 0);
+    for (int waited = 0; channel_busy(chan) && waited < 5000; waited += 5) plat_sleep_ms(5);
+    CHECK_EQ(channel_busy(chan), 0);
+    dispose_channel(chan);
+    plat_headless = true;
+}
+
+enum { TUNE_FRAMES = 1000, TUNE_RATE = 22050, resProblem = -204, badFileFormat = -208, channelBusy = -209, channelNotBusy = -211 };
+
+static uint32_t tune_sample(int frame, int channel) { return (uint32_t)((channel ? 0x90 : 0x10) << 8 | frame % 251); }
+
+static void put16(FILE *f, uint32_t v) { fputc((int)(v >> 8 & 0xFF), f); fputc((int)(v & 0xFF), f); }
+static void put32(FILE *f, uint32_t v) { put16(f, v >> 16); put16(f, v & 0xFFFF); }
+
+static void write_tune(uint32_t compression, int channels, int bits, int frames) {
+    FILE *f = fopen("Tune", "wb");
+    CHECK(f != NULL);
+    if (!f) return;
+    uint32_t bytes = (uint32_t)(frames * channels * bits / 8), describing = compression ? 24 : 18;
+    put32(f, FOURCC('F', 'O', 'R', 'M'));
+    put32(f, 4 + 8 + describing + 8 + 8 + 2 + bytes);
+    put32(f, compression ? FOURCC('A', 'I', 'F', 'C') : FOURCC('A', 'I', 'F', 'F'));
+    put32(f, FOURCC('C', 'O', 'M', 'M'));
+    put32(f, describing);
+    put16(f, (uint32_t)channels);
+    put32(f, (uint32_t)frames);
+    put16(f, (uint32_t)bits);
+    put16(f, 16383 + 14);
+    put32(f, (uint32_t)TUNE_RATE << 17);
+    put32(f, 0);
+    if (compression) { put32(f, compression); put16(f, 0); }
+    put32(f, FOURCC('S', 'S', 'N', 'D'));
+    put32(f, 8 + 2 + bytes);
+    put32(f, 2);
+    put32(f, 0);
+    put16(f, 0xDEAD);
+    for (int frame = 0; frame < frames; frame++)
+        for (int channel = 0; channel < channels; channel++) {
+            uint32_t sample = tune_sample(frame, channel);
+            if (bits == 8) fputc((int)((sample & 0xFF) ^ 0x80), f);
+            else if (compression == FOURCC('s', 'o', 'w', 't')) { fputc((int)(sample & 0xFF), f); fputc((int)(sample >> 8), f); }
+            else put16(f, sample);
+        }
+    fclose(f);
+}
+
+static int16_t open_tune(void) {
+    uint32_t pb = mm_new_ptr(128), name = mm_new_ptr(8);
+    memset(mem + pb, 0, 128);
+    c_to_pstr("Tune", name);
+    WR32(pb + 18, name);
+    WR8(pb + 27, 1);
+    cpu.a[0] = pb;
+    TRAP(0xA000);
+    CHECK_EQ((int16_t)RD16(pb + 16), 0);
+    return (int16_t)RD16(pb + 24);
+}
+
+static void close_tune(int16_t file) {
+    uint32_t pb = mm_new_ptr(128);
+    memset(mem + pb, 0, 128);
+    WR16(pb + 24, (uint16_t)file);
+    cpu.a[0] = pb;
+    TRAP(0xA001);
+}
+
+static int start_file(uint32_t chan, int16_t file, int resource, uint32_t selection, int async) {
+    D(0) = 0x0D000008;
+    return (int16_t)call_trap(0xA800, 'W', "LWWLLLLB", chan, (uint32_t)file, (uint32_t)resource, 20480, 0, selection, FILE_ENDED, async);
+}
+
+static int pause_file(uint32_t chan) {
+    D(0) = 0x02040008;
+    return (int16_t)call_trap(0xA800, 'W', "L", chan);
+}
+
+static int stop_file(uint32_t chan, int at_once) {
+    D(0) = 0x03080008;
+    return (int16_t)call_trap(0xA800, 'W', "LB", chan, at_once);
+}
+
+static void test_sound_files_play_from_disk(void) {
+    write_tune(0, 2, 16, TUNE_RATE / 2);
+    int16_t file = open_tune();
+    uint32_t chan = new_channel(), start = plat_ticks();
+    files_ended = 0;
+    CHECK_EQ(pause_file(chan), channelNotBusy);
+    CHECK_EQ(stop_file(chan, 1), 0);
+    CHECK_EQ(files_ended, 0);
+    CHECK_EQ(start_file(chan, file, 0, 0, 1), 0);
+    CHECK_EQ(channel_busy(chan), 1);
+    CHECK_EQ(start_file(chan, file, 0, 0, 1), channelBusy);
+    while (!files_ended && plat_ticks() - start < 100) TRAP(0xA9B4);
+    CHECK(plat_ticks() - start >= 29 && plat_ticks() - start <= 33);
+    CHECK_EQ(files_ended, 1);
+    CHECK_EQ(ended_channel, chan);
+    CHECK_EQ(channel_busy(chan), 0);
+
+    CHECK_EQ(start_file(chan, file, 0, 0, 1), 0);
+    wait_ticks(10);
+    CHECK_EQ(pause_file(chan), 0);
+    wait_ticks(60);
+    CHECK_EQ(files_ended, 1);
+    CHECK_EQ(channel_busy(chan), 1);
+    CHECK_EQ(pause_file(chan), 0);
+    wait_ticks(10);
+    CHECK_EQ(files_ended, 1);
+    wait_ticks(20);
+    CHECK_EQ(files_ended, 2);
+
+    CHECK_EQ(start_file(chan, file, 0, 0, 1), 0);
+    CHECK_EQ(stop_file(chan, 1), 0);
+    CHECK_EQ(files_ended, 3);
+    CHECK_EQ(channel_busy(chan), 0);
+    start = plat_ticks();
+    CHECK_EQ(start_file(chan, file, 0, 0, 1), 0);
+    CHECK_EQ(stop_file(chan, 0), 0);
+    CHECK_EQ(files_ended, 4);
+    CHECK(plat_ticks() - start >= 29);
+
+    uint32_t selection = mm_new_ptr(12);
+    WR32(selection, 0);
+    WR32(selection + 4, 0x4000);
+    WR32(selection + 8, 0x6000);
+    start = plat_ticks();
+    CHECK_EQ(start_file(0, file, 0, selection, 0), 0);
+    CHECK(plat_ticks() - start >= 7 && plat_ticks() - start <= 10);
+    CHECK_EQ(files_ended, 4);
+
+    CHECK_EQ(start_file(0, file, 0, 0, 1), badChannel);
+    CHECK_EQ(start_file(chan, 0, 12345, 0, 1), resProblem);
+    CHECK_EQ(start_file(chan, file, 0, 0, 1), 0);
+    dispose_channel(chan);
+    CHECK_EQ(files_ended, 5);
+    close_tune(file);
+
+    write_tune(FOURCC('M', 'A', 'C', '3'), 1, 8, 100);
+    file = open_tune();
+    CHECK_EQ(start_file(0, file, 0, 0, 0), badFileFormat);
+    close_tune(file);
+}
+
+static void test_sample_sizes(void) {
+    enum { DATA = 64, extSH = 0xFF, TWELVE_BITS = 12 };
+    static const uint8_t twelve_bit_file[] = {
+        'F', 'O', 'R', 'M', 0, 0, 0, 50, 'A', 'I', 'F', 'F',
+        'C', 'O', 'M', 'M', 0, 0, 0, 18, 0, 1, 0, 0, 0, 2, 0, TWELVE_BITS, 0x40, 0x0D, 0xAC, 0x44, 0, 0, 0, 0, 0, 0,
+        'S', 'S', 'N', 'D', 0, 0, 0, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0x12, 0x30, 0xFE, 0xD0,
+    };
+    SampledSound sound;
+    CHECK(sound_from_aiff(twelve_bit_file, sizeof twelve_bit_file, &sound));
+    CHECK_EQ(sound.frames, 2);
+    uint8_t *samples = sound_host_samples(&sound);
+    CHECK_EQ(((int16_t *)samples)[0], 0x1230);
+    CHECK_EQ(((int16_t *)samples)[1], -0x0130);
+    free(samples);
+
+    uint32_t header = mm_new_ptr(DATA + 16);
+    memset(mem + header, 0, DATA + 16);
+    WR32(header + 4, 1);
+    WR32(header + 8, (uint32_t)TUNE_RATE << 16);
+    WR8(header + 20, extSH);
+    WR32(header + 22, 4);
+    for (uint32_t bits = 1; bits <= 32; bits++) {
+        WR16(header + 48, bits);
+        CHECK_EQ(sound_from_header(header, 0, &sound), bits == 8 || bits == 16);
+    }
+    mm_dispose_ptr(header);
+}
+
+static void play_file_audibly(const char *compression, int channels, int bits) {
+    write_tune(strlen(compression) == 4 ? FOURCC(compression[0], compression[1], compression[2], compression[3]) : 0, channels, bits,
+               TUNE_FRAMES);
+    int16_t file = open_tune();
+    plat_headless = false;
+    CHECK_EQ(start_file(0, file, 0, 0, 0), 0);
+    plat_headless = true;
+    close_tune(file);
+}
+
+static void play_extended_header_audibly(int channels, int bits) {
+    enum { DATA = 64, extSH = 0xFF };
+    uint32_t bytes = (uint32_t)bits / 8, header = mm_new_ptr(DATA + TUNE_FRAMES * (uint32_t)channels * bytes), at = header + DATA;
+    memset(mem + header, 0, DATA);
+    WR32(header + 4, (uint32_t)channels);
+    WR32(header + 8, (uint32_t)TUNE_RATE << 16);
+    WR8(header + 20, extSH);
+    WR32(header + 22, TUNE_FRAMES);
+    WR16(header + 48, (uint32_t)bits);
+    for (int frame = 0; frame < TUNE_FRAMES; frame++)
+        for (int channel = 0; channel < channels; channel++, at += bytes) {
+            if (bytes == 2) WR16(at, tune_sample(frame, channel));
+            else WR8(at, tune_sample(frame, channel) & 0xFF);
+        }
     uint32_t chan = new_channel();
     plat_headless = false;
     CHECK_EQ(send_command(0xA803, chan, bufferCmd, header), 0);
@@ -543,6 +749,8 @@ int main(int argc, char **argv) {
     int elsewhere = argc > 1 && !strcmp(argv[1], "play-samples-elsewhere");
     if (follow || elsewhere) play_audibly(follow);
     else if (argc > 3 && !strcmp(argv[1], "play-double-buffer")) play_double_buffer_audibly(atoi(argv[2]), atoi(argv[3]));
+    else if (argc > 4 && !strcmp(argv[1], "play-file")) play_file_audibly(argv[2], atoi(argv[3]), atoi(argv[4]));
+    else if (argc > 3 && !strcmp(argv[1], "play-extended-header")) play_extended_header_audibly(atoi(argv[2]), atoi(argv[3]));
     else test_own_resources(second);
     if (argc == 1) {
         test_sound_versions_and_status();
@@ -550,6 +758,8 @@ int main(int argc, char **argv) {
         test_buffer_commands_play_in_order();
         test_full_command_queue();
         test_callback_replaces_its_channel();
+        test_sound_files_play_from_disk();
+    test_sample_sizes();
         test_sound_low_memory();
         test_posted_event_is_rewritten_in_place();
         test_loaded_module();

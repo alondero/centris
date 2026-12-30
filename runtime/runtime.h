@@ -514,6 +514,7 @@ void ticks_update(void);
 /* A NumVersion: major, minor and fix, stage, release. This is 3.0, final. */
 #define SOUND_VERSION 0x03008000u
 void sound_idle(void);
+uint8_t *file_contents(int16_t ref, uint32_t *size);
 
 void tm_install(uint32_t task);
 void tm_prime(uint32_t task, int32_t count);

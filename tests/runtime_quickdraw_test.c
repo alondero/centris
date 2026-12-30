@@ -25,8 +25,15 @@ static uint32_t cb_seen_matchdata;
 static int cb_seen_colors;
 static uint32_t cb_seen_rgb[8];
 
+static int in_colour_search;
+static void answer_colour_search(uint32_t rgb_buf, int *handled, uint32_t *result);
+
 static void cb_match_record(uint32_t rgb_buf, uint32_t res_buf, int *handled, uint32_t *result) {
     (void)res_buf;
+    if (in_colour_search) {
+        answer_colour_search(rgb_buf, handled, result);
+        return;
+    }
     cb_match_calls++;
     uint32_t gdh = RD32(LM_TheGDevice);
     uint32_t gd = gdh ? deref(gdh) : 0;
@@ -1875,6 +1882,82 @@ static void test_move_port_to(void) {
     call_trap(0xA873, 'V', "L", 0);
     mm_dispose_ptr(drp); mm_dispose_ptr(srp); mm_dispose_ptr(sbm); mm_dispose_ptr(spix);
     mm_dispose_ptr(fg_red); mm_dispose_ptr(clipr); mm_dispose_ptr(port);
+}
+
+enum { RED = 0xFF0000, GREEN = 0x00FF00, BLUE = 0x0000FF, SEARCHED_ENTRY = 77, PROTECTION_ERROR = -154 };
+static int colour_searches;
+
+static void answer_colour_search(uint32_t rgb_buf, int *handled, uint32_t *result) {
+    colour_searches++;
+    *handled = rgb_from_mac(rgb_buf) == RED;
+    *result = *handled ? SEARCHED_ENTRY : 0;
+    if (rgb_from_mac(rgb_buf) == GREEN) rgb_to_mac(BLUE, rgb_buf);
+}
+
+static uint32_t colour_index(uint32_t rgb) {
+    uint32_t colour = make_rgb_ptr(rgb), index = call_trap(0xAA33, 'L', "L", colour);
+    mm_dispose_ptr(colour);
+    return index;
+}
+
+static uint32_t drawn_index(uint32_t port, uint32_t rgb) {
+    uint32_t colour = make_rgb_ptr(rgb), r = put_rect(mm_new_ptr(8), mkrect(0, 0, 20, 20));
+    call_trap(0xAA14, 'V', "L", colour);
+    call_trap(0xA8A2, 'V', "L", r);
+    mm_dispose_ptr(colour);
+    mm_dispose_ptr(r);
+    Surface s = port_surface(port);
+    return qd_surface_get_raw(&s, 10 - s.bounds.left, 10 - s.bounds.top);
+}
+
+static int qd_error(void) { return (int16_t)call_trap(0xAA40, 'W', ""); }
+
+static void test_colour_search(void) {
+    uint32_t proc = make_proc(0x400010), never_called = make_proc(0x400000);
+    uint32_t w = wm_new_window(0, mkrect(60, 60, 100, 100), "search", 1, 0, 0xFFFFFFFFu, 0, 0, 1);
+    call_trap(0xA873, 'V', "L", w);
+    uint32_t red = colour_index(RED), blue = colour_index(BLUE), gray = colour_index(0x808080);
+    CHECK(red != SEARCHED_ENTRY && red != blue);
+
+    in_colour_search = 1;
+    call_trap(0xAA3A, 'V', "L", proc);
+    CHECK_EQ(colour_index(RED), SEARCHED_ENTRY);
+    CHECK_EQ(colour_index(GREEN), blue);
+    CHECK_EQ(colour_index(0x808080), gray);
+    colour_searches = 0;
+    CHECK_EQ(drawn_index(w, RED), SEARCHED_ENTRY);
+    CHECK_EQ(colour_searches, 1);
+
+    call_trap(0xAA4C, 'V', "L", never_called);
+    CHECK_EQ(colour_index(RED), SEARCHED_ENTRY);
+    call_trap(0xAA4C, 'V', "L", proc);
+    CHECK_EQ(colour_index(RED), red);
+    CHECK_EQ(drawn_index(w, RED), red);
+    in_colour_search = 0;
+    wm_dispose(w, 1);
+}
+
+static void test_reserved_entries_match_no_colour(void) {
+    uint32_t w = wm_new_window(0, mkrect(60, 60, 100, 100), "reserve", 1, 0, 0xFFFFFFFFu, 0, 0, 1);
+    call_trap(0xA873, 'V', "L", w);
+    uint32_t red = colour_index(RED), black = colour_index(0);
+    call_trap(0xAA3E, 'V', "WB", red, 1);
+    call_trap(0xAA3E, 'V', "WB", black, 1);
+    CHECK_EQ(qd_error(), 0);
+    call_trap(0xAA3E, 'V', "WB", red, 1);
+    CHECK_EQ(qd_error(), PROTECTION_ERROR);
+    CHECK(colour_index(RED) != red);
+    CHECK(drawn_index(w, RED) != red);
+    CHECK(colour_index(0) != black);
+    call_trap(0xAA3E, 'V', "WB", red, 0);
+    call_trap(0xAA3E, 'V', "WB", black, 0);
+    call_trap(0xAA3E, 'V', "WB", black, 0);
+    CHECK_EQ(qd_error(), 0);
+    CHECK_EQ(colour_index(RED), red);
+    CHECK_EQ(colour_index(0), black);
+    call_trap(0xAA3E, 'V', "WB", 256, 1);
+    CHECK_EQ(qd_error(), -153);
+    wm_dispose(w, 1);
 }
 
 static void test_devices_and_gray(void) {
@@ -4778,6 +4861,8 @@ int main(void) {
     test_move_port_to();
     test_port_geometry();
     test_near_matches_on_indexed_surfaces();
+    test_colour_search();
+    test_reserved_entries_match_no_colour();
     test_inset_region();
     test_frame_pen_size();
     test_devices_and_gray();

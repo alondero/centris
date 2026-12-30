@@ -973,6 +973,18 @@ static HostFile *file_of(int16_t ref) {
     return &files[i];
 }
 
+uint8_t *file_contents(int16_t ref, uint32_t *size) {
+    HostFile *f = file_of(ref);
+    if (!f || !f->fp) return NULL;
+    fflush(f->fp);
+    PlatFsInfo info;
+    FILE *in = plat_fs_stat(f->open_path, &info) == noErr ? fopen(f->open_path, "rb") : NULL;
+    uint8_t *contents = in ? (uint8_t *)malloc(info.size + 1) : NULL;
+    if (contents) *size = (uint32_t)fread(contents, 1, info.size, in);
+    if (in) fclose(in);
+    return contents;
+}
+
 static int any_open(const char *data_path, int *data_open, int *rsrc_open, int16_t *first_ref) {
     int any = 0;
     if (data_open) *data_open = 0;

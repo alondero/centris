@@ -15,12 +15,18 @@ static int ctab_index(uint32_t ctab, int depth, uint32_t rgb);
 
 #define HILITE_OFF 0x80
 
+#define cMatchErr (-150)
+#define cTempMemErr (-151)
+#define cRangeErr (-153)
+#define cProtectErr (-154)
+
 typedef struct {
     uint32_t gdh;
     uint32_t pm;
     uint32_t pixels;
     uint32_t ctab_owned;
     int main_device;
+    uint8_t reserved[256];
 } GdInfo;
 #define MAX_GDEVICES 32
 static GdInfo gdevices[MAX_GDEVICES];
@@ -30,6 +36,19 @@ static GdInfo *gdinfo(uint32_t gdh) {
     for (int i = 0; i < n_gdevices; i++)
         if (gdevices[i].gdh == gdh) return &gdevices[i];
     return NULL;
+}
+
+static uint32_t gdevice_ctab(uint32_t gdh) {
+    uint32_t gd = deref(gdh);
+    uint32_t pm = gd ? deref(RD32(gd + 22)) : 0;
+    return pm ? RD32(pm + 42) : 0;
+}
+
+static const uint8_t *reserved_entries(uint32_t ctab) {
+    static const uint8_t none[256];
+    for (int i = 0; i < n_gdevices; i++)
+        if (ctab && gdevice_ctab(gdevices[i].gdh) == ctab) return gdevices[i].reserved;
+    return none;
 }
 
 static uint32_t host_ctab_for_depth(int depth) {
@@ -203,8 +222,10 @@ static int ctab_index(uint32_t ctab, int depth, uint32_t rgb) {
     int n = 1 << depth, best = 0;
     int r = (int)((rgb >> 16) & 0xFF) * 0x101, g = (int)((rgb >> 8) & 0xFF) * 0x101, b = (int)(rgb & 0xFF) * 0x101;
     int64_t bd = INT64_MAX;
-    if (!(rgb & 0xFFFFFF) && !(c->rgb16[n - 1][0] | c->rgb16[n - 1][1] | c->rgb16[n - 1][2])) best = n - 1, bd = 0;
+    const uint8_t *reserved = reserved_entries(ctab);
+    if (!(rgb & 0xFFFFFF) && !reserved[n - 1] && !(c->rgb16[n - 1][0] | c->rgb16[n - 1][1] | c->rgb16[n - 1][2])) best = n - 1, bd = 0;
     for (int i = 0; bd && i < n; i++) {
+        if (reserved[i]) continue;
         int64_t dr = r - c->rgb16[i][0], dg = g - c->rgb16[i][1], db = b - c->rgb16[i][2];
         int64_t d = dr * dr + dg * dg + db * db;
         if (d < bd) { bd = d; best = i; if (!d) break; }
@@ -316,7 +337,42 @@ static uint32_t raw_to_rgb(const Surface *s, uint32_t v) {
     return qd_raw_to_rgb(s->depth, s->ctab, v);
 }
 
+enum { GD_SEARCH_PROCS = 12, SPROC_NEXT = 0, SPROC_PROC = 4, SPROC_SIZE = 8 };
+enum { SEARCH_ANSWERS = 256, SEARCH_ANSWERED = 1 << 24 };
+static struct { uint32_t key, raw; } search_answers[SEARCH_ANSWERS];
+static int searching;
+
+static void forget_search_answers(void) { memset(search_answers, 0, sizeof search_answers); }
+
+static uint32_t search_colour(const Surface *s, uint32_t first, uint32_t rgb) {
+    uint32_t answer = rgb % SEARCH_ANSWERS, key = SEARCH_ANSWERED | rgb;
+    if (search_answers[answer].key == key) return search_answers[answer].raw;
+    uint32_t colour = mm_new_ptr(6), position = mm_new_ptr(4);
+    int found = 0;
+    searching = 1;
+    if (colour && position) {
+        rgb_to_mac(rgb, colour);
+        WR32(position, 0);
+        for (uint32_t proc = first; proc && deref(proc) && !found;) {
+            uint32_t next = RD32(deref(proc) + SPROC_NEXT);
+            found = (int)guest_call(RD32(deref(proc) + SPROC_PROC), 'B', "LL", colour, position);
+            proc = next;
+        }
+    }
+    searching = 0;
+    uint32_t raw = found ? RD32(position) & ((1u << s->depth) - 1)
+                         : qd_rgb_to_raw(s->depth, s->ctab, colour ? rgb_from_mac(colour) : rgb);
+    if (colour) mm_dispose_ptr(colour);
+    if (position) mm_dispose_ptr(position);
+    search_answers[answer].key = key;
+    search_answers[answer].raw = raw;
+    return raw;
+}
+
 static uint32_t rgb_to_raw(const Surface *s, uint32_t rgb) {
+    uint32_t gd = s->depth <= 8 && !searching ? deref(g_cur_gdevice_h) : 0;
+    uint32_t first = gd ? RD32(gd + GD_SEARCH_PROCS) : 0;
+    if (first && gdevice_ctab(g_cur_gdevice_h) == s->ctab) return search_colour(s, first, rgb & 0xFFFFFF);
     return qd_rgb_to_raw(s->depth, s->ctab, rgb);
 }
 
@@ -860,6 +916,7 @@ void qd_on_display_mode_changed(void) {
     if (n_gdevices && gdevices[0].gdh == g_main_gdevice_h) {
         gdevices[0].pm = g_screen_pixmap_h;
         gdevices[0].ctab_owned = g_device_ctab_h;
+        memset(gdevices[0].reserved, 0, sizeof gdevices[0].reserved);
     }
     qd_write_screen_bits(qd_globals());
     fill_display_pages(0x808080);
@@ -958,6 +1015,7 @@ static void ctx_defaults(DrawCtx *c, uint32_t port, int basic) {
 }
 
 void ctx_from_port(DrawCtx *c, uint32_t port) {
+    forget_search_answers();
     c->s = port_surface(port);
     hr_init(&c->clip);
     HRgn t;
@@ -4644,6 +4702,7 @@ static void offscreen_set_layout(GdInfo *gi, int width, int height, int depth, u
     gi->pixels = pixels;
     gi->pm = pm;
     gi->ctab_owned = ct;
+    memset(gi->reserved, 0, sizeof gi->reserved);
     write_pixmap(deref(pm), pixels, display_pixmap_row_bytes(width, depth), mkrect(0, 0, height, width), depth, ct);
     Surface s = {pixels, display_pixmap_row_bytes(width, depth), depth, mkrect(0, 0, height, width), ct};
     for (int y = 0; y < height; y++)
@@ -4830,6 +4889,10 @@ void qd_dispose_gdevice(uint32_t gdh) {
             uint32_t pm = RD32(gd + 22);
             if (pm && mm_is_handle(pm)) mm_dispose_handle(pm);
         }
+    }
+    for (uint32_t gd = deref(gdh), record; gd && (record = RD32(gd + GD_SEARCH_PROCS)) && deref(record);) {
+        WR32(gd + GD_SEARCH_PROCS, RD32(deref(record) + SPROC_NEXT));
+        mm_dispose_handle(record);
     }
     if (g_cur_gdevice_h == gdh) g_cur_gdevice_h = g_main_gdevice_h;
     if (mm_is_handle(gdh)) mm_dispose_handle(gdh);
@@ -5764,6 +5827,7 @@ void t_SetCPixel(uint32_t op) {
     uint32_t port = cur_port_checked();
     Surface s = port_surface(port);
     uint32_t rgb = cpix ? rgb_from_mac(cpix) : 0;
+    forget_search_answers();
     if (surf_inside(&s, h, v)) surf_put_raw(&s, h - s.bounds.left, v - s.bounds.top, rgb_to_raw(&s, rgb));
     wm_note_draw(port);
 }
@@ -5855,11 +5919,53 @@ void t_Color2Index(uint32_t op) {
     uint32_t cp = pop_l();
     Surface s = port_surface(cur_port_checked());
     uint32_t rgb = cp ? rgb_from_mac(cp) : 0;
+    forget_search_answers();
     ret_l(rgb_to_raw(&s, rgb));
 }
-void t_AddSearch(uint32_t op) { (void)op; pop_l(); }
-void t_DelSearch(uint32_t op) { (void)op; pop_l(); }
-void t_ReserveEntry(uint32_t op) { (void)op; pop_w(); pop_w(); }
+
+void t_AddSearch(uint32_t op) {
+    (void)op;
+    uint32_t proc = pop_l();
+    qd_init_screen();
+    uint32_t record = mm_new_handle(SPROC_SIZE), gd = deref(g_cur_gdevice_h);
+    if (!record || !gd) return;
+    WR32(deref(record) + SPROC_NEXT, RD32(gd + GD_SEARCH_PROCS));
+    WR32(deref(record) + SPROC_PROC, proc);
+    WR32(gd + GD_SEARCH_PROCS, record);
+}
+
+void t_DelSearch(uint32_t op) {
+    (void)op;
+    uint32_t proc = pop_l();
+    qd_init_screen();
+    uint32_t gd = deref(g_cur_gdevice_h);
+    if (!gd) return;
+    uint32_t link = gd + GD_SEARCH_PROCS;
+    for (uint32_t record; (record = RD32(link)) && deref(record); link = deref(record) + SPROC_NEXT) {
+        if (RD32(deref(record) + SPROC_PROC) != proc) continue;
+        WR32(link, RD32(deref(record) + SPROC_NEXT));
+        mm_dispose_handle(record);
+        return;
+    }
+}
+
+void t_ReserveEntry(uint32_t op) {
+    (void)op;
+    int reserve = pop_bool(), index = pop_w();
+    qd_init_screen();
+    uint32_t ct = gdevice_ctab(g_cur_gdevice_h), table = deref(ct);
+    GdInfo *gi = gdinfo(g_cur_gdevice_h);
+    if (!gi || !table || index < 0 || index > RD16(table + 6) || index > 255) {
+        WR16(LM_QDErr, (uint16_t)cRangeErr);
+        return;
+    }
+    if (reserve && gi->reserved[index]) {
+        WR16(LM_QDErr, (uint16_t)cProtectErr);
+        return;
+    }
+    gi->reserved[index] = (uint8_t)reserve;
+    qd_ctab_changed(ct);
+}
 void t_ProtectEntry(uint32_t op) { (void)op; pop_w(); pop_w(); }
 void t_Index2Color(uint32_t op) {
     (void)op;
@@ -5901,8 +6007,6 @@ void t_RealColor(uint32_t op) {
     }
     ret_bool(found);
 }
-#define cMatchErr (-150)
-#define cTempMemErr (-151)
 void t_MakeITable(uint32_t op) {
     (void)op;
     int res = pop_w();

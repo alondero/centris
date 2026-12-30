@@ -441,7 +441,6 @@
 /* SndPlayDoubleBuffer */
 /* SndSetSysBeepState */
 /* SndSoundManagerVersion */
-/* SndStartFilePlay: refused, but cleanly */
 /* StandardGetFile(fileFilter, numTypes, typeList, reply) */
 /* StandardPutFile */
 /* StandardPutFile(prompt, defaultName, reply) */
