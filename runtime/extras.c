@@ -457,10 +457,6 @@ void t_MovePortTo(uint32_t op) {
     (void)op;
     int16_t v = pop_w(), h = pop_w();
     uint32_t port = qd_port();
-    if (wm_is_window(port)) {
-        wm_move_window_to(port, h, v);
-        return;
-    }
     Rect pr = rd_rect(port + PORT_RECT);
     uint32_t bm = port_is_color(port) ? deref(RD32(port + CPORT_PIXMAP)) : port + 2;
     Rect b = rd_rect(bm + 6);

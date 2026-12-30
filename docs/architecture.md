@@ -203,6 +203,9 @@ The runtime has one default for each policy and lets a game override it. In orde
 
 3. **A change to the runtime**, when the behaviour is simply what a real Mac did.
 
+A program that relied on `MovePortTo` moving a window, which it does not do on a Mac, gets that back by
+registering its own handler for trap `0xA877` that calls `wm_move_window_to`.
+
 A new `if (game == …)` in the runtime is never the answer; add a hook instead.
 
 ## State kept in guest memory
