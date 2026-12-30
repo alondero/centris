@@ -107,6 +107,7 @@ GuestState *guest_state_save(void) {
 
 void guest_state_restore(GuestState *s) {
     ppc = s->ppc;
+    ppc.reserved = 0;
     cpu = s->cpu;
     s->used = 0;
 }

@@ -12,6 +12,7 @@ typedef struct PPC {
     uint32_t xer_bc;      /* XER[25:31] byte count for lswx/stswx */
     uint32_t fpscr;
     uint32_t sr[16];      /* segment registers for mfsr/mtsr/mfsrin/mtsrin */
+    uint32_t reserved, reserved_at;
 } PPC;
 
 extern PPC ppc;
@@ -190,13 +191,49 @@ static inline uint32_t ppc_cntlzw(uint32_t v) {
     while (!(v & 0x80000000u)) { v <<= 1; n++; }
     return n;
 }
+static inline uint32_t ppc_signed_quotient(uint32_t a, uint32_t b) {
+    return b == 0xFFFFFFFFu ? 0u - a : (uint32_t)((int32_t)a / (int32_t)b);
+}
 static inline uint32_t ppc_divw(uint32_t a, uint32_t b, uint32_t pc) {
     if (b == 0) rt_fatal_at(pc, "PPC divide by zero");
-    return (uint32_t)((int32_t)a / (int32_t)b);
+    return ppc_signed_quotient(a, b);
 }
 static inline uint32_t ppc_divwu(uint32_t a, uint32_t b, uint32_t pc) {
     if (b == 0) rt_fatal_at(pc, "PPC divide by zero");
     return a / b;
+}
+
+static inline void ppc_set_overflow(int overflow) {
+    ppc.xer_ov = overflow != 0;
+    ppc.xer_so |= ppc.xer_ov;
+}
+static inline void ppc_set_add_overflow(uint32_t a, uint32_t b, uint32_t sum) {
+    ppc_set_overflow((int32_t)((a ^ sum) & (b ^ sum)) < 0);
+}
+static inline uint32_t ppc_mullwo(uint32_t a, uint32_t b) {
+    int64_t product = (int64_t)(int32_t)a * (int32_t)b;
+    ppc_set_overflow(product != (int32_t)product);
+    return (uint32_t)product;
+}
+static inline uint32_t ppc_divwo(uint32_t a, uint32_t b) {
+    ppc_set_overflow(b == 0 || (a == 0x80000000u && b == 0xFFFFFFFFu));
+    return b ? ppc_signed_quotient(a, b) : 0u;
+}
+static inline uint32_t ppc_divwuo(uint32_t a, uint32_t b) {
+    ppc_set_overflow(b == 0);
+    return b ? a / b : 0u;
+}
+
+static inline uint32_t ppc_lwarx(uint32_t ea) {
+    ppc.reserved = 1;
+    ppc.reserved_at = ea;
+    return RD32(ea);
+}
+static inline void ppc_stwcx(uint32_t ea, uint32_t v) {
+    int stores = ppc.reserved && ppc.reserved_at == ea;
+    ppc.reserved = 0;
+    if (stores) WR32(ea, v);
+    ppc.cr[0] = (stores ? 2u : 0u) | ppc.xer_so;
 }
 
 static inline double ppc_fd(int i) { double d; memcpy(&d, &ppc.f[i], 8); return d; }
