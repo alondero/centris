@@ -575,6 +575,46 @@ static void test_popup_menu_select(void)
     mm_dispose_ptr(title);
 }
 
+static void test_popup_without_its_definition(void) {
+    enum { MENU_ID = 0x0124, EMPTY_MENU_ID = 0x0125, MDEF_ID = 77, MENU_PROC = 6 };
+    const char *dir = getenv("TEMP");
+    if (!dir || !*dir) dir = getenv("TMPDIR");
+    if (!dir || !*dir) dir = ".";
+    char script[512];
+    snprintf(script, sizeof script, "%s/centris_popup_mdef_%d.txt", dir, RT_CPU_PPC);
+
+    uint32_t title = mm_new_ptr(32), items = mm_new_ptr(128), mdef = mm_new_handle(16);
+    c_to_pstr("Popup", title);
+    c_to_pstr("Alpha;Beta;Gamma", items);
+    call_trap(0xA9AB, 'V', "LLWL", mdef, FOURCC('M', 'D', 'E', 'F'), MDEF_ID, title);
+    uint32_t menu = call_trap(0xA931, 'L', "WL", MENU_ID, title);
+    call_trap(0xA933, 'V', "LL", menu, items);
+    WR32(deref(menu) + MENU_PROC, mdef);
+    CHECK(write_popup_script(script));
+    script_load(script);
+    CHECK_EQ(call_trap(0xA80B, 'L', "LWWW", menu, 100, 100, 1), (uint32_t)MENU_ID << 16 | 3u);
+    plat_flush_events();
+
+    uint32_t empty = call_trap(0xA931, 'L', "WL", EMPTY_MENU_ID, title);
+    WR32(deref(empty) + MENU_PROC, mdef);
+    CHECK(write_popup_script(script));
+    script_load(script);
+    uint32_t before = plat_ticks();
+    CHECK_EQ(call_trap(0xA80B, 'L', "LWWW", empty, 100, 100, 1), 0);
+    CHECK_EQ(plat_ticks(), before);
+    FILE *nothing = fopen(script, "w");
+    CHECK(nothing != NULL);
+    if (nothing) fclose(nothing);
+    script_load(script);
+    plat_flush_events();
+
+    remove(script);
+    call_trap(0xA932, 'V', "L", menu);
+    call_trap(0xA932, 'V', "L", empty);
+    mm_dispose_ptr(items);
+    mm_dispose_ptr(title);
+}
+
 static void test_panel_rule(void) {
     CHECK_EQ(wm_borderless_panel(2, 0, ""), 1);
     CHECK_EQ(wm_borderless_panel(2, 0, NULL), 1);
@@ -1472,6 +1512,7 @@ int main(void) {
     test_window_template_and_default_palettes();
     test_watch_pixel();
     test_popup_menu_select();
+    test_popup_without_its_definition();
     test_menu_bar_strip();
     test_menu_bar_keeps_ports();
     test_menu_bar_keeps_window_content();
