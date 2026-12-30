@@ -47,3 +47,4 @@ it to this table. When a decision is reversed, rewrite the point in the same cha
 | [0037](0037-update-programs-to-tested-versions-of-centris.md) | Update programs to tested versions of centris |
 | [0038](0038-follow-the-fragment-rules-for-weak-imports-and-routines.md) | Follow the fragment rules for weak imports and initialisation |
 | [0039](0039-recompile-fragments-that-a-program-loads-from-memory.md) | Recompile fragments that a program loads from memory |
+| [0041](0041-play-sampled-sound-in-every-uncompressed-format.md) | Play sampled sound in every uncompressed format |
