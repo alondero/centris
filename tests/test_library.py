@@ -465,6 +465,51 @@ class FormatTest(unittest.TestCase):
                 self.assertEqual([f.path for f in archive.unpack(direct)], ["Game"])
                 self.assertEqual([f.path for f in archive.unpack(tmp)], ["game.iso:Game"])
 
+    def test_raw_cd_sectors_unpack_up_to_the_first_audio_track(self):
+        import machfs
+
+        volume = machfs.Volume()
+        volume.name = "Test Disc"
+        volume["Game"] = machfs.File()
+        volume["Game"].data = b"level data " * 500
+        hfs = volume.write(size=400 * 1024, desktopdb=False, bootable=False)
+        entry = b"PM\0\0" + struct.pack(">III", 1, 4, len(hfs) // 512) + bytes(32) + b"Apple_HFS".ljust(32, b"\0")
+        cooked = (b"ER".ljust(512, b"\0") + entry).ljust(2048, b"\0") + hfs
+        audio = b"\x12\x34" * (archive.RAW_SECTOR_SIZE // 2) * 3
+        for mode, start in archive.RAW_SECTOR_DATA_AT.items():
+            head = (archive.RAW_SECTOR_SYNC + bytes((0, 2, 0, mode))).ljust(start, b"\0")
+            raw = b"".join((head + cooked[at:at + 2048]).ljust(archive.RAW_SECTOR_SIZE, b"\xaa")
+                           for at in range(0, len(cooked), 2048))
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                direct = os.path.join(tmp, "track.bin")
+                with open(direct, "wb") as f:
+                    f.write(raw + audio)
+                self.assertEqual([(f.path, f.data) for f in archive.unpack(direct)], [("Game", b"level data " * 500)])
+
+    def test_containers_open_at_any_depth_and_stay_files_when_unreadable(self):
+        import io
+        import zipfile
+
+        import machfs
+
+        def disk(name, data):
+            volume = machfs.Volume()
+            volume.name = "Test"
+            volume[name] = machfs.File()
+            volume[name].data = data
+            return volume.write(size=400 * 1024, desktopdb=False, bootable=False)
+
+        packed = io.BytesIO()
+        with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("inner.img", disk("Game", b"found"))
+        broken = b"SIT!" + bytes(6) + b"rLau" + b"not an archive"
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, data in (("outer.img", disk("files.zip", packed.getvalue())), ("broken.sit", broken)):
+                with open(os.path.join(tmp, name), "wb") as f:
+                    f.write(data)
+            self.assertEqual({f.path: f.data for f in archive.unpack(tmp)},
+                             {"outer.img:files.zip:inner.img:Game": b"found", "broken.sit": broken})
+
     def test_segmented_stuffit_archives_are_joined(self):
         whole = b"SIT!" + struct.pack(">HI", 1, 40) + b"rLau" + bytes(range(26))
 

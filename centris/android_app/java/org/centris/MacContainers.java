@@ -33,6 +33,8 @@ final class MacContainers {
     private static final String STUFFIT5_NAME = "StuffIt (c)1997-";
     private static final int INSTALLER_SEGMENT = 0x21CF, NEWER_INSTALLER_SEGMENT = 0x41A7, SEGMENT_HEADER = 100;
     private static final String MISSING_DISK = "a disk of the installer is missing";
+    private static final int RAW_SECTOR = 2352, RAW_SECTOR_MODE = 15, SECTOR_DATA = 2048;
+    private static final byte[] RAW_SECTOR_SYNC = {0, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 0};
     private static final int CATALOG_FILE = 4, FILE_RECORD = 2, EXTENTS_PER_RECORD = 3, RESOURCE_FORK = 0xFF;
 
     private final Finder finder;
@@ -108,7 +110,8 @@ final class MacContainers {
 
     private void visit(ByteBuffer data, int nesting) {
         try {
-            if (isStuffIt(data)) readStuffIt(data, nesting);
+            if (isRawSector(data, 0)) visit(cookedSectors(data), nesting);
+            else if (isStuffIt(data)) readStuffIt(data, nesting);
             else if (isStuffIt5(data)) readStuffIt5(data, nesting);
             else if (isHfs(data, 0)) readHfs(data, nesting);
             else if (isDiskCopy(data)) visit(slice(data, 84, data.getInt(64)), nesting);
@@ -161,7 +164,7 @@ final class MacContainers {
     }
 
     private static boolean isContainer(ByteBuffer head, long size) {
-        return isStuffIt(head) || isStuffIt5(head) || isHfs(head, 0) || isDiskCopy(head) || isPartitioned(head) || isMacBinary(head, size)
+        return isRawSector(head, 0) || isStuffIt(head) || isStuffIt5(head) || isHfs(head, 0) || isDiskCopy(head) || isPartitioned(head) || isMacBinary(head, size)
                 || isSegment(head);
     }
 
@@ -296,6 +299,28 @@ final class MacContainers {
 
     private static boolean isDiskCopy(ByteBuffer data) {
         return data.limit() > 84 && u16(data, 82) == 0x0100 && u8(data, 0) < 64;
+    }
+
+    private static boolean isRawSector(ByteBuffer data, int at) {
+        if (data.limit() <= at + RAW_SECTOR_MODE || rawDataStart(data, at) < 0) return false;
+        for (int i = 0; i < RAW_SECTOR_SYNC.length; i++) if (data.get(at + i) != RAW_SECTOR_SYNC[i]) return false;
+        return true;
+    }
+
+    private static int rawDataStart(ByteBuffer data, int at) {
+        int mode = u8(data, at + RAW_SECTOR_MODE);
+        return mode == 1 ? 16 : mode == 2 ? 24 : -1;
+    }
+
+    private static ByteBuffer cookedSectors(ByteBuffer data) throws IOException {
+        int sectors = 0;
+        while ((sectors + 1) * (long) RAW_SECTOR <= data.limit() && isRawSector(data, sectors * RAW_SECTOR)) sectors++;
+        byte[] out = new byte[sectors * SECTOR_DATA];
+        for (int i = 0; i < sectors; i++) {
+            int at = i * RAW_SECTOR;
+            slice(data, at + rawDataStart(data, at), SECTOR_DATA).get(out, i * SECTOR_DATA, SECTOR_DATA);
+        }
+        return ByteBuffer.wrap(out);
     }
 
     private static boolean isPartitioned(ByteBuffer data) {
