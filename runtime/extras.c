@@ -1045,9 +1045,6 @@ static void t_FindDialogItem(uint32_t op) {
     }
     ret_w((uint16_t)found);
 }
-#define TE_VIEW 8
-extern void t_TENew(uint32_t op);
-static void t_TEStylNew(uint32_t op) { t_TENew(op); }
 
 #define Q_HEAD 2
 #define Q_TAIL 6
@@ -1329,7 +1326,6 @@ void extras_register(void) {
     TB(0xA8D0, t_UnpackBits);
     TB(0xA8B5, t_TextDispatch);
     TB(0xA984, t_FindDialogItem);
-    TB(0xA83E, t_TEStylNew);
     TB(0xA96E, t_Dequeue);
     TB(0xA96F, t_Enqueue);
     TB(0xA9F9, t_InfoScrap);

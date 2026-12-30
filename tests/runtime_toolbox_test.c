@@ -485,6 +485,217 @@ static void test_text_edit(void) {
     call_trap(0xA914, 'V', "L", w);
 }
 
+enum { DO_FONT = 1, DO_FACE = 2, DO_SIZE = 4, DO_ALL = 15, ADD_SIZE = 16, DO_TOGGLE = 32 };
+enum { GENEVA = 3, ITALIC = 2, TE_STYLES = 74, TE_TEXT_SIZE = 80, STYLE_RUNS = 0, STYLE_COUNT = 2, FIRST_RUN = 20 };
+enum { RED_COLOUR = 0xFFFF0000u };
+
+static uint32_t text_style(int font, int face, int size, uint32_t red_green) {
+    static uint32_t style;
+    if (!style) style = mm_new_ptr(12);
+    memset(mem + style, 0, 12);
+    WR16(style, (uint32_t)font);
+    WR8(style + 2, (uint32_t)face);
+    WR16(style + 4, (uint32_t)size);
+    WR32(style + 6, red_green);
+    return style;
+}
+
+static uint32_t styled_text(const char *text) {
+    uint32_t box = mm_new_ptr(8);
+    wr_rect(box, mkrect(0, 0, 150, 250));
+    uint32_t te = call_trap(0xA83E, 'L', "LL", box, box), bytes = pstring(text) + 1;
+    call_trap(0xA9CF, 'V', "LLL", bytes, (uint32_t)strlen(text), te);
+    mm_dispose_ptr(box);
+    return te;
+}
+
+static void select_text(uint32_t te, int from, int to) { call_trap(0xA9D1, 'V', "LLL", from, to, te); }
+static void set_style(uint32_t te, int mode, uint32_t style) { call_trap(0xA83D, 'V', "WLBLW", mode, style, 1, te, 1); }
+
+static uint32_t style_of(uint32_t te, int offset) {
+    static uint32_t style, height, ascent;
+    if (!style) { style = mm_new_ptr(12); height = mm_new_ptr(2); ascent = mm_new_ptr(2); }
+    call_trap(0xA83D, 'V', "WLLLLW", offset, style, height, ascent, te, 3);
+    return style;
+}
+
+static int face_of(uint32_t te, int offset) { return (int)RD8(style_of(te, offset) + 2); }
+static int size_of(uint32_t te, int offset) { return (int)RD16(style_of(te, offset) + 4); }
+static uint32_t style_record(uint32_t te) { return deref(call_trap(0xA83D, 'L', "LW", te, 4)); }
+static int run_count(uint32_t te) { return (int)RD16(style_record(te) + STYLE_RUNS); }
+static int run_start(uint32_t te, int run) { return (int)RD16(style_record(te) + FIRST_RUN + 4 * (uint32_t)run); }
+static int text_height(uint32_t te, int from, int to) { return (int)call_trap(0xA83D, 'L', "LLLW", to, from, te, 9); }
+
+static void test_styled_text_keeps_a_style_per_run(void) {
+    uint32_t w = test_window(), te = styled_text("one two three");
+    CHECK_EQ(RD16(deref(te) + TE_TEXT_SIZE), 0xFFFF);
+    CHECK_EQ(RD16(deref(te) + TE_LINE_HEIGHT), 0xFFFF);
+    CHECK_EQ(call_trap(0xA83D, 'L', "LW", te, 4), RD32(deref(te) + TE_STYLES));
+    CHECK_EQ(run_count(te), 1);
+    CHECK_EQ(run_start(te, 1), 14);
+
+    int plain = text_height(te, 0, 1), end = (int)(point_of(te, 13) & 0xFFFF);
+    select_text(te, 4, 7);
+    set_style(te, DO_ALL, text_style(GENEVA, BOLD, 24, RED_COLOUR));
+    CHECK_EQ(run_count(te), 3);
+    CHECK_EQ(RD16(style_record(te) + STYLE_COUNT), 2);
+    CHECK_EQ(run_start(te, 1), 4);
+    CHECK_EQ(run_start(te, 2), 7);
+    CHECK_EQ(face_of(te, 3), 0);
+    CHECK_EQ(face_of(te, 4), BOLD);
+    CHECK_EQ(size_of(te, 6), 24);
+    CHECK_EQ(RD32(style_of(te, 6) + 6), RED_COLOUR);
+    CHECK_EQ(face_of(te, 7), 0);
+    CHECK_EQ(call_trap(0xA83D, 'L', "LLLW", 0, 13, te, 13), 3);
+    CHECK_EQ(call_trap(0xA83D, 'L', "LLLW", 4, 7, te, 13), 1);
+    CHECK(text_height(te, 0, 1) > plain);
+    CHECK((int)(point_of(te, 13) & 0xFFFF) > end);
+    CHECK_EQ(call_trap(0xA83C, 'W', "LL", (uint32_t)(plain + 2) << 16 | (point_of(te, 7) & 0xFFFF), te), 7);
+
+    call_trap(0xA9D7, 'V', "L", te);
+    CHECK_EQ(run_count(te), 1);
+    CHECK_EQ(run_start(te, 1), 11);
+    CHECK_EQ(text_height(te, 0, 1), plain);
+    call_trap(0xA9CD, 'V', "L", te);
+    call_trap(0xA914, 'V', "L", w);
+}
+
+static void test_styles_follow_typing(void) {
+    uint32_t w = test_window(), te = styled_text("ab");
+    select_text(te, 1, 2);
+    set_style(te, DO_FACE, text_style(0, BOLD, 0, 0));
+    select_text(te, 2, 2);
+    call_trap(0xA9DC, 'V', "WL", 'c', te);
+    CHECK_EQ(face_of(te, 2), BOLD);
+    select_text(te, 1, 1);
+    call_trap(0xA9DC, 'V', "WL", 'x', te);
+    CHECK_EQ(face_of(te, 1), 0);
+    CHECK_EQ(face_of(te, 2), BOLD);
+    set_style(te, DO_FACE, text_style(0, ITALIC, 0, 0));
+    CHECK_EQ(face_of(te, 1), 0);
+    call_trap(0xA9DC, 'V', "WL", 'y', te);
+    call_trap(0xA9DC, 'V', "WL", 'z', te);
+    CHECK_EQ(face_of(te, 1), 0);
+    CHECK_EQ(face_of(te, 2), ITALIC);
+    CHECK_EQ(face_of(te, 3), ITALIC);
+    CHECK_EQ(face_of(te, 4), BOLD);
+    select_text(te, 0, 1);
+    set_style(te, DO_FACE, text_style(0, ITALIC, 0, 0));
+    select_text(te, 1, 1);
+    set_style(te, DO_FACE, text_style(0, BOLD, 0, 0));
+    select_text(te, 0, 0);
+    select_text(te, 1, 1);
+    call_trap(0xA9DC, 'V', "WL", 'q', te);
+    CHECK_EQ(face_of(te, 1), ITALIC);
+    call_trap(0xA9CD, 'V', "L", te);
+    call_trap(0xA914, 'V', "L", w);
+}
+
+static void test_style_changes(void) {
+    uint32_t w = test_window(), te = styled_text("abcdef"), mode = mm_new_ptr(2), shared = mm_new_ptr(12), old = mm_new_ptr(12);
+    int size = size_of(te, 0);
+    select_text(te, 0, 3);
+    set_style(te, DO_FACE, text_style(0, BOLD | ITALIC, 0, 0));
+    select_text(te, 2, 6);
+    set_style(te, DO_FACE | DO_TOGGLE, text_style(0, BOLD, 0, 0));
+    CHECK_EQ(face_of(te, 2), BOLD | ITALIC);
+    CHECK_EQ(face_of(te, 5), BOLD);
+    set_style(te, DO_FACE | DO_TOGGLE, text_style(0, BOLD, 0, 0));
+    CHECK_EQ(face_of(te, 2), ITALIC);
+    CHECK_EQ(face_of(te, 5), 0);
+    set_style(te, ADD_SIZE, text_style(0, 0, 3, 0));
+    CHECK_EQ(size_of(te, 1), size);
+    CHECK_EQ(size_of(te, 2), size + 3);
+
+    select_text(te, 0, 3);
+    WR16(mode, DO_FACE | DO_SIZE | DO_FONT);
+    CHECK_EQ(call_trap(0xA83D, 'B', "LLLW", mode, shared, te, 10), 0);
+    CHECK_EQ(RD16(mode), DO_FACE | DO_FONT);
+    CHECK_EQ(RD8(shared + 2), ITALIC);
+    WR16(mode, DO_FONT);
+    CHECK_EQ(call_trap(0xA83D, 'B', "LLLW", mode, shared, te, 10), 1);
+
+    memcpy(mem + old, mem + text_style(0, 0, size + 3, 0), 12);
+    select_text(te, 0, 6);
+    call_trap(0xA83D, 'V', "WLLBLW", DO_SIZE, old, text_style(0, 0, 9, 0), 1, te, 2);
+    CHECK_EQ(size_of(te, 1), size);
+    CHECK_EQ(size_of(te, 2), 9);
+    CHECK_EQ(size_of(te, 5), 9);
+    call_trap(0xA9CD, 'V', "L", te);
+    call_trap(0xA914, 'V', "L", w);
+}
+
+static void test_styles_travel_with_text(void) {
+    uint32_t w = test_window(), from = styled_text("plainBOLD"), to = styled_text("[]");
+    select_text(from, 5, 9);
+    set_style(from, DO_FACE, text_style(0, BOLD, 0, 0));
+    select_text(from, 3, 7);
+    uint32_t scrap = call_trap(0xA83D, 'L', "LW", from, 6);
+    CHECK_EQ(RD16(deref(scrap)), 2);
+    CHECK_EQ(RD32(deref(scrap) + 2 + 20), 2);
+    CHECK_EQ(RD8(deref(scrap) + 2 + 20 + 10), BOLD);
+
+    select_text(to, 1, 1);
+    call_trap(0xA83D, 'V', "LLLLW", pstring("inBO") + 1, 4, scrap, to, 7);
+    CHECK_EQ(face_of(to, 2), 0);
+    CHECK_EQ(face_of(to, 3), BOLD);
+    CHECK_EQ(face_of(to, 4), BOLD);
+    CHECK_EQ(face_of(to, 5), 0);
+    CHECK_EQ(run_count(to), 3);
+
+    call_trap(0xA9D5, 'V', "L", from);
+    select_text(to, 0, 6);
+    call_trap(0xA83D, 'V', "LW", to, 0);
+    CHECK_EQ(mm_handle_size(call_trap(0xA9CB, 'L', "L", to)), 4);
+    CHECK_EQ(face_of(to, 1), 0);
+    CHECK_EQ(face_of(to, 2), BOLD);
+    select_text(to, 4, 4);
+    call_trap(0xA9DB, 'V', "L", to);
+    CHECK_EQ(mm_handle_size(call_trap(0xA9CB, 'L', "L", to)), 8);
+    CHECK_EQ(face_of(to, 4), BOLD);
+
+    uint32_t third = styled_text("abcdefgh");
+    call_trap(0xA83D, 'V', "LLLBLW", 2, 6, scrap, 1, third, 11);
+    CHECK_EQ(face_of(third, 3), 0);
+    CHECK_EQ(face_of(third, 4), BOLD);
+    CHECK_EQ(face_of(third, 5), BOLD);
+    CHECK_EQ(face_of(third, 6), 0);
+    call_trap(0xA9CD, 'V', "L", third);
+    call_trap(0xA9CD, 'V', "L", to);
+    call_trap(0xA9CD, 'V', "L", from);
+    call_trap(0xA914, 'V', "L", w);
+}
+
+static int dark_in(uint32_t w, Rect r);
+static int red_in(uint32_t w, Rect r) {
+    Point o = port_origin(w);
+    int n = 0;
+    for (int y = r.top; y < r.bottom; y++)
+        for (int x = r.left; x < r.right; x++) {
+            uint32_t rgb = wm_screen_pixel(x - o.h, y - o.v);
+            n += (rgb >> 16 & 0xFF) > 0xC0 && (rgb >> 8 & 0xFF) < 0x40 && (rgb & 0xFF) < 0x40;
+        }
+    return n;
+}
+
+static void test_styled_text_is_drawn_in_its_styles(void) {
+    uint32_t w = test_window(), te = styled_text("MMMM\rMMMM"), r = mm_new_ptr(8);
+    select_text(te, 5, 9);
+    set_style(te, DO_ALL, text_style(GENEVA, 0, 24, RED_COLOUR));
+    select_text(te, 0, 0);
+    wr_rect(r, mkrect(0, 0, 150, 250));
+    call_trap(0xA9D3, 'V', "LL", r, te);
+    int first = text_height(te, 0, 1), second = text_height(te, 1, 2);
+    CHECK(second > first);
+    CHECK(dark_in(w, mkrect(0, 0, first, 250)) > 0);
+    CHECK_EQ(red_in(w, mkrect(0, 0, first, 250)), 0);
+    CHECK(red_in(w, mkrect(first, 0, first + second, 250)) > 0);
+    CHECK_EQ(point_of(te, 5) & 0xFFFF, 0);
+    CHECK((int)(point_of(te, 5) >> 16) > first);
+    call_trap(0xA9CD, 'V', "L", te);
+    call_trap(0xA914, 'V', "L", w);
+}
+
 static void test_menu_items(void) {
     uint32_t menu = call_trap(0xA931, 'L', "WL", 128, pstring("M")), out = mm_new_ptr(2);
     call_trap(0xA933, 'V', "LL", menu, pstring("One;Two"));
@@ -790,6 +1001,11 @@ int main(int argc, char **argv) {
     test_text_measures();
     test_width_table();
     test_text_edit();
+    test_styled_text_keeps_a_style_per_run();
+    test_styles_follow_typing();
+    test_style_changes();
+    test_styles_travel_with_text();
+    test_styled_text_is_drawn_in_its_styles();
     test_menu_items();
     test_dialogs();
     test_drawing_helpers();

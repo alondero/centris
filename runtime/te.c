@@ -1,4 +1,5 @@
-#include "wm.h"
+#include <limits.h>
+#include "te_style.h"
 
 #define TE_DEST 0
 #define TE_VIEW 8
@@ -40,9 +41,54 @@ static int te_len(uint32_t h) { return (int)RD16(tp(h) + TE_LENGTH); }
 static uint32_t te_text(uint32_t h) { return deref(RD32(tp(h) + TE_HTEXT)); }
 static int line_start(uint32_t h, int k) { return (int)RD16(tp(h) + TE_LINESTARTS + 2 * k); }
 
-static int width_of(uint32_t h, uint32_t text, int n) {
-    if (n <= 0) return 0;
-    return text_width(g16(h, TE_TXFONT), g16(h, TE_TXSIZE), RD8(tp(h) + TE_TXFACE), mem + text, n);
+static uint32_t styles_of(uint32_t h) { return g16(h, TE_TXSIZE) < 0 ? RD32(tp(h) + TE_TXFONT) : 0; }
+
+static TextStyle style_in(uint32_t h, int position, int *run_end) {
+    if (styles_of(h)) return style_at(styles_of(h), position, run_end);
+    if (run_end) *run_end = INT_MAX;
+    return (TextStyle){g16(h, TE_TXFONT), (int)RD8(tp(h) + TE_TXFACE), g16(h, TE_TXSIZE), {0}};
+}
+
+static int width_of(uint32_t h, int from, int n) {
+    int width = 0;
+    for (int at = from, end; at < from + n; at = end) {
+        TextStyle style = style_in(h, at, &end);
+        if (end > from + n) end = from + n;
+        width += text_width(style.font, style.size, style.face, mem + te_text(h) + at, end - at);
+    }
+    return width;
+}
+
+static LineMetrics metrics_of(uint32_t h, int line) {
+    LineMetrics m = {g16(h, TE_LINEH), g16(h, TE_ASCENT)};
+    if (!styles_of(h) || (m.height >= 0 && m.ascent >= 0)) return m;
+    LineMetrics own = line_metrics(styles_of(h), line);
+    return (LineMetrics){m.height < 0 ? own.height : m.height, m.ascent < 0 ? own.ascent : m.ascent};
+}
+
+static int lines_height(uint32_t h, int from, int to) {
+    if (g16(h, TE_LINEH) >= 0) return (to - from) * g16(h, TE_LINEH);
+    int height = 0;
+    for (int k = from; k < to; k++) height += metrics_of(h, k).height;
+    return height;
+}
+
+static int line_top(uint32_t h, int line) { return rd_rect(tp(h) + TE_DEST).top + lines_height(h, 0, line); }
+
+static void measure_lines(uint32_t h, int lines) {
+    uint32_t styles = styles_of(h);
+    if (!styles) return;
+    line_metrics_resize(styles, lines);
+    for (int k = 0; k <= lines; k++) {
+        int at = line_start(h, k < lines ? k : lines - 1), stop = k < lines ? line_start(h, k + 1) : at;
+        LineMetrics most = {0, 0};
+        do {
+            LineMetrics m = style_metrics(style_at(styles, at, &at));
+            if (m.height > most.height) most.height = m.height;
+            if (m.ascent > most.ascent) most.ascent = m.ascent;
+        } while (at < stop);
+        line_metrics_set(styles, k, most);
+    }
 }
 
 static void ensure_line_capacity(uint32_t h, int nlines) {
@@ -53,6 +99,7 @@ static void ensure_line_capacity(uint32_t h, int nlines) {
 static void calc_text(uint32_t h) {
     int len = (int)mm_handle_size(RD32(tp(h) + TE_HTEXT));
     s16(h, TE_LENGTH, len);
+    if (styles_of(h)) styles_fit(styles_of(h), len);
     int cronly = g16(h, TE_CRONLY) < 0;
     Rect dest = rd_rect(tp(h) + TE_DEST);
     int maxw = dest.right - dest.left;
@@ -64,7 +111,7 @@ static void calc_text(uint32_t h) {
         uint32_t t = te_text(h);
         int j = i, last_space = -1;
         while (j < len && RD8(t + j) != '\r') {
-            if (!cronly && j > i && width_of(h, t + i, j - i + 1) > maxw) break;
+            if (!cronly && j > i && width_of(h, i, j - i + 1) > maxw) break;
             if (RD8(t + j) == ' ') last_space = j;
             j++;
         }
@@ -80,6 +127,7 @@ static void calc_text(uint32_t h) {
     ensure_line_capacity(h, n);
     WR16(tp(h) + TE_LINESTARTS + 2 * n, (uint16_t)len);
     s16(h, TE_NLINES, n);
+    measure_lines(h, n);
 }
 
 static int line_of(uint32_t h, int pos) {
@@ -96,7 +144,7 @@ static int line_left(uint32_t h, int k) {
     int a = line_start(h, k), b = line_start(h, k + 1);
     uint32_t t = te_text(h);
     if (b > a && RD8(t + b - 1) == '\r') b--;
-    int slack = dest.right - dest.left - width_of(h, t + a, b - a);
+    int slack = dest.right - dest.left - width_of(h, a, b - a);
     return dest.left + (just == teCenter ? slack / 2 : slack);
 }
 
@@ -110,8 +158,7 @@ static void prep_ctx(uint32_t h, DrawCtx *c, const Rect *update) {
 static void draw_line(uint32_t h, DrawCtx *c, int k) {
     uint32_t port = RD32(tp(h) + TE_INPORT);
     Rect dest = rd_rect(tp(h) + TE_DEST), view = rd_rect(tp(h) + TE_VIEW);
-    int lh = g16(h, TE_LINEH), asc = g16(h, TE_ASCENT);
-    int top = dest.top + k * lh;
+    int lh = metrics_of(h, k).height, top = line_top(h, k), baseline = top + metrics_of(h, k).ascent;
     Rect lr = mkrect(top, view.left < dest.left ? view.left : dest.left, top + lh,
                      view.right > dest.right ? view.right : dest.right);
     Pat bk = port_bk_pat(port);
@@ -123,19 +170,21 @@ static void draw_line(uint32_t h, DrawCtx *c, int k) {
     uint32_t t = te_text(h);
     int e = b;
     if (e > a && RD8(t + e - 1) == '\r') e--;
-    int font = g16(h, TE_TXFONT), size = g16(h, TE_TXSIZE), face = RD8(tp(h) + TE_TXFACE);
-    int mode = g16(h, TE_TXMODE);
-    if (e > a) {
+    for (int at = a, end; at < e; at = end) {
+        TextStyle style = style_in(h, at, &end);
         uint8_t buf[1024];
-        int len = e - a < (int)sizeof buf ? e - a : (int)sizeof buf;
-        memcpy(buf, mem + t + a, len);
-        ctx_draw_text(c, line_left(h, k), top + asc, buf, len, font, size, face, mode);
+        if (end > e) end = e;
+        if (end - at > (int)sizeof buf) end = at + (int)sizeof buf;
+        memcpy(buf, mem + te_text(h) + at, (size_t)(end - at));
+        if (styles_of(h)) c->fg = style_rgb(style);
+        ctx_draw_text(c, line_left(h, k) + width_of(h, a, at - a), baseline, buf, end - at, style.font, style.size, style.face,
+                      g16(h, TE_TXMODE));
     }
     int ss = g16(h, TE_SELSTART), se = g16(h, TE_SELEND);
     if (g16(h, TE_ACTIVE) && ss < se && se > a && ss < b) {
         int left = line_left(h, k);
-        int x0 = left + width_of(h, t + a, (ss > a ? ss : a) - a);
-        int x1 = left + width_of(h, t + a, (se < e ? se : e) - a);
+        int x0 = left + width_of(h, a, (ss > a ? ss : a) - a);
+        int x1 = left + width_of(h, a, (se < e ? se : e) - a);
         if (se >= b) x1 = lr.right;
         ctx_invert_rect(c, mkrect(top, x0, top + lh, x1));
     }
@@ -151,9 +200,13 @@ static void draw_lines(uint32_t h, int from, int to, const Rect *update) {
 
 static int visible_lines(uint32_t h) {
     Rect dest = rd_rect(tp(h) + TE_DEST), view = rd_rect(tp(h) + TE_VIEW);
-    int lh = g16(h, TE_LINEH);
-    if (lh <= 0) return 0;
-    return (view.bottom - dest.top + lh - 1) / lh;
+    int line = 0;
+    for (int top = dest.top; top < view.bottom; line++) {
+        int height = metrics_of(h, line).height;
+        if (height <= 0) return g16(h, TE_NLINES);
+        top += height;
+    }
+    return line;
 }
 
 static void te_redraw_all(uint32_t h, const Rect *update) {
@@ -162,7 +215,7 @@ static void te_redraw_all(uint32_t h, const Rect *update) {
     draw_lines(h, 0, last, update);
 }
 
-static void replace_range(uint32_t h, int a, int b, const uint8_t *ins, int n) {
+static void replace_styled(uint32_t h, int a, int b, const uint8_t *ins, int n, const StyleRuns *runs) {
     uint32_t th = RD32(tp(h) + TE_HTEXT);
     int len = (int)mm_handle_size(th);
     if (a < 0) a = 0;
@@ -180,6 +233,11 @@ static void replace_range(uint32_t h, int a, int b, const uint8_t *ins, int n) {
     mm_set_handle_size(th, nlen);
     memcpy(mem + deref(th), tmp, nlen);
     free(tmp);
+    uint32_t styles = styles_of(h);
+    if (styles) {
+        styles_replace(styles, a, b, n, runs, nlen);
+        set_insertion_style(styles, NULL);
+    }
     calc_text(h);
     s16(h, TE_SELSTART, a + n);
     s16(h, TE_SELEND, a + n);
@@ -195,7 +253,16 @@ static void replace_range(uint32_t h, int a, int b, const uint8_t *ins, int n) {
             if (line_start(h, k) != os || line_start(h, k + 1) != oe || (os <= a + n && oe >= a)) last = k;
         }
     }
+    if (styles && last < visible_lines(h)) last = visible_lines(h);
     draw_lines(h, first, last, NULL);
+}
+
+static void replace_range(uint32_t h, int a, int b, const uint8_t *ins, int n) { replace_styled(h, a, b, ins, n, NULL); }
+
+static void move_selection(uint32_t h, int start, int end) {
+    s16(h, TE_SELSTART, start);
+    s16(h, TE_SELEND, end);
+    if (styles_of(h)) set_insertion_style(styles_of(h), NULL);
 }
 
 static void sel_bounds(uint32_t h, int *a, int *b) {
@@ -208,18 +275,16 @@ static void sel_bounds(uint32_t h, int *a, int *b) {
 }
 
 static int pos_from_point(uint32_t h, Point p) {
-    Rect dest = rd_rect(tp(h) + TE_DEST);
-    int lh = g16(h, TE_LINEH), n = g16(h, TE_NLINES);
-    if (n == 0) return 0;
-    int k = lh > 0 ? (p.v - dest.top) / lh : 0;
-    if (k < 0) return 0;
+    int n = g16(h, TE_NLINES), k = 0, bottom = line_top(h, 0);
+    if (n == 0 || p.v < bottom) return 0;
+    while (k < n && p.v >= (bottom += metrics_of(h, k).height)) k++;
     if (k >= n) return te_len(h);
     int a = line_start(h, k), b = line_start(h, k + 1);
     uint32_t t = te_text(h);
     if (b > a && RD8(t + b - 1) == '\r') b--;
     int left = line_left(h, k);
     for (int i = a; i < b; i++) {
-        int x0 = left + width_of(h, t + a, i - a), x1 = left + width_of(h, t + a, i + 1 - a);
+        int x0 = left + width_of(h, a, i - a), x1 = left + width_of(h, a, i + 1 - a);
         if (p.h < (x0 + x1) / 2) return i;
     }
     return b;
@@ -256,6 +321,22 @@ void t_TENew(uint32_t op) {
     (void)op;
     Rect view = rd_rect(pop_l()), dest = rd_rect(pop_l());
     ret_l(new_record(qd_port(), dest, view, mm_new_handle(0)));
+}
+
+void t_TEStylNew(uint32_t op) {
+    (void)op;
+    Rect view = rd_rect(pop_l()), dest = rd_rect(pop_l());
+    uint32_t h = new_record(qd_port(), dest, view, mm_new_handle(0));
+    TextStyle style = style_in(h, 0, NULL);
+    uint32_t rgb = port_fg(qd_port());
+    for (int i = 0; i < 3; i++) style.colour[i] = (uint16_t)((rgb >> (16 - 8 * i) & 0xFF) * 0x101);
+    uint32_t styles = styles_new(style);
+    WR32(tp(h) + TE_TXFONT, styles);
+    s16(h, TE_TXSIZE, -1);
+    s16(h, TE_LINEH, -1);
+    s16(h, TE_ASCENT, -1);
+    calc_text(h);
+    ret_l(h);
 }
 
 uint32_t te_new_shared(uint32_t port, Rect box, uint32_t text) {
@@ -299,6 +380,7 @@ void t_TEDispose(uint32_t op) {
     (void)op;
     uint32_t h = pop_l();
     hide_text_field(h);
+    if (styles_of(h)) styles_dispose(styles_of(h));
     if (RD32(tp(h) + TE_DISPATCH)) mm_dispose_handle(RD32(tp(h) + TE_DISPATCH));
     mm_dispose_handle(RD32(tp(h) + TE_HTEXT));
     mm_dispose_handle(h);
@@ -317,8 +399,7 @@ void t_TESetSelect(uint32_t op) {
     if (e > len) e = len;
     int ps, pe;
     sel_bounds(h, &ps, &pe);
-    s16(h, TE_SELSTART, s);
-    s16(h, TE_SELEND, e);
+    move_selection(h, s, e);
     if (g16(h, TE_ACTIVE) && (ps != pe || s != e)) te_redraw_all(h, NULL);
     else dialog_draw_te(h);
 }
@@ -359,7 +440,7 @@ void t_TEPinScroll(uint32_t op) {
     uint32_t h = pop_l();
     int16_t dv = pop_w(), dh = pop_w();
     Rect dest = rd_rect(tp(h) + TE_DEST), view = rd_rect(tp(h) + TE_VIEW);
-    int bottom = dest.top + g16(h, TE_NLINES) * g16(h, TE_LINEH);
+    int bottom = line_top(h, g16(h, TE_NLINES));
     scroll_text(h, clamp_scroll(dh, dest.left, dest.right, view.left, view.right),
                 clamp_scroll(dv, dest.top, bottom, view.top, view.bottom));
 }
@@ -375,11 +456,11 @@ static int scroll_into(int start, int end, int view_start, int view_end) {
 
 static void show_selection(uint32_t h) {
     if (!auto_scrolls(h)) return;
-    Rect dest = rd_rect(tp(h) + TE_DEST), view = rd_rect(tp(h) + TE_VIEW);
+    Rect view = rd_rect(tp(h) + TE_VIEW);
     int first, last;
     sel_bounds(h, &first, &last);
-    int lh = g16(h, TE_LINEH), k = line_of(h, first), a = line_start(h, k);
-    int x = line_left(h, k) + width_of(h, te_text(h) + a, first - a), y = dest.top + k * lh;
+    int k = line_of(h, first), a = line_start(h, k), lh = metrics_of(h, k).height;
+    int x = line_left(h, k) + width_of(h, a, first - a), y = line_top(h, k);
     scroll_text(h, scroll_into(x, x + CARET_WIDTH, view.left, view.right),
                 scroll_into(y, y + lh, view.top, view.bottom));
 }
@@ -420,8 +501,7 @@ void t_TEKey(uint32_t op) {
         replace_range(h, a, b, NULL, 0);
     } else if (ch >= 0x1C && ch <= 0x1F) {
         int pos = ch == 0x1C ? (a == b && a > 0 ? a - 1 : a) : ch == 0x1D ? (a == b && b < te_len(h) ? b + 1 : b) : a;
-        s16(h, TE_SELSTART, pos);
-        s16(h, TE_SELEND, pos);
+        move_selection(h, pos, pos);
         if (a != b) te_redraw_all(h, NULL);
     } else {
         uint8_t c = (uint8_t)ch;
@@ -438,6 +518,29 @@ void t_TEDelete(uint32_t op) {
     if (a != b) replace_range(h, a, b, NULL, 0);
 }
 
+static void put_scrap(uint32_t type, uint32_t contents) {
+    PUSH32(0);
+    PUSH32(mm_handle_size(contents));
+    PUSH32(type);
+    PUSH32(deref(contents));
+    TRAP(0xA9FE);
+    POP32();
+}
+
+static uint32_t get_scrap(uint32_t type) {
+    uint32_t contents = mm_new_handle(0), offset = mm_new_ptr(4);
+    PUSH32(0);
+    PUSH32(contents);
+    PUSH32(type);
+    PUSH32(offset);
+    TRAP(0xA9FD);
+    int32_t size = (int32_t)POP32();
+    mm_dispose_ptr(offset);
+    if (size >= 0) return contents;
+    mm_dispose_handle(contents);
+    return 0;
+}
+
 static void copy_to_scrap(uint32_t h) {
     int a, b;
     sel_bounds(h, &a, &b);
@@ -449,6 +552,14 @@ static void copy_to_scrap(uint32_t h) {
     mm_set_handle_size(sh, b - a);
     memcpy(mem + deref(sh), mem + te_text(h) + a, b - a);
     WR16(LM_TEScrpLength, (uint16_t)(b - a));
+    if (!styles_of(h) || a == b) return;
+    uint32_t style_scrap = style_scrap_new(styles_of(h), a, b);
+    PUSH32(0);
+    TRAP(0xA9FC);
+    POP32();
+    put_scrap(FOURCC('T', 'E', 'X', 'T'), RD32(LM_TEScrpHandle));
+    put_scrap(FOURCC('s', 't', 'y', 'l'), style_scrap);
+    mm_dispose_handle(style_scrap);
 }
 
 void t_TECopy(uint32_t op) {
@@ -479,6 +590,27 @@ void t_TEPaste(uint32_t op) {
     show_selection(h);
 }
 
+static void paste_with_styles(uint32_t op) {
+    uint32_t h = RD32(A(7)), text = styles_of(h) ? get_scrap(FOURCC('T', 'E', 'X', 'T')) : 0;
+    if (!text) {
+        t_TEPaste(op);
+        return;
+    }
+    pop_l();
+    uint32_t scrap = get_scrap(FOURCC('s', 't', 'y', 'l'));
+    StyleRuns runs = style_scrap_read(scrap);
+    int a, b, n = (int)mm_handle_size(text);
+    sel_bounds(h, &a, &b);
+    uint8_t *bytes = (uint8_t *)malloc((size_t)n + 1);
+    memcpy(bytes, mem + deref(text), (size_t)n);
+    replace_styled(h, a, b, bytes, n, &runs);
+    free(bytes);
+    free(runs.run);
+    if (scrap) mm_dispose_handle(scrap);
+    mm_dispose_handle(text);
+    show_selection(h);
+}
+
 void t_TEActivate(uint32_t op) {
     (void)op;
     uint32_t h = pop_l();
@@ -500,8 +632,8 @@ void t_TEIdle(uint32_t op) { (void)op; pop_l(); }
 static void scroll_towards_mouse(uint32_t h, Point p) {
     if (!auto_scrolls(h)) return;
     Rect view = rd_rect(tp(h) + TE_VIEW), dest = rd_rect(tp(h) + TE_DEST);
-    int lh = g16(h, TE_LINEH), dv = p.v < view.top ? lh : p.v > view.bottom ? -lh : 0;
-    int bottom = dest.top + g16(h, TE_NLINES) * lh;
+    int lh = metrics_of(h, 0).height, dv = p.v < view.top ? lh : p.v > view.bottom ? -lh : 0;
+    int bottom = line_top(h, g16(h, TE_NLINES));
     scroll_text(h, 0, clamp_scroll(dv, dest.top, bottom, view.top, view.bottom));
 }
 
@@ -516,8 +648,7 @@ void t_TEClick(uint32_t op) {
     for (;;) {
         int s = anchor < cur ? anchor : cur, e = anchor < cur ? cur : anchor;
         if (s != g16(h, TE_SELSTART) || e != g16(h, TE_SELEND)) {
-            s16(h, TE_SELSTART, s);
-            s16(h, TE_SELEND, e);
+            move_selection(h, s, e);
             te_redraw_all(h, NULL);
         }
         if (!plat_button()) break;
@@ -536,9 +667,9 @@ void t_TESetText(uint32_t op) {
     uint32_t th = RD32(tp(h) + TE_HTEXT);
     mm_set_handle_size(th, len);
     memcpy(mem + deref(th), mem + text, len);
+    if (styles_of(h)) styles_replace(styles_of(h), 0, te_len(h), len, NULL, len);
+    move_selection(h, len, len);
     calc_text(h);
-    s16(h, TE_SELSTART, len);
-    s16(h, TE_SELEND, len);
 }
 
 void t_TEGetText(uint32_t op) {
@@ -547,12 +678,14 @@ void t_TEGetText(uint32_t op) {
     ret_l(RD32(tp(h) + TE_HTEXT));
 }
 
-static void insert_before_selection(uint32_t h, uint32_t text, int32_t len) {
+static void insert_before_selection(uint32_t h, uint32_t text, int32_t len, uint32_t style_scrap) {
     int a, b;
     sel_bounds(h, &a, &b);
     uint8_t *buf = (uint8_t *)malloc(len + 1);
     memcpy(buf, mem + text, len);
-    replace_range(h, a, a, buf, len);
+    StyleRuns runs = style_scrap_read(style_scrap);
+    replace_styled(h, a, a, buf, len, &runs);
+    free(runs.run);
     free(buf);
 }
 
@@ -561,27 +694,101 @@ void t_TEInsert(uint32_t op) {
     uint32_t h = pop_l();
     int32_t len = (int32_t)pop_l();
     uint32_t text = pop_l();
-    insert_before_selection(h, text, len);
+    insert_before_selection(h, text, len, 0);
 }
 
 void t_TEStyleInsert(uint32_t op) {
     (void)op;
-    uint32_t h = pop_l();
-    pop_l();
+    uint32_t h = pop_l(), style_scrap = pop_l();
     int32_t len = (int32_t)pop_l();
     uint32_t text = pop_l();
-    if (len > 0 && text) insert_before_selection(h, text, len);
+    if (len > 0 && text) insert_before_selection(h, text, len, style_scrap);
 }
 
-enum { doFont = 1, doFace = 2, doSize = 4 };
+static void set_own_style(uint32_t h, TextStyle style) {
+    s16(h, TE_TXFONT, style.font);
+    WR8(tp(h) + TE_TXFACE, (uint32_t)style.face);
+    s16(h, TE_TXSIZE, style.size);
+}
 
-static void replace_style(uint32_t h, int mode, uint32_t old, uint32_t style) {
-    uint32_t p = tp(h);
-    if ((mode & doFont && RD16(old) != RD16(p + TE_TXFONT)) || (mode & doFace && RD8(old + 2) != RD8(p + TE_TXFACE)) ||
-        (mode & doSize && RD16(old + 4) != RD16(p + TE_TXSIZE))) return;
-    if (mode & doFont) WR16(p + TE_TXFONT, RD16(style));
-    if (mode & doFace) WR8(p + TE_TXFACE, RD8(style + 2));
-    if (mode & doSize) WR16(p + TE_TXSIZE, RD16(style + 4));
+static void styles_changed(uint32_t h, int redraw) {
+    calc_text(h);
+    if (redraw) te_redraw_all(h, NULL);
+}
+
+static void set_style(uint32_t h, int mode, uint32_t style, int redraw) {
+    if (!style) return;
+    int a, b;
+    sel_bounds(h, &a, &b);
+    if (styles_of(h)) {
+        styles_change(styles_of(h), a, b, te_len(h), mode, text_style_read(style));
+        if (a == b) return;
+    } else {
+        TextStyle own = style_in(h, 0, NULL);
+        style_apply(&own, mode, text_style_read(style));
+        set_own_style(h, own);
+    }
+    styles_changed(h, redraw);
+}
+
+static void replace_style(uint32_t h, int mode, uint32_t old, uint32_t style, int redraw) {
+    if (styles_of(h)) {
+        int a, b;
+        sel_bounds(h, &a, &b);
+        styles_swap(styles_of(h), a, b, te_len(h), mode, text_style_read(old), text_style_read(style));
+    } else {
+        TextStyle own = style_in(h, 0, NULL), sought = own;
+        style_apply(&sought, mode & (doFont | doFace | doSize), text_style_read(old));
+        if (sought.font != own.font || sought.face != own.face || sought.size != own.size) return;
+        style_apply(&own, mode, text_style_read(style));
+        set_own_style(h, own);
+    }
+    styles_changed(h, redraw);
+}
+
+static void get_style(uint32_t h, int position, uint32_t stylep, uint32_t heightp, uint32_t ascentp) {
+    TextStyle style = style_in(h, position, NULL);
+    LineMetrics metrics = styles_of(h) ? style_metrics(style) : metrics_of(h, 0);
+    if (stylep) text_style_write(stylep, style);
+    if (heightp) WR16(heightp, (uint16_t)metrics.height);
+    if (ascentp) WR16(ascentp, (uint16_t)metrics.ascent);
+}
+
+static int continuous_style(uint32_t h, uint32_t modep, uint32_t stylep) {
+    int a, b, wanted = (int)RD16(modep), shared = wanted;
+    TextStyle style = style_in(h, 0, NULL);
+    sel_bounds(h, &a, &b);
+    if (styles_of(h)) shared = styles_shared(styles_of(h), a, b, wanted, &style);
+    if (stylep) text_style_write(stylep, style);
+    WR16(modep, (uint16_t)shared);
+    return shared == wanted;
+}
+
+static void use_style_scrap(uint32_t h, int start, int end, uint32_t scrap, int redraw) {
+    uint32_t styles = styles_of(h);
+    int length = te_len(h);
+    if (end > length) end = length;
+    if (start < 0) start = 0;
+    StyleRuns runs = style_scrap_read(scrap);
+    if (styles && runs.count && start < end) {
+        styles_replace(styles, start, end, end - start, &runs, length);
+        styles_changed(h, redraw);
+    }
+    free(runs.run);
+}
+
+static uint32_t new_style_scrap(uint32_t h) {
+    int a, b;
+    sel_bounds(h, &a, &b);
+    if (styles_of(h)) return style_scrap_new(styles_of(h), a, b);
+    uint32_t scrap = mm_new_handle(2);
+    WR16(deref(scrap), 0);
+    return scrap;
+}
+
+static void set_style_handle(uint32_t h, uint32_t styles) {
+    if (!styles_of(h) || !styles) return;
+    WR32(tp(h) + TE_TXFONT, styles);
     calc_text(h);
 }
 
@@ -589,116 +796,76 @@ void t_TEDispatch(uint32_t op) {
     (void)op;
     uint16_t sel = pop_uw();
     switch (sel) {
-    case 0: t_TEPaste(op); break;
-    case 2: {
-        uint32_t h = pop_l();
-        pop_bool();
-        uint32_t style = pop_l(), old = pop_l();
-        replace_style(h, pop_w(), old, style);
-        break;
-    }
+    case 0: paste_with_styles(op); break;
     case 1: {
         uint32_t h = pop_l();
-        pop_bool();
+        int redraw = pop_bool();
         uint32_t style = pop_l();
-        int mode = (int16_t)pop_w();
-        if (style) {
-            if (mode & 1) s16(h, TE_TXFONT, (int16_t)RD16(style));
-            if (mode & 2) WR8(tp(h) + TE_TXFACE, RD8(style + 2));
-            if (mode & 4) s16(h, TE_TXSIZE, (int16_t)RD16(style + 4));
-        }
-        calc_text(h);
+        set_style(h, pop_w(), style, redraw);
         break;
     }
-    case 3: { /* TEGetStyle */
+    case 2: {
         uint32_t h = pop_l();
-        uint32_t ascentp = pop_l(), linehp = pop_l(), stylep = pop_l();
-        pop_w();
-        if (stylep) {
-            WR16(stylep, RD16(tp(h) + TE_TXFONT));
-            WR8(stylep + 2, RD8(tp(h) + TE_TXFACE));
-            WR8(stylep + 3, 0);
-            WR16(stylep + 4, RD16(tp(h) + TE_TXSIZE));
-            WR16(stylep + 6, 0);
-            WR16(stylep + 8, 0);
-            WR16(stylep + 10, 0);
-        }
-        if (linehp) WR16(linehp, RD16(tp(h) + TE_LINEH));
-        if (ascentp) WR16(ascentp, RD16(tp(h) + TE_ASCENT));
+        int redraw = pop_bool();
+        uint32_t style = pop_l(), old = pop_l();
+        replace_style(h, pop_w(), old, style, redraw);
         break;
     }
-    case 4:
-        pop_l();
-        ret_l(0);
-        break;
-    case 5: /* TESetStyleHandle */
-        pop_l();
-        pop_l();
-        break;
-    case 6: { /* TEGetStyleScrapHandle */
-        pop_l();
-        uint32_t scrap = mm_new_handle(2);
-        WR16(deref(scrap), 0);
-        ret_l(scrap);
+    case 3: {
+        uint32_t h = pop_l(), ascentp = pop_l(), heightp = pop_l(), stylep = pop_l();
+        get_style(h, pop_w(), stylep, heightp, ascentp);
         break;
     }
+    case 4: ret_l(styles_of(pop_l())); break;
+    case 5: {
+        uint32_t h = pop_l();
+        set_style_handle(h, pop_l());
+        break;
+    }
+    case 6: ret_l(new_style_scrap(pop_l())); break;
     case 7: t_TEStyleInsert(op); break;
-    case 8: { /* TEGetPoint */
+    case 8: {
         uint32_t h = pop_l();
-        int pos = (int16_t)pop_w();
-        Rect dest = rd_rect(tp(h) + TE_DEST);
-        int line = line_of(h, pos), a = line_start(h, line);
-        int x = line_left(h, line) + width_of(h, te_text(h) + a, pos - a);
-        int y = dest.top + line * g16(h, TE_LINEH) + g16(h, TE_ASCENT);
+        int pos = (int16_t)pop_w(), line = line_of(h, pos), a = line_start(h, line);
+        int x = line_left(h, line) + width_of(h, a, pos - a), y = line_top(h, line) + metrics_of(h, line).ascent;
         ret_l(((uint32_t)(uint16_t)y << 16) | (uint16_t)x);
         break;
     }
-    case 9: { /* TEGetHeight */
+    case 9: {
         uint32_t h = pop_l();
         int32_t start = (int32_t)pop_l(), end = (int32_t)pop_l();
-        int n = g16(h, TE_NLINES), lh = g16(h, TE_LINEH);
-        if (lh <= 0) lh = 1;
+        int n = g16(h, TE_NLINES);
         if (start < 0) start = 0;
         if (end > n) end = n;
         if (end < start) end = start;
-        ret_l((uint32_t)((end - start) * lh));
+        ret_l((uint32_t)lines_height(h, start, end));
         break;
     }
-    case 10: { /* TEContinuousStyle */
+    case 10: {
+        uint32_t h = pop_l(), stylep = pop_l();
+        ret_bool(continuous_style(h, pop_l(), stylep));
+        break;
+    }
+    case 11: {
         uint32_t h = pop_l();
-        uint32_t stylep = pop_l(), modep = pop_l();
-        (void)modep;
-        if (stylep) {
-            WR16(stylep, RD16(tp(h) + TE_TXFONT));
-            WR8(stylep + 2, RD8(tp(h) + TE_TXFACE));
-            WR8(stylep + 3, 0);
-            WR16(stylep + 4, RD16(tp(h) + TE_TXSIZE));
-            WR16(stylep + 6, 0);
-            WR16(stylep + 8, 0);
-            WR16(stylep + 10, 0);
-        }
-        ret_bool(1);
+        int redraw = pop_bool();
+        uint32_t scrap = pop_l();
+        int32_t end = (int32_t)pop_l(), start = (int32_t)pop_l();
+        use_style_scrap(h, start, end, scrap, redraw);
         break;
     }
-    case 11:
-        pop_l();
-        pop_bool();
-        pop_l();
-        pop_l();
-        pop_l();
-        break;
-    case 13: /* TENumStyles */
-        pop_l();
-        pop_l();
-        pop_l();
-        ret_l(1);
-        break;
     case 12: {
         pop_l();
         uint32_t address = pop_l();
         pop_w();
         rt_warn_once("TECustomHook", "TECustomHook: the hook will not be called");
         WR32(address, 0);
+        break;
+    }
+    case 13: {
+        uint32_t h = pop_l();
+        int32_t end = (int32_t)pop_l(), start = (int32_t)pop_l();
+        ret_l(styles_of(h) ? (uint32_t)styles_count(styles_of(h), start, end) : 1);
         break;
     }
     case 14:
@@ -780,5 +947,6 @@ void te_register(void) {
     TB(0xA9CB, t_TEGetText);
     TB(0xA9DE, t_TEInsert);
     TB(0xA83D, t_TEDispatch);
+    TB(0xA83E, t_TEStylNew);
     TB(0xA9CE, t_TETextBox);
 }
