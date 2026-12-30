@@ -1,4 +1,5 @@
 """Emit C source for the recompiled PowerPC functions."""
+from .analyze import always_leaves
 
 
 def fname(an, offset):
@@ -555,14 +556,37 @@ def emit_insn(ins, an):
     return out
 
 
+def _tail_call(an, target):
+    """What a branch to the start of another function, or to linker glue, does: whatever returns from there
+    returns to this function's caller."""
+    if target in an.glue:
+        return "WR32(ppc.r[1] + 20, ppc.r[2]); ppc_call_import(%du); return;" % an.glue[target]
+    if target == an.tvector_stub:
+        return "ppc_call_tvector(); return;"
+    return "%s(); return;" % fname(an, target)
+
+
+def _emit_leaving_branch(an, ins, target):
+    call = _tail_call(an, target)
+    if ins.op == "b":
+        return call
+    return "if (ppc_branch_cond(%d, %d)) { %s }" % (ins.bo, ins.bi, call)
+
+
 def emit_function(an, func):
     lines = ["void %s(void) {" % fname(an, func["entry"])]
     labels = an.labels_for(func)
-    for ins in func["insns"]:
+    insns = func["insns"]
+    if func["entry"] != insns[0].addr:
+        lines.append("    goto L_%06X;" % func["entry"])
+    for ins in insns:
         if ins.addr in labels:
             lines.append("L_%06X: ;" % ins.addr)
-        for line in emit_insn(ins, an):
+        target = an.leaving_target(ins, func)
+        for line in emit_insn(ins, an) if target is None else [_emit_leaving_branch(an, ins, target)]:
             lines.append("    " + line)
+    if not always_leaves(insns[-1]) and func["end"] in an.entry_set:
+        lines.append("    " + _tail_call(an, func["end"]))
     lines.append("    return;")
     lines.append("}")
     return "\n".join(lines)

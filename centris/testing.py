@@ -7,6 +7,7 @@ A game's tests/test_*.py starts with:
 
 Tests are skipped, not failed, when the user's copy of the game is not available.
 """
+import itertools
 import os
 import shutil
 import struct
@@ -193,12 +194,14 @@ class PpcRecompilerChecks:
             cls.an = load(f.read(), Layout(), cls.H.game.ppc)
 
     def test_functions_cover_the_code_section(self):
-        """The functions found are a gap-free partition of the program's own code."""
+        """The functions found are a gap-free partition of the program's own code, after any glue it starts
+        with. A shared tail repeats the code of the function it is in."""
         an = self.an
-        self.assertEqual(an.functions[0]["entry"], 0)
-        for f, nxt in zip(an.functions, an.functions[1:], strict=False):
+        functions = [f for f in an.functions if f["entry"] == f["insns"][0].addr]
+        self.assertTrue(all(at in an.stub_words for at in range(0, functions[0]["entry"], 4)))
+        for f, nxt in itertools.pairwise(functions):
             self.assertEqual(f["end"], nxt["entry"])
-        self.assertEqual(an.functions[-1]["end"], an.code_end)
+        self.assertEqual(functions[-1]["end"], an.code_end)
         self.assertTrue(all(ins.op for f in an.functions for ins in f["insns"]))
 
     def test_capstone_agrees_on_decodable_code(self):
@@ -209,7 +212,7 @@ class PpcRecompilerChecks:
         md = capstone.Cs(capstone.CS_ARCH_PPC, capstone.CS_MODE_32 | capstone.CS_MODE_BIG_ENDIAN)
         dis = list(md.disasm(an.code[:an.code_end], 0))
         self.assertGreater(len(dis), 1000)
-        self.assertEqual([i.address for i in dis if i.address not in an.insns][:10], [])
+        self.assertEqual([i.address for i in dis if i.address not in an.insns and i.address not in an.stub_words][:10], [])
         self.assertTrue(all(i.size == 4 and i.mnemonic != "invalid" for i in dis))
 
     def test_every_import_is_implemented(self):

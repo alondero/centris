@@ -824,6 +824,9 @@ void rt_fatal_at(uint32_t pc, const char *msg) { fprintf(stderr, "fatal %06X %s\
         def labels_for(self, func):
             return self.labels
 
+        def leaving_target(self, ins, func):
+            return None
+
     @staticmethod
     def X(op, rd=1, ra=2, rb=3, xo=0, rc=0):
         return (op << 26) | (rd << 21) | (ra << 16) | (rb << 11) | (xo << 1) | rc
@@ -1345,6 +1348,47 @@ int main(void) {
     def test_powerpc_code_before_the_first_known_function_is_kept_as_a_function(self):
         an = self.analyse_pef([self.NOP, self.BLR, self.BLR], main_code=8)
         self.assertEqual([(f["entry"], f["end"]) for f in an.functions], [(0, 8), (8, an.code_end)])
+
+    IMPORT_GLUE = (0x81820010, 0x90410014, 0x800C0000, 0x804C0004, 0x7C0903A6, 0x4E800420)
+    VECTOR_GLUE = (0x800C0000, 0x90410014, 0x7C0903A6, 0x804C0004, 0x4E800420)
+
+    def analyse_with_glue(self, words, main_code):
+        """An analysis of code whose IMPORT_GLUE calls the one import, through the TOC slot at 16."""
+        from tests.sample_programs import RELOCATE_IMPORTS, ImportLibrary, ImportSymbol, relocate
+        skip_two_words = 2 << 6
+        return self.analyse_pef(words, main_code=main_code,
+                                libraries=[ImportLibrary("InterfaceLib", [ImportSymbol("SysBeep")])],
+                                relocations=[skip_two_words, relocate(RELOCATE_IMPORTS)])
+
+    def test_powerpc_glue_may_come_before_the_program(self):
+        first = 4 * len(self.IMPORT_GLUE)
+        an = self.analyse_with_glue([*self.IMPORT_GLUE, self.NOP, self.BLR, *self.VECTOR_GLUE], first)
+        self.assertEqual((an.glue, an.tvector_stub), ({0: 0}, first + 8))
+        self.assertEqual([(f["entry"], [i.addr for i in f["insns"]]) for f in an.functions], [(first, [first, first + 4])])
+        self.assertEqual(an.gaps, [])
+
+    def test_powerpc_branches_out_of_a_function(self):
+        call_1c, branch_28, branch_24, call_3c, branch_glue = 0x4800001D, 0x48000024, 0x48000008, 0x48000009, 0x48000004
+        compare_10, back_to_20_if_less = 0x2C03000A, 0x4180FFF0
+        compare_100, to_the_start_if_more = 0x2C030064, 0x4181FFBC
+        add_3, add_4, subtract_1 = (0x38630000 | n & 0xFFFF for n in (3, 4, -1))
+        caller = [call_1c, branch_28, *[self.NOP] * 4, self.BLR]
+        loop = [branch_24, add_4, self.NOP, subtract_1, compare_10, back_to_20_if_less, call_3c, self.NOP]
+        main = [*caller, *loop, add_3, compare_100, to_the_start_if_more, branch_glue]
+        an = self.analyse_with_glue([*main, *self.IMPORT_GLUE], 0)
+        self.assertEqual([f["entry"] for f in an.functions], [0, 0x1C, 0x28, 0x3C])
+        functions = "\n".join(ppc_emit_function(an, f) for f in an.functions)
+        prototypes = "\n".join(f"void fn_{an.layout.CODE_BASE + f['entry']:06X}(void);" for f in an.functions)
+        prelude = self.PRELUDE.replace("void ppc_call_import(unsigned i) { (void)i; }",
+                                       "static int imports; void ppc_call_import(unsigned i) { imports += i + 1; }")
+        self.assertNotEqual(prelude, self.PRELUDE)
+        compile_and_run_c(prelude + prototypes + functions + r'''
+int main(void) {
+    ppc.r[1] = 0x1000u;
+    fn_020000();
+    return imports == 4 && ppc.r[3] == 22u ? 0 : 1;
+}
+''')
 
     CALL_12_AHEAD, CALL_16_AHEAD, BRANCH_FAR_BACK, NO_OPCODE = 0x4800000D, 0x48000011, 0x4BFF0000, 0x00000000
     TRACEBACK_TABLE = (NO_OPCODE, 0x00092041, 0x80010000, 0x00000010, 0x00044A4B, 0x4C4D4142)
