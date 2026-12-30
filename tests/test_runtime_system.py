@@ -75,6 +75,23 @@ class RuntimeSystemTest(unittest.TestCase):
                             else bytes(sample & 0xFF for sample in samples))
                 self.assertIn(expected, played)
 
+    @unittest.skipIf(WINDOWS, "waveOut cannot record to a file")
+    def test_sampled_sound_keeps_its_channels_sample_size_and_byte_order(self):
+        cases = [("play-extended-header", str(channels), str(bits)) for channels in (1, 2) for bits in (8, 16)]
+        cases += [("play-file", kind, *shape) for kind, *shape in (("plain", "1", "8"), ("plain", "2", "16"), ("NONE", "2", "8"),
+                                                                 ("twos", "1", "16"), ("sowt", "2", "16"))]
+        for case in cases:
+            with self.subTest(case):
+                recording = os.path.join(self._tmp.name, "-".join(case) + ".raw")
+                self._run(*case, SDL_AUDIODRIVER="disk", SDL_DISKAUDIOFILE=recording)
+                with open(recording, "rb") as f:
+                    played = f.read()
+                channels, bits = int(case[-2]), int(case[-1])
+                samples = [(0x90 if channel else 0x10) << 8 | frame % 251 for frame in range(1000) for channel in range(channels)]
+                expected = (struct.pack(f"={len(samples)}H", *samples) if bits == 16
+                            else bytes(sample & 0xFF for sample in samples))
+                self.assertIn(expected, played)
+
 
 if __name__ == "__main__":
     unittest.main()
