@@ -743,6 +743,71 @@ static void test_list_scroll_bar_follows_drawing(void) {
     call_trap(0xA914, 'V', "L", w);
 }
 
+enum { LIST_VIEW_RIGHT = 60, LIST_VIEW_BOTTOM = 40, VISIBLE_TOP = 20, VISIBLE_LEFT = 22, VERTICAL_BAR = 28, HORIZONTAL_BAR = 32 };
+enum { BAR_RECT = 8, BAR_VALUE = 18, BAR_MAX = 22 };
+
+static uint32_t new_wide_list(uint32_t w, int has_grow, int horizontal, int vertical) {
+    uint32_t view = mm_new_ptr(8), data = mm_new_ptr(8);
+    wr_rect(view, mkrect(0, 0, LIST_VIEW_BOTTOM, LIST_VIEW_RIGHT));
+    wr_rect(data, mkrect(0, 0, 10, 6));
+    return call_trap(0xA9E7, 'L', "LLLWLBBBBW", view, data, 10u << 16 | 20, 0, w, 1, has_grow, horizontal, vertical, 0x44u);
+}
+
+static uint32_t list_bar(uint32_t list, int which) { return deref(RD32(deref(list) + (uint32_t)which)); }
+static void click_list(uint32_t list, int v, int h) {
+    call_trap(0xA9E7, 'B', "LWLW", (uint32_t)v << 16 | (uint32_t)h, 0, list, 0x18u);
+}
+
+static void test_wide_list_scrolls_sideways(void) {
+    uint32_t w = plain_window(300), list = new_wide_list(w, 0, 1, 1), cell = mm_new_ptr(8);
+    CHECK(RD32(deref(list) + HORIZONTAL_BAR) != 0);
+    Rect across = rd_rect(list_bar(list, HORIZONTAL_BAR) + BAR_RECT);
+    CHECK_EQ(across.top, LIST_VIEW_BOTTOM);
+    CHECK_EQ(across.left, -1);
+    CHECK_EQ(across.right, LIST_VIEW_RIGHT + 1);
+    CHECK_EQ(RD16(list_bar(list, HORIZONTAL_BAR) + BAR_MAX), 3);
+    CHECK_EQ(RD16(list_bar(list, VERTICAL_BAR) + BAR_MAX), 6);
+
+    click_list(list, across.top + 8, across.right - 4);
+    CHECK_EQ(RD16(deref(list) + VISIBLE_LEFT), 1);
+    CHECK_EQ(RD16(deref(list) + VISIBLE_TOP), 0);
+    CHECK_EQ(RD16(list_bar(list, HORIZONTAL_BAR) + BAR_VALUE), 1);
+    call_trap(0xA9E7, 'V', "LLLW", cell, 1, list, 0x4Cu);
+    CHECK_EQ(rd_rect(cell).left, 0);
+    click_list(list, across.top + 8, across.left + 4);
+    CHECK_EQ(RD16(deref(list) + VISIBLE_LEFT), 0);
+
+    call_trap(0xA9E7, 'V', "WWLW", 20, 2, list, 0x50u);
+    CHECK_EQ(RD16(deref(list) + VISIBLE_LEFT), 3);
+    CHECK_EQ(RD16(deref(list) + VISIBLE_TOP), 2);
+    call_trap(0xA9E7, 'V', "BLLW", 1, 4u << 16 | 2, list, 0x5Cu);
+    call_trap(0xA9E7, 'V', "LW", list, 0x10u);
+    CHECK_EQ(RD16(deref(list) + VISIBLE_LEFT), 2);
+    CHECK_EQ(RD16(deref(list) + VISIBLE_TOP), 4);
+
+    call_trap(0xA9E7, 'V', "WWLW", 100, 50, list, 0x60u);
+    across = rd_rect(list_bar(list, HORIZONTAL_BAR) + BAR_RECT);
+    CHECK_EQ(across.top, 50);
+    CHECK_EQ(across.right, 101);
+    CHECK_EQ(RD16(list_bar(list, HORIZONTAL_BAR) + BAR_MAX), 1);
+    call_trap(0xA9E7, 'V', "LW", list, 0x28u);
+    CHECK_EQ(RD32(w + 140), 0);
+    call_trap(0xA914, 'V', "L", w);
+}
+
+static void test_a_lone_list_bar_leaves_room_for_the_grow_box(void) {
+    enum { GROW_BOX = 15 };
+    uint32_t w = plain_window(300);
+    Rect down = rd_rect(list_bar(new_wide_list(w, 1, 0, 1), VERTICAL_BAR) + BAR_RECT);
+    CHECK_EQ(down.bottom, LIST_VIEW_BOTTOM + 1 - GROW_BOX);
+    Rect across = rd_rect(list_bar(new_wide_list(w, 1, 1, 0), HORIZONTAL_BAR) + BAR_RECT);
+    CHECK_EQ(across.right, LIST_VIEW_RIGHT + 1 - GROW_BOX);
+    uint32_t both = new_wide_list(w, 1, 1, 1);
+    CHECK_EQ(rd_rect(list_bar(both, VERTICAL_BAR) + BAR_RECT).bottom, LIST_VIEW_BOTTOM + 1);
+    CHECK_EQ(rd_rect(list_bar(both, HORIZONTAL_BAR) + BAR_RECT).right, LIST_VIEW_RIGHT + 1);
+    call_trap(0xA914, 'V', "L", w);
+}
+
 static int dark_pixels(int left, int top, int right, int bottom) {
     int n = 0;
     for (int y = top; y < bottom; y++)
@@ -1042,6 +1107,8 @@ int main(int argc, char **argv) {
     test_closing_frees();
     test_only_disposing_a_dialog_frees_its_item_list();
     test_list_scroll_bar_follows_drawing();
+    test_wide_list_scrolls_sideways();
+    test_a_lone_list_bar_leaves_room_for_the_grow_box();
     test_text_scrolls();
     test_style_insert_adds_text_before_the_selection();
     test_activation_skips_windows_never_in_front();
