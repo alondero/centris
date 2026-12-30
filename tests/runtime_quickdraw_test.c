@@ -1884,7 +1884,7 @@ static void test_move_port_to(void) {
     mm_dispose_ptr(fg_red); mm_dispose_ptr(clipr); mm_dispose_ptr(port);
 }
 
-enum { RED = 0xFF0000, GREEN = 0x00FF00, BLUE = 0x0000FF, SEARCHED_ENTRY = 77 };
+enum { RED = 0xFF0000, GREEN = 0x00FF00, BLUE = 0x0000FF, SEARCHED_ENTRY = 77, PROTECTION_ERROR = -154 };
 static int colour_searches;
 
 static void answer_colour_search(uint32_t rgb_buf, int *handled, uint32_t *result) {
@@ -1944,11 +1944,15 @@ static void test_reserved_entries_match_no_colour(void) {
     call_trap(0xAA3E, 'V', "WB", red, 1);
     call_trap(0xAA3E, 'V', "WB", black, 1);
     CHECK_EQ(qd_error(), 0);
+    call_trap(0xAA3E, 'V', "WB", red, 1);
+    CHECK_EQ(qd_error(), PROTECTION_ERROR);
     CHECK(colour_index(RED) != red);
     CHECK(drawn_index(w, RED) != red);
     CHECK(colour_index(0) != black);
     call_trap(0xAA3E, 'V', "WB", red, 0);
     call_trap(0xAA3E, 'V', "WB", black, 0);
+    call_trap(0xAA3E, 'V', "WB", black, 0);
+    CHECK_EQ(qd_error(), 0);
     CHECK_EQ(colour_index(RED), red);
     CHECK_EQ(colour_index(0), black);
     call_trap(0xAA3E, 'V', "WB", 256, 1);

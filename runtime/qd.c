@@ -18,6 +18,7 @@ static int ctab_index(uint32_t ctab, int depth, uint32_t rgb);
 #define cMatchErr (-150)
 #define cTempMemErr (-151)
 #define cRangeErr (-153)
+#define cProtectErr (-154)
 
 typedef struct {
     uint32_t gdh;
@@ -5956,6 +5957,10 @@ void t_ReserveEntry(uint32_t op) {
     GdInfo *gi = gdinfo(g_cur_gdevice_h);
     if (!gi || !table || index < 0 || index > RD16(table + 6) || index > 255) {
         WR16(LM_QDErr, (uint16_t)cRangeErr);
+        return;
+    }
+    if (reserve && gi->reserved[index]) {
+        WR16(LM_QDErr, (uint16_t)cProtectErr);
         return;
     }
     gi->reserved[index] = (uint8_t)reserve;
