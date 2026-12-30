@@ -59,6 +59,8 @@ static int width_of(uint32_t h, int from, int n) {
     return width;
 }
 
+enum { MAX_TEXT = 32767 };
+
 static LineMetrics metrics_of(uint32_t h, int line) {
     LineMetrics m = {g16(h, TE_LINEH), g16(h, TE_ASCENT)};
     if (!styles_of(h) || (m.height >= 0 && m.ascent >= 0)) return m;
@@ -75,19 +77,45 @@ static int lines_height(uint32_t h, int from, int to) {
 
 static int line_top(uint32_t h, int line) { return rd_rect(tp(h) + TE_DEST).top + lines_height(h, 0, line); }
 
+typedef struct { int start, end, height; } FixedLine;
+typedef struct { FixedLine *line; int count, length; } FixedLines;
+
+static FixedLines fixed_lines(uint32_t h) {
+    FixedLines fixed = {NULL, 0, te_len(h)};
+    uint32_t styles = styles_of(h);
+    int lines = styles ? g16(h, TE_NLINES) : 0;
+    for (int k = 0; k < lines; k++) {
+        if (!line_is_fixed(styles, k)) continue;
+        if (!fixed.line) fixed.line = (FixedLine *)malloc((size_t)lines * sizeof(FixedLine));
+        fixed.line[fixed.count++] = (FixedLine){line_start(h, k), line_start(h, k + 1), line_metrics(styles, k).height};
+    }
+    return fixed;
+}
+
+static bool same_break(int now, int before, int growth) { return now == before || now == before + growth; }
+
+static void keep_fixed_lines(uint32_t h, FixedLines *fixed) {
+    int growth = te_len(h) - fixed->length;
+    for (int k = 0; k < g16(h, TE_NLINES); k++)
+        for (int i = 0; i < fixed->count; i++)
+            if (same_break(line_start(h, k), fixed->line[i].start, growth) && same_break(line_start(h, k + 1), fixed->line[i].end, growth))
+                line_fix(styles_of(h), k, fixed->line[i].height);
+    free(fixed->line);
+}
+
 static void measure_lines(uint32_t h, int lines) {
     uint32_t styles = styles_of(h);
     if (!styles) return;
     line_metrics_resize(styles, lines);
     for (int k = 0; k <= lines; k++) {
         int at = line_start(h, k < lines ? k : lines - 1), stop = k < lines ? line_start(h, k + 1) : at;
-        LineMetrics most = {0, 0};
+        int ascent = 0, below = 0;
         do {
             LineMetrics m = style_metrics(style_at(styles, at, &at));
-            if (m.height > most.height) most.height = m.height;
-            if (m.ascent > most.ascent) most.ascent = m.ascent;
+            if (m.ascent > ascent) ascent = m.ascent;
+            if (m.height - m.ascent > below) below = m.height - m.ascent;
         } while (at < stop);
-        line_metrics_set(styles, k, most);
+        line_metrics_set(styles, k, (LineMetrics){ascent + below, ascent});
     }
 }
 
@@ -98,6 +126,7 @@ static void ensure_line_capacity(uint32_t h, int nlines) {
 
 static void calc_text(uint32_t h) {
     int len = (int)mm_handle_size(RD32(tp(h) + TE_HTEXT));
+    FixedLines fixed = fixed_lines(h);
     s16(h, TE_LENGTH, len);
     if (styles_of(h)) styles_fit(styles_of(h), len);
     int cronly = g16(h, TE_CRONLY) < 0;
@@ -128,6 +157,7 @@ static void calc_text(uint32_t h) {
     WR16(tp(h) + TE_LINESTARTS + 2 * n, (uint16_t)len);
     s16(h, TE_NLINES, n);
     measure_lines(h, n);
+    keep_fixed_lines(h, &fixed);
 }
 
 static int line_of(uint32_t h, int pos) {
@@ -215,12 +245,18 @@ static void te_redraw_all(uint32_t h, const Rect *update) {
     draw_lines(h, 0, last, update);
 }
 
+static int fitting(int length, int kept) {
+    int room = kept < MAX_TEXT ? MAX_TEXT - kept : 0;
+    return length < room ? length : room;
+}
+
 static void replace_styled(uint32_t h, int a, int b, const uint8_t *ins, int n, const StyleRuns *runs) {
     uint32_t th = RD32(tp(h) + TE_HTEXT);
     int len = (int)mm_handle_size(th);
     if (a < 0) a = 0;
     if (b > len) b = len;
     if (a > b) a = b;
+    n = fitting(n, len - (b - a));
     int nlen = len - (b - a) + n;
     int old_lines = g16(h, TE_NLINES);
     uint16_t old_starts[TE_RESERVE_LINES + 2];
@@ -662,12 +698,15 @@ void t_TEClick(uint32_t op) {
 void t_TESetText(uint32_t op) {
     (void)op;
     uint32_t h = pop_l();
-    int32_t len = (int32_t)pop_l();
+    int32_t len = fitting((int32_t)pop_l(), 0);
     uint32_t text = pop_l();
     uint32_t th = RD32(tp(h) + TE_HTEXT);
     mm_set_handle_size(th, len);
     memcpy(mem + deref(th), mem + text, len);
-    if (styles_of(h)) styles_replace(styles_of(h), 0, te_len(h), len, NULL, len);
+    if (styles_of(h)) {
+        styles_replace(styles_of(h), 0, te_len(h), len, NULL, len);
+        line_metrics_forget(styles_of(h));
+    }
     move_selection(h, len, len);
     calc_text(h);
 }

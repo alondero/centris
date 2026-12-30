@@ -1,3 +1,7 @@
+#ifndef _WIN32
+#define SDL_MAIN_HANDLED 1
+#include <SDL.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -488,7 +492,7 @@ static void test_text_edit(void) {
 }
 
 enum { DO_FONT = 1, DO_FACE = 2, DO_SIZE = 4, DO_ALL = 15, ADD_SIZE = 16, DO_TOGGLE = 32 };
-enum { GENEVA = 3, ITALIC = 2, TE_STYLES = 74, TE_TEXT_SIZE = 80, STYLE_RUNS = 0, STYLE_COUNT = 2, FIRST_RUN = 20 };
+enum { DEFAULT_SIZE = 12, MONACO = 4, GENEVA = 3, ITALIC = 2, TE_STYLES = 74, TE_TEXT_SIZE = 80, STYLE_RUNS = 0, STYLE_COUNT = 2, FIRST_RUN = 20 };
 enum { RED_COLOUR = 0xFFFF0000u };
 
 static uint32_t text_style(int font, int face, int size, uint32_t red_green) {
@@ -607,7 +611,7 @@ static void test_style_changes(void) {
     CHECK_EQ(face_of(te, 5), 0);
     set_style(te, ADD_SIZE, text_style(0, 0, 3, 0));
     CHECK_EQ(size_of(te, 1), size);
-    CHECK_EQ(size_of(te, 2), size + 3);
+    CHECK_EQ(size_of(te, 2), DEFAULT_SIZE + 3);
 
     select_text(te, 0, 3);
     WR16(mode, DO_FACE | DO_SIZE | DO_FONT);
@@ -617,7 +621,7 @@ static void test_style_changes(void) {
     WR16(mode, DO_FONT);
     CHECK_EQ(call_trap(0xA83D, 'B', "LLLW", mode, shared, te, 10), 1);
 
-    memcpy(mem + old, mem + text_style(0, 0, size + 3, 0), 12);
+    memcpy(mem + old, mem + text_style(0, 0, DEFAULT_SIZE + 3, 0), 12);
     select_text(te, 0, 6);
     call_trap(0xA83D, 'V', "WLLBLW", DO_SIZE, old, text_style(0, 0, 9, 0), 1, te, 2);
     CHECK_EQ(size_of(te, 1), size);
@@ -626,6 +630,131 @@ static void test_style_changes(void) {
     call_trap(0xA9CD, 'V', "L", te);
     call_trap(0xA914, 'V', "L", w);
 }
+
+static void test_default_size_grows(void) {
+    uint32_t w = test_window(), te = styled_text("ab");
+    select_text(te, 0, 2);
+    set_style(te, DO_FONT | DO_SIZE, text_style(GENEVA, 0, 0, 0));
+    CHECK_EQ(size_of(te, 0), 0);
+    set_style(te, ADD_SIZE, text_style(0, 0, 3, 0));
+    CHECK_EQ(size_of(te, 0), DEFAULT_SIZE + 3);
+    call_trap(0xA9CD, 'V', "L", te);
+    call_trap(0xA914, 'V', "L", w);
+}
+
+static void test_mixed_line_has_room_for_every_run(void) {
+    enum { SIZE = 15 };
+    uint32_t w = test_window(), te = styled_text("gggg");
+    int most_ascent = 0, most_below = 0, tallest = 0, fonts[] = {MONACO, GENEVA};
+    for (int i = 0; i < 2; i++) {
+        int ascent, descent, widest, leading;
+        font_info(fonts[i], SIZE, 0, &ascent, &descent, &widest, &leading);
+        if (ascent > most_ascent) most_ascent = ascent;
+        if (descent + leading > most_below) most_below = descent + leading;
+        if (ascent + descent + leading > tallest) tallest = ascent + descent + leading;
+        select_text(te, 2 * i, 2 * i + 2);
+        set_style(te, DO_FONT | DO_SIZE, text_style(fonts[i], 0, SIZE, 0));
+    }
+    CHECK(most_ascent + most_below > tallest);
+    CHECK_EQ(text_height(te, 1, 1), most_ascent + most_below);
+    call_trap(0xA9CD, 'V', "L", te);
+    call_trap(0xA914, 'V', "L", w);
+}
+
+static uint32_t line_heights(uint32_t te) { return deref(RD32(style_record(te) + 8)); }
+
+static void test_fixed_line_height_stays(void) {
+    enum { FIXED = 0x8000, HEIGHT = 40, MIDDLE = 1 };
+    uint32_t w = test_window(), te = styled_text("one\rtwo\rthree");
+    int plain = text_height(te, 1, 1);
+    WR16(line_heights(te) + 4 * MIDDLE, FIXED | HEIGHT);
+    CHECK_EQ(text_height(te, 2, 2), HEIGHT);
+    CHECK_EQ(text_height(te, 1, 3), 2 * plain + HEIGHT);
+    call_trap(0xA9D0, 'V', "L", te);
+    CHECK_EQ(RD16(line_heights(te) + 4 * MIDDLE), FIXED | HEIGHT);
+
+    select_text(te, 5, 5);
+    call_trap(0xA9DC, 'V', "WL", 'x', te);
+    CHECK_EQ(text_height(te, 2, 2), HEIGHT);
+    select_text(te, 0, 0);
+    call_trap(0xA9DC, 'V', "WL", '\r', te);
+    CHECK_EQ(text_height(te, 2, 2), plain);
+    CHECK_EQ(text_height(te, 3, 3), HEIGHT);
+    CHECK_EQ(text_height(te, 4, 4), plain);
+    select_text(te, 7, 7);
+    call_trap(0xA9DC, 'V', "WL", '\r', te);
+    CHECK_EQ(text_height(te, 1, 5), 5 * plain);
+
+    WR16(line_heights(te), FIXED | HEIGHT);
+    call_trap(0xA9CF, 'V', "LLL", pstring("one") + 1, 3, te);
+    CHECK_EQ(text_height(te, 1, 1), plain);
+    call_trap(0xA9CD, 'V', "L", te);
+    call_trap(0xA914, 'V', "L", w);
+}
+
+static void put_scrap_text(uint32_t text, int length) {
+    call_trap(0xA9FC, 'L', "");
+    call_trap(0xA9FE, 'L', "LLL", length, FOURCC('T', 'E', 'X', 'T'), text);
+}
+
+static int text_length(uint32_t te) { return (int)mm_handle_size(call_trap(0xA9CB, 'L', "L", te)); }
+
+static void test_text_stops_at_the_limit(void) {
+    enum { LIMIT = 32767, TOO_MUCH = 40000 };
+    uint32_t w = test_window(), te = styled_text(""), text = mm_new_ptr(TOO_MUCH);
+    memset(mem + text, 'm', TOO_MUCH);
+    put_scrap_text(text, TOO_MUCH);
+    call_trap(0xA83D, 'V', "LW", te, 0);
+    CHECK_EQ(text_length(te), LIMIT);
+    CHECK_EQ(RD16(deref(te) + 32), LIMIT);
+    CHECK_EQ(RD16(deref(te) + 34), LIMIT);
+    call_trap(0xA9DC, 'V', "WL", 'x', te);
+    CHECK_EQ(text_length(te), LIMIT);
+    select_text(te, 0, 10);
+    call_trap(0xA9DC, 'V', "WL", 'x', te);
+    CHECK_EQ(text_length(te), LIMIT - 9);
+    call_trap(0xA9DE, 'V', "LLL", text, TOO_MUCH, te);
+    CHECK_EQ(text_length(te), LIMIT);
+    call_trap(0xA9CF, 'V', "LLL", text, TOO_MUCH, te);
+    CHECK_EQ(text_length(te), LIMIT);
+    call_trap(0xA9FC, 'L', "");
+    mm_dispose_ptr(text);
+    call_trap(0xA9CD, 'V', "L", te);
+    call_trap(0xA914, 'V', "L", w);
+}
+
+#ifndef _WIN32
+static void paste_after_copying_bold(uint32_t from, uint32_t to) {
+    call_trap(0xA9D5, 'V', "L", from);
+    plat_clipboard_set("wxyz", 4);
+    select_text(to, 0, text_length(to));
+    call_trap(0xA83D, 'V', "LW", to, 0);
+    CHECK_EQ(text_length(to), 4);
+}
+
+static void test_styles_stay_with_their_own_text(void) {
+    SDL_setenv("SDL_VIDEODRIVER", "dummy", 1);
+    CHECK_EQ(SDL_VideoInit("dummy"), 0);
+    uint32_t w = test_window(), from = styled_text("abCD"), to = styled_text("");
+    select_text(from, 2, 4);
+    set_style(from, DO_FACE, text_style(0, BOLD, 0, 0));
+    select_text(from, 0, 4);
+    plat_headless = false;
+    call_trap(0xA9D5, 'V', "L", from);
+    call_trap(0xA83D, 'V', "LW", to, 0);
+    CHECK_EQ(face_of(to, 1), 0);
+    CHECK_EQ(face_of(to, 3), BOLD);
+    paste_after_copying_bold(from, to);
+    CHECK_EQ(memcmp(mem + deref(call_trap(0xA9CB, 'L', "L", to)), "wxyz", 4), 0);
+    CHECK_EQ(face_of(to, 3), face_of(to, 1));
+    plat_headless = true;
+    call_trap(0xA9FC, 'L', "");
+    call_trap(0xA9CD, 'V', "L", to);
+    call_trap(0xA9CD, 'V', "L", from);
+    call_trap(0xA914, 'V', "L", w);
+    SDL_VideoQuit();
+}
+#endif
 
 static void test_styles_travel_with_text(void) {
     uint32_t w = test_window(), from = styled_text("plainBOLD"), to = styled_text("[]");
@@ -1010,7 +1139,14 @@ int main(int argc, char **argv) {
     test_styled_text_keeps_a_style_per_run();
     test_styles_follow_typing();
     test_style_changes();
+    test_default_size_grows();
+    test_mixed_line_has_room_for_every_run();
+    test_fixed_line_height_stays();
+    test_text_stops_at_the_limit();
     test_styles_travel_with_text();
+#ifndef _WIN32
+    test_styles_stay_with_their_own_text();
+#endif
     test_styled_text_is_drawn_in_its_styles();
     test_menu_items();
     test_dialogs();

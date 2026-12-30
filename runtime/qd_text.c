@@ -374,14 +374,14 @@ static int actual_family(int family) {
     return family == applicationFont ? geneva : family;
 }
 
-static int actual_size(int family, int size) {
+int font_actual_size(int family, int size) {
     enum { systemFont = 0, SYSTEM_SIZE = 12 };
     return size <= 0 || family == systemFont ? SYSTEM_SIZE : size;
 }
 
 const Strike *font_strike(int family, int size, int face) {
     family = actual_family(family);
-    size = actual_size(family, size);
+    size = font_actual_size(family, size);
     face &= 3;
     for (int i = 0; i < ncache; i++)
         if (cache[i].family == family && cache[i].size == size && cache[i].face == face) return cache[i].s;
@@ -710,7 +710,7 @@ static uint32_t port_width_table(uint32_t port) {
     if (!table) table = mm_new_handle(WIDTH_TABLE_BYTES);
     uint32_t p = deref(table);
     int family = (int16_t)RD16(port + PORT_TXFONT), size = (int16_t)RD16(port + PORT_TXSIZE), face = RD8(port + PORT_TXFACE);
-    int used_family = actual_family(family), used_size = actual_size(used_family, size);
+    int used_family = actual_family(family), used_size = font_actual_size(used_family, size);
     FontResource resource;
     int from_program = app_font(used_family, used_size, &resource) != NULL;
     memset(mem + p, 0, WIDTH_TABLE_BYTES);

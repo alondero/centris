@@ -39,6 +39,9 @@ LineMetrics style_metrics(TextStyle style);
 void line_metrics_resize(uint32_t styles, int lines);
 void line_metrics_set(uint32_t styles, int line, LineMetrics metrics);
 LineMetrics line_metrics(uint32_t styles, int line);
+bool line_is_fixed(uint32_t styles, int line);
+void line_fix(uint32_t styles, int line, int height);
+void line_metrics_forget(uint32_t styles);
 
 uint32_t style_scrap_new(uint32_t styles, int from, int to);
 StyleRuns style_scrap_read(uint32_t scrap);

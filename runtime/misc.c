@@ -191,6 +191,8 @@ void t_SystemEdit(uint32_t op) {
 void t_OpenDeskAcc(uint32_t op) { (void)op; pop_l(); ret_w(0); }
 void t_CloseDeskAcc(uint32_t op) { (void)op; pop_w(); }
 
+enum { noTypeErr = -102 };
+
 static uint32_t scrap(void) {
     uint32_t h = RD32(LM_ScrapHandle);
     if (!h) {
@@ -208,6 +210,23 @@ void t_ZeroScrap(uint32_t op) {
     ret_l(0);
 }
 
+static char *published_text;
+static int published_length;
+
+static void publish_text(uint32_t text, uint32_t length) {
+    free(published_text);
+    plat_clipboard_set((const char *)mem + text, (int)length);
+    published_length = plat_clipboard_get(&published_text);
+}
+
+static bool clipboard_replaced(void) {
+    char *text = NULL;
+    int n = plat_clipboard_get(&text);
+    bool replaced = n > 0 && (n != published_length || memcmp(text, published_text, (size_t)n));
+    free(text);
+    return replaced;
+}
+
 void t_PutScrap(uint32_t op) {
     (void)op;
     uint32_t src = pop_l(), type = pop_l(), len = pop_l();
@@ -218,7 +237,7 @@ void t_PutScrap(uint32_t op) {
     WR32(p + 4, len);
     memcpy(mem + p + 8, mem + src, len);
     WR32(LM_ScrapSize, mm_handle_size(h));
-    if (type == FOURCC('T', 'E', 'X', 'T')) plat_clipboard_set((const char *)mem + src, (int)len);
+    if (type == FOURCC('T', 'E', 'X', 'T')) publish_text(src, len);
     ret_l(0);
 }
 
@@ -240,6 +259,7 @@ void t_GetScrap(uint32_t op) {
         }
         free(text);
     }
+    if (type == FOURCC('s', 't', 'y', 'l') && clipboard_replaced()) { ret_l((uint32_t)noTypeErr); return; }
     uint32_t h = scrap(), size = mm_handle_size(h), p = 0;
     while (p + 8 <= size) {
         uint32_t t = RD32(deref(h) + p), len = RD32(deref(h) + p + 4);
@@ -254,7 +274,7 @@ void t_GetScrap(uint32_t op) {
         }
         p += 8 + len + (len & 1);
     }
-    ret_l((uint32_t)-102);
+    ret_l((uint32_t)noTypeErr);
 }
 
 static const uint16_t arrow_data[16] = {

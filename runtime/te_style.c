@@ -42,7 +42,10 @@ void style_apply(TextStyle *style, int mode, TextStyle change) {
     if (mode & doFace) style->face = change.face;
     if (mode & doSize) style->size = change.size;
     if (mode & doColor) memcpy(style->colour, change.colour, sizeof style->colour);
-    if (mode & addSize) style->size = style->size + change.size > 0 ? style->size + change.size : 1;
+    if (mode & addSize) {
+        int size = (style->size ? style->size : font_actual_size(style->font, 0)) + change.size;
+        style->size = size > 0 ? size : 1;
+    }
 }
 
 static uint32_t run_address(uint32_t styles, int i) { return deref(styles) + RUNS + RUN_SIZE * (uint32_t)i; }
@@ -298,6 +301,8 @@ void set_insertion_style(uint32_t styles, const TextStyle *style) {
     text_style_write(scrap + SCRAP_RUNS + SCRAP_STYLE, *style);
 }
 
+enum { FIXED_HEIGHT = 0x8000 };
+
 void line_metrics_resize(uint32_t styles, int lines) {
     mm_set_handle_size(RD32(deref(styles) + LINE_TABLE), LINE_SIZE * ((uint32_t)lines + 1));
 }
@@ -312,5 +317,19 @@ LineMetrics line_metrics(uint32_t styles, int line) {
     uint32_t table = RD32(deref(styles) + LINE_TABLE), last = mm_handle_size(table) / LINE_SIZE;
     if (!last) return (LineMetrics){0, 0};
     uint32_t element = deref(table) + LINE_SIZE * ((uint32_t)line < last ? (uint32_t)line : last - 1);
-    return (LineMetrics){(int16_t)RD16(element), (int16_t)RD16(element + 2)};
+    return (LineMetrics){(int)(RD16(element) & ~(uint32_t)FIXED_HEIGHT), (int16_t)RD16(element + 2)};
 }
+
+static uint32_t line_element(uint32_t styles, int line) {
+    uint32_t table = RD32(deref(styles) + LINE_TABLE);
+    return LINE_SIZE * ((uint32_t)line + 1) <= mm_handle_size(table) ? deref(table) + LINE_SIZE * (uint32_t)line : 0;
+}
+
+bool line_is_fixed(uint32_t styles, int line) {
+    uint32_t element = line_element(styles, line);
+    return element && RD16(element) & FIXED_HEIGHT;
+}
+
+void line_fix(uint32_t styles, int line, int height) { WR16(line_element(styles, line), (uint16_t)(height | FIXED_HEIGHT)); }
+
+void line_metrics_forget(uint32_t styles) { mm_set_handle_size(RD32(deref(styles) + LINE_TABLE), 0); }
