@@ -6,12 +6,13 @@
 #define SDL_MAIN_HANDLED 1
 #include <SDL.h>
 #endif
-#include "runtime.h"
+#include "sound_format.h"
 
 enum { nullCmd = 0, quietCmd = 3, flushCmd = 4, callBackCmd = 13, soundCmd = 80, bufferCmd = 81 };
 
-enum { SH_SAMPLES = 0, SH_LENGTH = 4, SH_RATE = 8, SH_ENCODE = 20, SH_DATA = 22 };
-enum { queueFull = -203 };
+enum { queueFull = -203, resProblem = -204, badChannel = -205, badFileFormat = -208, channelBusy = -209, channelNotBusy = -211 };
+enum { SELECTION_START = 4, SELECTION_END = 8, unitTypeSeconds = 0 };
+enum { START_FILE_PLAY = 0x00000008, PAUSE_FILE_PLAY = 0x00040008, STOP_FILE_PLAY = 0x00080008 };
 #define COMMAND_QUEUE_LENGTH 128
 
 enum { DBH_CHANNELS = 0, DBH_SAMPLE_SIZE = 2, DBH_COMPRESSION = 4, DBH_RATE = 8, DBH_BUFFERS = 12, DBH_PROC = 20 };
@@ -28,11 +29,6 @@ typedef struct WaveChunk {
 #endif
 
 typedef struct {
-    uint32_t rate;
-    int channels, bits;
-} WaveFormat;
-
-typedef struct {
     uint32_t chan;           /* SndChannel pointer in 68k memory */
     uint32_t user_routine;
     int dev;
@@ -43,6 +39,8 @@ typedef struct {
 #endif
     uint8_t *pcm;
     int playing;
+    bool from_file, paused;
+    uint32_t file_completion, ticks_left;
     uint32_t done_tick;      /* headless or no audio device: tick at which playback ends */
     uint8_t pending[COMMAND_QUEUE_LENGTH][8];
     int npending;
@@ -75,8 +73,6 @@ static int wave_open(const WaveDevice *wd) {
     return wd->dev != 0;
 #endif
 }
-
-static uint32_t frame_bytes(WaveFormat f) { return (uint32_t)(f.channels * f.bits / 8); }
 
 static int same_format(WaveFormat a, WaveFormat b) {
     return a.rate == b.rate && a.channels == b.channels && a.bits == b.bits;
@@ -152,6 +148,7 @@ static void stop(Chan *c) {
     free(c->pcm);
     c->pcm = NULL;
     c->playing = 0;
+    c->paused = false;
     c->dbl = 0;
 }
 
@@ -175,6 +172,7 @@ static uint32_t chunks_queued(Chan *c) {
 
 static int finished(Chan *c) {
     if (!c->playing) return 1;
+    if (c->paused) return 0;
     if (c->dbl) return 0;
     if (plat_headless || c->dev < 0) return plat_ticks() >= c->done_tick;
 #ifdef _WIN32
@@ -212,36 +210,28 @@ static int find_sound_header(const uint8_t *d, uint32_t len, uint32_t *hdr_off) 
 #undef B32
 }
 
-static void start(Chan *c, uint32_t header, uint32_t samples, uint32_t available) {
-    uint32_t n = RD32(header + SH_LENGTH), rate = RD16(header + SH_RATE);
-    int encode = (int)RD8(header + SH_ENCODE);
-    if (encode != 0) {
-        rt_warn_once("sndenc", "unsupported sound encoding %d", encode);
-        return;
-    }
-    if (n > available) n = available;
-    if (rate < 1000) rate = 22254;
+static void play(Chan *c, const SampledSound *sound) {
+    uint32_t rate = sound->format.rate, bytes = sound->frames * frame_bytes(sound->format);
     stop(c);
     c->playing = 1;
-    uint32_t duration = (uint32_t)((uint64_t)n * 60 / rate) + 1;
+    uint32_t duration = (uint32_t)((uint64_t)sound->frames * 60 / rate) + 1;
     c->done_tick = plat_ticks() + duration;
-    if (rt_trace_traps) rt_log("sound start samples=%u rate=%u ticks=%u", n, rate, duration);
+    if (rt_trace_traps) rt_log("sound start samples=%u rate=%u ticks=%u", sound->frames, rate, duration);
     if (plat_headless) return;
     rt_lag("snd acquire before");
-    c->dev = acquire_wave_device((WaveFormat){rate, 1, 8});
+    c->dev = acquire_wave_device(sound->format);
     rt_lag("snd acquire dev=%d", c->dev);
     if (c->dev < 0) return;
-    c->pcm = (uint8_t *)malloc(n ? n : 1);
+    c->pcm = sound_host_samples(sound);
     if (!c->pcm) {
         stop(c);
         c->playing = 1;
         return;
     }
-    memcpy(c->pcm, mem + samples, n);
 #ifdef _WIN32
     memset(&c->hdr, 0, sizeof c->hdr);
     c->hdr.lpData = (LPSTR)c->pcm;
-    c->hdr.dwBufferLength = n;
+    c->hdr.dwBufferLength = bytes;
     rt_lag("snd prepare before");
     if (waveOutPrepareHeader(wave_devs[c->dev].wo, &c->hdr, sizeof c->hdr) != MMSYSERR_NOERROR) {
         stop(c);
@@ -254,7 +244,7 @@ static void start(Chan *c, uint32_t header, uint32_t samples, uint32_t available
     rt_lag("snd write after");
 #else
     WaveDevice *wd = &wave_devs[c->dev];
-    if (SDL_QueueAudio(wd->dev, c->pcm, (Uint32)n) != 0) {
+    if (SDL_QueueAudio(wd->dev, c->pcm, (Uint32)bytes) != 0) {
         SDL_ClearQueuedAudio(wd->dev);
         SDL_CloseAudioDevice(wd->dev);
         wd->dev = 0;
@@ -267,20 +257,18 @@ static void start(Chan *c, uint32_t header, uint32_t samples, uint32_t available
 #endif
 }
 
-static void start_resource(Chan *c, uint32_t resource, uint32_t len) {
-    uint32_t offset;
+static bool sound_from_resource(uint32_t handle, SampledSound *sound) {
+    uint32_t resource = deref(handle), len = mm_handle_size(handle), offset;
     if (!find_sound_header(mem + resource, len, &offset)) {
         rt_warn_once("sndfmt", "unsupported 'snd ' resource layout");
-        return;
+        return false;
     }
-    start(c, resource + offset, resource + offset + SH_DATA, len - offset - SH_DATA);
+    return sound_from_header(resource + offset, resource + len, sound);
 }
 
 static void start_buffer(Chan *c, uint32_t header) {
-    if (!header) return;
-    uint32_t samples = RD32(header + SH_SAMPLES);
-    samples = (samples ? samples : header + SH_DATA) & ADDR_MASK;
-    start(c, header, samples, ADDR_MASK + 1 - samples);
+    SampledSound sound;
+    if (header && sound_from_header(header, 0, &sound)) play(c, &sound);
 }
 
 static void run_callback(Chan *c, const uint8_t cmd[8]) {
@@ -290,6 +278,15 @@ static void run_callback(Chan *c, const uint8_t cmd[8]) {
     for (int i = 0; i < 8; i++) WR8(cmd_addr + i, cmd[i]);
     GuestState *saved = guest_state_save();
     guest_call(c->user_routine, 'V', "LL", c->chan, cmd_addr);
+    guest_state_restore(saved);
+}
+
+static void end_file_play(Chan *c) {
+    if (!c->from_file) return;
+    c->from_file = false;
+    if (!c->file_completion) return;
+    GuestState *saved = guest_state_save();
+    guest_call(c->file_completion, 'V', "L", c->chan);
     guest_state_restore(saved);
 }
 
@@ -406,6 +403,7 @@ void sound_idle(void) {
         if (!c->chan || !finished(c)) continue;
         if (c->playing) stop(c);
         uint32_t chan = c->chan;
+        end_file_play(c);
         while (c->chan == chan && c->npending > 0 && finished(c)) {
             uint8_t cmd[8];
             memcpy(cmd, c->pending[0], 8);
@@ -451,9 +449,18 @@ void t_SndDisposeChannel(uint32_t op) {
     if (c) {
         stop(c);
         c->npending = 0;
+        end_file_play(c);
         c->chan = 0;
     }
     ret_w(0);
+}
+
+static void wait_until_finished(Chan *c) {
+    while (!finished(c)) {
+        plat_pump(5);
+        if (plat_headless) plat_sleep_ms(1);
+    }
+    stop(c);
 }
 
 void t_SndPlay(uint32_t op) {
@@ -461,17 +468,11 @@ void t_SndPlay(uint32_t op) {
     rt_lag("SndPlay begin");
     int async = pop_bool();
     uint32_t snd = pop_l(), ch = pop_l();
-    uint32_t len = mm_handle_size(snd);
     Chan tmp = {.dev = -1}, *c = ch ? chan_of(ch) : &tmp;
     if (!c) { ret_w((uint16_t)-205); return; }
-    start_resource(c, deref(snd), len);
-    if (!async || !ch) {
-        while (!finished(c)) {
-            plat_pump(5);
-            if (plat_headless) plat_sleep_ms(1);
-        }
-        stop(c);
-    }
+    SampledSound sound;
+    if (sound_from_resource(snd, &sound)) play(c, &sound);
+    if (!async || !ch) wait_until_finished(c);
     rt_lag("SndPlay end");
     ret_w(0);
 }
@@ -555,6 +556,67 @@ void t_SndDoImmediate(uint32_t op) {
     ret_w(0);
 }
 
+static uint32_t frame_at(uint32_t fixed_seconds, const SampledSound *sound) {
+    uint64_t frame = ((uint64_t)fixed_seconds * sound->format.rate) >> 16;
+    return frame < sound->frames ? (uint32_t)frame : sound->frames;
+}
+
+static void select_seconds(uint32_t selection, SampledSound *sound) {
+    if (!selection || RD32(selection) != unitTypeSeconds) return;
+    uint32_t start = frame_at(RD32(selection + SELECTION_START), sound), end = frame_at(RD32(selection + SELECTION_END), sound);
+    sound->samples += start * frame_bytes(sound->format);
+    sound->frames = end > start ? end - start : 0;
+}
+
+static int start_file_play(uint32_t chan, int16_t file, int16_t resource, uint32_t selection, uint32_t completion, int async) {
+    Chan tmp = {.dev = -1}, *c = chan ? chan_of(chan) : &tmp;
+    if (!c || (async && !chan)) return badChannel;
+    if (c->from_file) return channelBusy;
+    SampledSound sound;
+    uint32_t size = 0, handle = file ? 0 : rsrc_get(FOURCC('s', 'n', 'd', ' '), resource);
+    if (!file && !handle) return resProblem;
+    uint8_t *contents = file ? file_contents(file, &size) : NULL;
+    bool known = file ? contents && sound_from_aiff(contents, size, &sound) : sound_from_resource(handle, &sound);
+    if (known) {
+        select_seconds(selection, &sound);
+        play(c, &sound);
+    }
+    free(contents);
+    if (!known) return badFileFormat;
+    if (async) {
+        c->from_file = true;
+        c->file_completion = completion;
+    } else {
+        wait_until_finished(c);
+    }
+    return 0;
+}
+
+static int toggle_file_pause(Chan *c) {
+    if (!c) return badChannel;
+    if (!c->from_file || !c->playing) return channelNotBusy;
+    c->paused = !c->paused;
+    if (c->paused) c->ticks_left = c->done_tick > plat_ticks() ? c->done_tick - plat_ticks() : 0;
+    else c->done_tick = plat_ticks() + c->ticks_left;
+    if (c->dev < 0) return 0;
+#ifdef _WIN32
+    if (c->paused) waveOutPause(wave_devs[c->dev].wo);
+    else waveOutRestart(wave_devs[c->dev].wo);
+#else
+    SDL_PauseAudioDevice(wave_devs[c->dev].dev, c->paused);
+#endif
+    return 0;
+}
+
+static int stop_file_play(Chan *c, int at_once) {
+    if (!c) return badChannel;
+    if (!c->from_file) return 0;
+    if (at_once || c->paused) stop(c);
+    else wait_until_finished(c);
+    end_file_play(c);
+    return 0;
+}
+
 void t_SoundDispatch(uint32_t op) {
     (void)op;
     uint32_t selector = D(0) & 0x00FFFFFFu;
@@ -598,6 +660,23 @@ void t_SoundDispatch(uint32_t op) {
         uint32_t header = pop_l();
         Chan *c = chan_of(pop_l());
         ret_w((uint16_t)(c ? dbl_start(c, header) : -205));
+        break;
+    }
+    case START_FILE_PLAY: {
+        int async = pop_bool();
+        uint32_t completion = pop_l(), selection = pop_l();
+        pop_l();
+        pop_l();
+        int16_t resource = pop_w(), file = pop_w();
+        ret_w((uint16_t)start_file_play(pop_l(), file, resource, selection, completion, async));
+        break;
+    }
+    case PAUSE_FILE_PLAY:
+        ret_w((uint16_t)toggle_file_pause(chan_of(pop_l())));
+        break;
+    case STOP_FILE_PLAY: {
+        int at_once = pop_bool();
+        ret_w((uint16_t)stop_file_play(chan_of(pop_l()), at_once));
         break;
     }
     default:
