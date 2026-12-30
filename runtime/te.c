@@ -833,12 +833,10 @@ void t_TEDispatch(uint32_t op) {
     }
     case 9: {
         uint32_t h = pop_l();
-        int32_t start = (int32_t)pop_l(), end = (int32_t)pop_l();
-        int n = g16(h, TE_NLINES);
-        if (start < 0) start = 0;
-        if (end > n) end = n;
-        if (end < start) end = start;
-        ret_l((uint32_t)lines_height(h, start, end));
+        int32_t first = (int32_t)pop_l(), last = (int32_t)pop_l(), lines = g16(h, TE_NLINES);
+        if (first < 1) first = 1;
+        if (last > lines) last = lines;
+        ret_l((uint32_t)(first > last ? 0 : lines_height(h, first - 1, last)));
         break;
     }
     case 10: {
