@@ -1,7 +1,7 @@
 """Emit C source for the recompiled PowerPC functions."""
-from .analyze import always_leaves
-
 import copy
+
+from .analyze import always_leaves
 
 
 def fname(an, offset):
