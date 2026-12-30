@@ -3887,26 +3887,7 @@ static int16_t resource_path_open(uint32_t spec, char *out, int max) {
         snprintf(out, (size_t)max, "%s", side);
         return noErr;
     }
-    if (exists) {
-        FILE *f = fopen(data, "rb");
-        if (f) {
-            uint8_t h[16];
-            size_t got = fread(h, 1, sizeof h, f);
-            fclose(f);
-            if (got == 16) {
-                uint32_t doff = be32p(h), moff = be32p(h + 4);
-                uint32_t dlen = be32p(h + 8), mlen = be32p(h + 12);
-                PlatFsInfo ds;
-                plat_fs_stat(data, &ds);
-                if (doff >= 16 && moff >= 16 && (uint64_t)doff + dlen <= ds.size &&
-                    (uint64_t)moff + mlen <= ds.size) {
-                    snprintf(out, (size_t)max, "%s", data);
-                    return noErr;
-                }
-            }
-        }
-    }
-    return fnfErr;
+    return rsrc_fork_missing(data);
 }
 
 int16_t ppc_FSpOpenResFile(uint32_t spec, int perm) {
