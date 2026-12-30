@@ -1,5 +1,7 @@
 """Emit C source for the recompiled PowerPC functions."""
 
+import copy
+
 
 def fname(an, offset):
     """C name of the function at a code-section offset (named by its guest address)."""
@@ -11,20 +13,20 @@ _FP_SINGLE = {
     "fsubs": "((float)ppc_fd(%(a)d) - (float)ppc_fd(%(b)d))",
     "fdivs": "((float)ppc_fd(%(a)d) / (float)ppc_fd(%(b)d))",
     "fmuls": "((float)ppc_fd(%(a)d) * (float)ppc_fd(%(c)d))",
-    "fmadds": "((float)ppc_fd(%(a)d) * (float)ppc_fd(%(c)d) + (float)ppc_fd(%(b)d))",
-    "fmsubs": "((float)ppc_fd(%(a)d) * (float)ppc_fd(%(c)d) - (float)ppc_fd(%(b)d))",
-    "fnmsubs": "(-((float)ppc_fd(%(a)d) * (float)ppc_fd(%(c)d) - (float)ppc_fd(%(b)d)))",
-    "fnmadds": "(-((float)ppc_fd(%(a)d) * (float)ppc_fd(%(c)d) + (float)ppc_fd(%(b)d)))",
+    "fmadds": "fmaf((float)ppc_fd(%(a)d), (float)ppc_fd(%(c)d), (float)ppc_fd(%(b)d))",
+    "fmsubs": "fmaf((float)ppc_fd(%(a)d), (float)ppc_fd(%(c)d), -(float)ppc_fd(%(b)d))",
+    "fnmsubs": "-fmaf((float)ppc_fd(%(a)d), (float)ppc_fd(%(c)d), -(float)ppc_fd(%(b)d))",
+    "fnmadds": "-fmaf((float)ppc_fd(%(a)d), (float)ppc_fd(%(c)d), (float)ppc_fd(%(b)d))",
 }
 _FP_DOUBLE = {
     "fadd": "ppc_fd(%(a)d) + ppc_fd(%(b)d)",
     "fsub": "ppc_fd(%(a)d) - ppc_fd(%(b)d)",
     "fdiv": "ppc_fd(%(a)d) / ppc_fd(%(b)d)",
     "fmul": "ppc_fd(%(a)d) * ppc_fd(%(c)d)",
-    "fmadd": "ppc_fd(%(a)d) * ppc_fd(%(c)d) + ppc_fd(%(b)d)",
-    "fmsub": "ppc_fd(%(a)d) * ppc_fd(%(c)d) - ppc_fd(%(b)d)",
-    "fnmsub": "-(ppc_fd(%(a)d) * ppc_fd(%(c)d) - ppc_fd(%(b)d))",
-    "fnmadd": "-(ppc_fd(%(a)d) * ppc_fd(%(c)d) + ppc_fd(%(b)d))",
+    "fmadd": "fma(ppc_fd(%(a)d), ppc_fd(%(c)d), ppc_fd(%(b)d))",
+    "fmsub": "fma(ppc_fd(%(a)d), ppc_fd(%(c)d), -ppc_fd(%(b)d))",
+    "fnmsub": "-fma(ppc_fd(%(a)d), ppc_fd(%(c)d), -ppc_fd(%(b)d))",
+    "fnmadd": "-fma(ppc_fd(%(a)d), ppc_fd(%(c)d), ppc_fd(%(b)d))",
 }
 _CR_LOGIC = {
     "crand": "%s & %s", "crandc": "%s & !%s", "cror": "%s | %s", "crorc": "%s | !%s",
@@ -40,6 +42,20 @@ _STORE_PLAIN = {
     "stbux": "WR8(ea, ppc.r[%d])", "sthx": "WR16(ea, ppc.r[%d])", "sthux": "WR16(ea, ppc.r[%d])",
     "stwbrx": "WR32(ea, ppc_bswap32(ppc.r[%d]))", "sthbrx": "WR16(ea, ppc_bswap16(ppc.r[%d]))",
 }
+_ADDENDS = {
+    "add": ("ppc.r[%(a)d]", "ppc.r[%(b)d]"),
+    "addc": ("ppc.r[%(a)d]", "ppc.r[%(b)d]"),
+    "adde": ("ppc.r[%(a)d]", "ppc.r[%(b)d]"),
+    "addze": ("ppc.r[%(a)d]", "0u"),
+    "addme": ("ppc.r[%(a)d]", "~0u"),
+    "subf": ("~ppc.r[%(a)d]", "ppc.r[%(b)d]"),
+    "subfc": ("~ppc.r[%(a)d]", "ppc.r[%(b)d]"),
+    "subfe": ("~ppc.r[%(a)d]", "ppc.r[%(b)d]"),
+    "subfze": ("~ppc.r[%(a)d]", "0u"),
+    "subfme": ("~ppc.r[%(a)d]", "~0u"),
+    "neg": ("~ppc.r[%(a)d]", "0u"),
+}
+_CHECKED = {"mullw": "ppc_mullwo", "divw": "ppc_divwo", "divwu": "ppc_divwuo"}
 _FP_INDEXED_LOAD = {"lfsx": "ppc_load_f32(ea)", "lfsux": "ppc_load_f32(ea)",
                     "lfdx": "ppc_rd64(ea)", "lfdux": "ppc_rd64(ea)"}
 _FP_INDEXED_STORE = {"stfsx": "ppc_store_f32(ea, ppc_fd(%d))", "stfsux": "ppc_store_f32(ea, ppc_fd(%d))",
@@ -62,7 +78,19 @@ def emit_insn(ins, an):
     def fatal(what):
         out.append('rt_fatal_at(0x%06Xu, "%s");' % (an.layout.CODE_BASE + ins.addr, what))
 
-    if op == "addi":
+    if ins.oe and op in _ADDENDS:
+        first, second = (term % {"a": ra, "b": rb} for term in _ADDENDS[op])
+        plain = copy.copy(ins)
+        plain.oe = plain.rc = 0
+        out.append("{ uint32_t first = %s, second = %s; %s ppc_set_add_overflow(first, second, ppc.r[%d]); }" % (
+            first, second, " ".join(emit_insn(plain, an)), rd))
+        if ins.rc:
+            cr0()
+    elif ins.oe:
+        out.append("ppc.r[%d] = %s(ppc.r[%d], ppc.r[%d]);" % (rd, _CHECKED[op], ra, rb))
+        if ins.rc:
+            cr0()
+    elif op == "addi":
         if ra == 0:
             out.append("ppc.r[%d] = (uint32_t)(int32_t)%d;" % (rd, ins.simm))
         else:
@@ -328,10 +356,10 @@ def emit_insn(ins, an):
                 base, rb, _STORE_PLAIN[op] % rs))
     elif op == "lwarx":
         base = "ppc.r[%d]" % ra if ra else "0u"
-        out.append("{ uint32_t ea = %s + ppc.r[%d]; ppc.r[%d] = RD32(ea); }" % (base, rb, rd))
+        out.append("{ uint32_t ea = %s + ppc.r[%d]; ppc.r[%d] = ppc_lwarx(ea); }" % (base, rb, rd))
     elif op == "stwcx.":
         base = "ppc.r[%d]" % ra if ra else "0u"
-        out.append("{ uint32_t ea = %s + ppc.r[%d]; WR32(ea, ppc.r[%d]); ppc.cr[0] = 2u | ppc.xer_so; }" % (
+        out.append("{ uint32_t ea = %s + ppc.r[%d]; ppc_stwcx(ea, ppc.r[%d]); }" % (
             base, rb, rs))
     elif op == "lswx":
         base = "ppc.r[%d]" % ra if ra else "0u"

@@ -824,7 +824,7 @@ int main(void) {
         self.assertEqual((ins.op, ins.frc, ins.rc), ("fmadds", 4, 1))
         ins = ppc_decode(0, A(63, 1, 2, 3, 4, 23))
         self.assertEqual((ins.op, ins.frc), ("fsel", 4))
-        ins = ppc_decode(0, (63 << 26) | (1 << 21) | (3 << 11) | (24 << 1))
+        ins = ppc_decode(0, (59 << 26) | (1 << 21) | (3 << 11) | (24 << 1))
         self.assertEqual((ins.op, ins.frt, ins.frb), ("fres", 1, 3))
         ins = ppc_decode(0, (63 << 26) | (1 << 21) | (3 << 11) | (26 << 1))
         self.assertEqual(ins.op, "frsqrte")
@@ -1066,6 +1066,34 @@ int main(void) {
         body = body.replace("if (ppc.r[18] != 0xCAFEBABEu) return 10;    /* lwarx before stwcx overwrite? checked below */",
                             "if (ppc.r[18] != 0x11223344u) return 10;")
         self.run_case(words, body)
+
+    def test_powerpc_multiply_add_rounds_once(self):
+        A = self.A
+        words = [A(op, frt, 1, 2, 1, xo) for op, frt, xo in ((63, 3, 29), (63, 4, 28), (63, 5, 31), (63, 6, 30))]
+        words += [A(op, frt, 7, 8, 7, xo) for op, frt, xo in ((59, 9, 29), (59, 10, 28), (59, 11, 31), (59, 12, 30))]
+        self.run_case(words, r'''
+    const double step = 0x1p-30, single_step = 0x1p-12;
+    ppc_fs(1, 1 + step); ppc_fs(2, -(1 + 2 * step));
+    ppc_fs(7, 1 + single_step); ppc_fs(8, -(1 + 2 * single_step));
+    %(name)s();
+    if (ppc_fd(3) != step * step || ppc_fd(5) != -step * step) return 1;
+    if (ppc_fd(9) != single_step * single_step || ppc_fd(11) != -single_step * single_step) return 2;
+    ppc_fs(2, -ppc_fd(2)); ppc_fs(8, -ppc_fd(8));
+    %(name)s();
+    if (ppc_fd(4) != step * step || ppc_fd(6) != -step * step) return 3;
+    if (ppc_fd(10) != single_step * single_step || ppc_fd(12) != -single_step * single_step) return 4;
+''' % {"name": ppc_fname(self.AnalysisStub(), 0)})
+
+    def test_powerpc_undefined_quotients_do_not_stop_the_program(self):
+        X, overflow_form = self.X, 0x400
+        words = [X(31, 5, 3, 4, 491), X(31, 6, 3, 4, 491) | overflow_form, X(31, 7, 3, 8, 491) | overflow_form,
+                 X(31, 9, 3, 8, 459) | overflow_form]
+        self.run_case(words, r'''
+    ppc.r[3] = 0x80000000u; ppc.r[4] = 0xFFFFFFFFu; ppc.r[8] = 0;
+    %s();
+    if (ppc.r[5] != 0x80000000u) return 1;
+    if (!ppc.xer_ov || !ppc.xer_so) return 2;
+''' % ppc_fname(self.AnalysisStub(), 0))
 
     def test_powerpc_branch_emit_executes(self):
         name = ppc_fname(self.AnalysisStub(), 0)
@@ -1454,7 +1482,7 @@ int main(void) {
             (63 << 26) | (16 << 21) | (2 << 11) | (12 << 1),    # frsp f16, f2
             A(63, 17, 1, 2, 4, 23),            # fsel f17, f1, f2, f4
             A(63, 18, 3, 2, 4, 23),            # fsel f18, f3, f2, f4
-            (63 << 26) | (19 << 21) | (2 << 11) | (24 << 1),    # fres f19, f2
+            (59 << 26) | (19 << 21) | (2 << 11) | (24 << 1),    # fres f19, f2
             (63 << 26) | (20 << 21) | (4 << 11) | (26 << 1),    # frsqrte f20, f4
             (63 << 26) | (21 << 21) | (3 << 11) | (15 << 1),    # fctiwz f21, f3
             (63 << 26) | (22 << 21) | (2 << 11) | (14 << 1),    # fctiw f22, f2
