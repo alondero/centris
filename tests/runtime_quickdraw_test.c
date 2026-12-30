@@ -1886,10 +1886,11 @@ static void test_move_port_to(void) {
 
 enum { RED = 0xFF0000, GREEN = 0x00FF00, BLUE = 0x0000FF, SEARCHED_ENTRY = 77, PROTECTION_ERROR = -154 };
 static int colour_searches;
+static uint32_t searched_colour = RED;
 
 static void answer_colour_search(uint32_t rgb_buf, int *handled, uint32_t *result) {
     colour_searches++;
-    *handled = rgb_from_mac(rgb_buf) == RED;
+    *handled = rgb_from_mac(rgb_buf) == searched_colour;
     *result = *handled ? SEARCHED_ENTRY : 0;
     if (rgb_from_mac(rgb_buf) == GREEN) rgb_to_mac(BLUE, rgb_buf);
 }
@@ -1910,6 +1911,12 @@ static uint32_t drawn_index(uint32_t port, uint32_t rgb) {
     return qd_surface_get_raw(&s, 10 - s.bounds.left, 10 - s.bounds.top);
 }
 
+static uint32_t menu_bar_index(void) {
+    wm_draw_menu_bar();
+    Surface s = {display_draw_page(), display_row_bytes(), display_depth(), display_bounds(), 0};
+    return qd_surface_get_raw(&s, 100, 2);
+}
+
 static int qd_error(void) { return (int16_t)call_trap(0xAA40, 'W', ""); }
 
 static void test_colour_search(void) {
@@ -1927,6 +1934,10 @@ static void test_colour_search(void) {
     colour_searches = 0;
     CHECK_EQ(drawn_index(w, RED), SEARCHED_ENTRY);
     CHECK_EQ(colour_searches, 1);
+    menu_bar_index();
+    searched_colour = 0xFFFFFF;
+    CHECK_EQ(menu_bar_index(), SEARCHED_ENTRY);
+    searched_colour = RED;
 
     call_trap(0xAA4C, 'V', "L", never_called);
     CHECK_EQ(colour_index(RED), SEARCHED_ENTRY);
