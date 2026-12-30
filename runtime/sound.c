@@ -13,6 +13,7 @@ enum { nullCmd = 0, quietCmd = 3, flushCmd = 4, callBackCmd = 13, soundCmd = 80,
 enum { queueFull = -203, resProblem = -204, badChannel = -205, badFileFormat = -208, channelBusy = -209, channelNotBusy = -211 };
 enum { SELECTION_START = 4, SELECTION_END = 8, unitTypeSeconds = 0 };
 enum { START_FILE_PLAY = 0x00000008, PAUSE_FILE_PLAY = 0x00040008, STOP_FILE_PLAY = 0x00080008 };
+enum { SC_CHANNEL_PAUSED = 14 };
 #define COMMAND_QUEUE_LENGTH 128
 
 enum { DBH_CHANNELS = 0, DBH_SAMPLE_SIZE = 2, DBH_COMPRESSION = 4, DBH_RATE = 8, DBH_BUFFERS = 12, DBH_PROC = 20 };
@@ -266,9 +267,20 @@ static bool sound_from_resource(uint32_t handle, SampledSound *sound) {
     return sound_from_header(resource + offset, resource + len, sound);
 }
 
+static void end_file_play(Chan *c) {
+    if (!c->from_file) return;
+    c->from_file = false;
+    if (!c->file_completion) return;
+    GuestState *saved = guest_state_save();
+    guest_call(c->file_completion, 'V', "L", c->chan);
+    guest_state_restore(saved);
+}
+
 static void start_buffer(Chan *c, uint32_t header) {
     SampledSound sound;
-    if (header && sound_from_header(header, 0, &sound)) play(c, &sound);
+    if (!header || !sound_from_header(header, 0, &sound)) return;
+    play(c, &sound);
+    end_file_play(c);
 }
 
 static void run_callback(Chan *c, const uint8_t cmd[8]) {
@@ -278,15 +290,6 @@ static void run_callback(Chan *c, const uint8_t cmd[8]) {
     for (int i = 0; i < 8; i++) WR8(cmd_addr + i, cmd[i]);
     GuestState *saved = guest_state_save();
     guest_call(c->user_routine, 'V', "LL", c->chan, cmd_addr);
-    guest_state_restore(saved);
-}
-
-static void end_file_play(Chan *c) {
-    if (!c->from_file) return;
-    c->from_file = false;
-    if (!c->file_completion) return;
-    GuestState *saved = guest_state_save();
-    guest_call(c->file_completion, 'V', "L", c->chan);
     guest_state_restore(saved);
 }
 
@@ -385,6 +388,7 @@ static int dbl_start(Chan *c, uint32_t header) {
     c->dbl_next = 0;
     c->dbl_due_us = plat_microseconds();
     c->playing = 1;
+    end_file_play(c);
     return 0;
 }
 
@@ -471,7 +475,10 @@ void t_SndPlay(uint32_t op) {
     Chan tmp = {.dev = -1}, *c = ch ? chan_of(ch) : &tmp;
     if (!c) { ret_w((uint16_t)-205); return; }
     SampledSound sound;
-    if (sound_from_resource(snd, &sound)) play(c, &sound);
+    if (sound_from_resource(snd, &sound)) {
+        play(c, &sound);
+        end_file_play(c);
+    }
     if (!async || !ch) wait_until_finished(c);
     rt_lag("SndPlay end");
     ret_w(0);
@@ -556,6 +563,8 @@ void t_SndDoImmediate(uint32_t op) {
     ret_w(0);
 }
 
+static bool busy(Chan *c) { return !finished(c) || c->npending; }
+
 static uint32_t frame_at(uint32_t fixed_seconds, const SampledSound *sound) {
     uint64_t frame = ((uint64_t)fixed_seconds * sound->format.rate) >> 16;
     return frame < sound->frames ? (uint32_t)frame : sound->frames;
@@ -571,7 +580,7 @@ static void select_seconds(uint32_t selection, SampledSound *sound) {
 static int start_file_play(uint32_t chan, int16_t file, int16_t resource, uint32_t selection, uint32_t completion, int async) {
     Chan tmp = {.dev = -1}, *c = chan ? chan_of(chan) : &tmp;
     if (!c || (async && !chan)) return badChannel;
-    if (c->from_file) return channelBusy;
+    if (c->from_file || busy(c)) return channelBusy;
     SampledSound sound;
     uint32_t size = 0, handle = file ? 0 : rsrc_get(FOURCC('s', 'n', 'd', ' '), resource);
     if (!file && !handle) return resProblem;
@@ -641,7 +650,8 @@ void t_SoundDispatch(uint32_t op) {
         Chan *c = chan_of(pop_l());
         if (!c) { ret_w((uint16_t)-205); break; }
         uint8_t st[24] = {0};
-        st[12] = (uint8_t)(!finished(c) || c->npending); /* scChannelBusy */
+        st[12] = busy(c); /* scChannelBusy */
+        st[SC_CHANNEL_PAUSED] = c->paused;
         for (uint32_t i = 0; i < len && i < sizeof st; i++) WR8(status + i, st[i]);
         ret_w(0);
         break;

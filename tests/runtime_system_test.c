@@ -419,6 +419,55 @@ static int stop_file(uint32_t chan, int at_once) {
     return (int16_t)call_trap(0xA800, 'W', "LB", chan, at_once);
 }
 
+static int channel_paused(uint32_t chan) {
+    uint32_t status = mm_new_ptr(24);
+    D(0) = 0x00100008;
+    CHECK_EQ(call_trap(0xA800, 'W', "LWL", chan, 24, status), 0);
+    int paused = (int)RD8(status + 14);
+    mm_dispose_ptr(status);
+    return paused;
+}
+
+static uint32_t buffer_command(uint32_t frames) {
+    uint32_t header = mm_new_ptr(22 + frames), command = mm_new_ptr(8);
+    memset(mem + header, 0, 22);
+    memset(mem + header + 22, 0x80, frames);
+    WR32(header + 4, frames);
+    WR32(header + 8, (uint32_t)TUNE_RATE << 16);
+    WR16(command, 81);
+    WR16(command + 2, 0);
+    WR32(command + 4, header);
+    return command;
+}
+
+static void test_files_and_buffers_share_a_channel(void) {
+    write_tune(0, 1, 16, TUNE_RATE);
+    int16_t file = open_tune();
+    uint32_t chan = new_channel(), command = buffer_command(TUNE_RATE / 2);
+    files_ended = 0;
+    CHECK_EQ(call_trap(0xA803, 'W', "LLB", chan, command, 0), 0);
+    CHECK_EQ(start_file(chan, file, 0, 0, 1), channelBusy);
+    wait_ticks(40);
+    CHECK_EQ(channel_busy(chan), 0);
+
+    CHECK_EQ(start_file(chan, file, 0, 0, 1), 0);
+    CHECK_EQ(channel_paused(chan), 0);
+    CHECK_EQ(pause_file(chan), 0);
+    CHECK_EQ(channel_paused(chan), 1);
+    CHECK_EQ(pause_file(chan), 0);
+    CHECK_EQ(channel_paused(chan), 0);
+
+    CHECK_EQ(call_trap(0xA804, 'W', "LL", chan, command), 0);
+    CHECK_EQ(files_ended, 1);
+    CHECK_EQ(channel_busy(chan), 1);
+    CHECK_EQ(pause_file(chan), channelNotBusy);
+    wait_ticks(40);
+    CHECK_EQ(files_ended, 1);
+    CHECK_EQ(channel_busy(chan), 0);
+    dispose_channel(chan);
+    close_tune(file);
+}
+
 static void test_sound_files_play_from_disk(void) {
     write_tune(0, 2, 16, TUNE_RATE / 2);
     int16_t file = open_tune();
@@ -759,6 +808,7 @@ int main(int argc, char **argv) {
         test_full_command_queue();
         test_callback_replaces_its_channel();
         test_sound_files_play_from_disk();
+    test_files_and_buffers_share_a_channel();
     test_sample_sizes();
         test_sound_low_memory();
         test_posted_event_is_rewritten_in_place();
