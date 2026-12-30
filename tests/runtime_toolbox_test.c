@@ -685,6 +685,17 @@ static void test_fixed_line_height_stays(void) {
     call_trap(0xA9DC, 'V', "WL", '\r', te);
     CHECK_EQ(text_height(te, 1, 5), 5 * plain);
 
+    call_trap(0xA9CF, 'V', "LLL", pstring("one\rtwo\rthree") + 1, 13, te);
+    WR16(line_heights(te) + 4 * MIDDLE, FIXED | HEIGHT);
+    select_text(te, 4, 4);
+    call_trap(0xA9DE, 'V', "LLL", pstring("new\r") + 1, 4, te);
+    CHECK_EQ(text_height(te, 2, 2), plain);
+    CHECK_EQ(text_height(te, 3, 3), HEIGHT);
+    select_text(te, 4, 8);
+    call_trap(0xA9D7, 'V', "L", te);
+    CHECK_EQ(text_height(te, 2, 2), HEIGHT);
+    CHECK_EQ(text_height(te, 1, 3), 2 * plain + HEIGHT);
+
     WR16(line_heights(te), FIXED | HEIGHT);
     call_trap(0xA9CF, 'V', "LLL", pstring("one") + 1, 3, te);
     CHECK_EQ(text_height(te, 1, 1), plain);

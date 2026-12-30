@@ -78,10 +78,11 @@ static int lines_height(uint32_t h, int from, int to) {
 static int line_top(uint32_t h, int line) { return rd_rect(tp(h) + TE_DEST).top + lines_height(h, 0, line); }
 
 typedef struct { int start, end, height; } FixedLine;
-typedef struct { FixedLine *line; int count, length; } FixedLines;
+typedef struct { FixedLine *line; int count; } FixedLines;
+typedef struct { int at, removed, inserted; } TextEditing;
 
 static FixedLines fixed_lines(uint32_t h) {
-    FixedLines fixed = {NULL, 0, te_len(h)};
+    FixedLines fixed = {NULL, 0};
     uint32_t styles = styles_of(h);
     int lines = styles ? g16(h, TE_NLINES) : 0;
     for (int k = 0; k < lines; k++) {
@@ -92,13 +93,15 @@ static FixedLines fixed_lines(uint32_t h) {
     return fixed;
 }
 
-static bool same_break(int now, int before, int growth) { return now == before || now == before + growth; }
+static bool same_break(int now, int before, TextEditing edit) {
+    return (before <= edit.at && now == before) ||
+           (before >= edit.at + edit.removed && now == before + edit.inserted - edit.removed);
+}
 
-static void keep_fixed_lines(uint32_t h, FixedLines *fixed) {
-    int growth = te_len(h) - fixed->length;
+static void keep_fixed_lines(uint32_t h, FixedLines *fixed, TextEditing edit) {
     for (int k = 0; k < g16(h, TE_NLINES); k++)
         for (int i = 0; i < fixed->count; i++)
-            if (same_break(line_start(h, k), fixed->line[i].start, growth) && same_break(line_start(h, k + 1), fixed->line[i].end, growth))
+            if (same_break(line_start(h, k), fixed->line[i].start, edit) && same_break(line_start(h, k + 1), fixed->line[i].end, edit))
                 line_fix(styles_of(h), k, fixed->line[i].height);
     free(fixed->line);
 }
@@ -124,7 +127,7 @@ static void ensure_line_capacity(uint32_t h, int nlines) {
     if (mm_handle_size(h) < need) mm_set_handle_size(h, need + 2 * TE_RESERVE_LINES);
 }
 
-static void calc_text(uint32_t h) {
+static void calc_edited_text(uint32_t h, TextEditing edit) {
     int len = (int)mm_handle_size(RD32(tp(h) + TE_HTEXT));
     FixedLines fixed = fixed_lines(h);
     s16(h, TE_LENGTH, len);
@@ -157,8 +160,10 @@ static void calc_text(uint32_t h) {
     WR16(tp(h) + TE_LINESTARTS + 2 * n, (uint16_t)len);
     s16(h, TE_NLINES, n);
     measure_lines(h, n);
-    keep_fixed_lines(h, &fixed);
+    keep_fixed_lines(h, &fixed, edit);
 }
+
+static void calc_text(uint32_t h) { calc_edited_text(h, (TextEditing){0, 0, 0}); }
 
 static int line_of(uint32_t h, int pos) {
     int n = g16(h, TE_NLINES);
@@ -274,7 +279,7 @@ static void replace_styled(uint32_t h, int a, int b, const uint8_t *ins, int n, 
         styles_replace(styles, a, b, n, runs, nlen);
         set_insertion_style(styles, NULL);
     }
-    calc_text(h);
+    calc_edited_text(h, (TextEditing){a, b - a, n});
     s16(h, TE_SELSTART, a + n);
     s16(h, TE_SELEND, a + n);
     int first = line_of(h, a > 0 ? a - 1 : 0);
