@@ -1033,6 +1033,7 @@ void ctx_from_port(DrawCtx *c, uint32_t port) {
 }
 
 void ctx_screen(DrawCtx *c, const HRgn *clip) {
+    forget_search_answers();
     qd_init_screen();
     c->s = screen_surface();
     hr_init(&c->clip);
