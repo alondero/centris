@@ -742,6 +742,8 @@ static int popup_standard(uint32_t m, int top, int left, int init) {
     return result > 0 ? result : 0;
 }
 
+enum { STANDARD_MDEF = 0 };
+
 static uint32_t mdef_entry(uint32_t m) {
     uint32_t proc = RD32(mp(m) + 6);
     if (!proc) return 0;
@@ -810,47 +812,23 @@ static int popup_mdef(uint32_t m, uint32_t entry, int top, int left, int init) {
     return result > 0 ? result : 0;
 }
 
-typedef struct { Rect box; } FallbackPopup;
-
-static int fallback_update(void *ctx, Point p) {
-    FallbackPopup *s = (FallbackPopup *)ctx;
-    return pt_in_rect(p, s->box) ? 1 : 0;
-}
-
-static int popup_fallback(uint32_t m, int top, int left) {
-    int ok = 0;
-    uint32_t saved = qd_port();
-    uint32_t port = overlay_begin(&ok);
-    if (!ok) {
-        wm_overlay_hide();
-        return 0;
-    }
-    qd_set_port(port);
-    int w = (int16_t)RD16(mp(m) + 2);
-    int h = (int16_t)RD16(mp(m) + 4);
-    if (w < 40 || w > SCREEN_W) w = 80;
-    if (h < ITEM_H || h > SCREEN_H) h = ITEM_H + 2;
-    Rect box = mkrect(top, left, top + h, left + w);
-    DrawCtx c;
-    ctx_from_port(&c, port);
-    ctx_solid_rect(&c, box, 0xFFFFFF);
-    ctx_frame_rect(&c, box, 1, 1, 0x000000);
-    ctx_free(&c);
-    wm_overlay_dirty();
-    FallbackPopup s = {box};
-    PopupTrack t = {&s, fallback_update};
-    popup_track(&t);
-    overlay_end(saved, port);
-    return 0;
+static void warn_missing_mdef(uint32_t m) {
+    uint32_t type = 0;
+    int16_t id = 0;
+    char key[32];
+    int known = rsrc_info_by_handle(RD32(mp(m) + 6), &type, &id) && type == FOURCC('M', 'D', 'E', 'F');
+    if (known && id == STANDARD_MDEF) return;
+    int menu_id = (int16_t)RD16(mp(m));
+    const char *shown = count_items(m) > 0 ? "it is drawn as a standard menu" : "it has no standard items, so it cannot open";
+    snprintf(key, sizeof key, "MDEF %d", menu_id);
+    if (known) rt_warn_once(key, "menu %d is drawn by 'MDEF' %d, which was not recompiled: %s", menu_id, id, shown);
+    else rt_warn_once(key, "menu %d is drawn by code which was not recompiled: %s", menu_id, shown);
 }
 
 int menu_popup_select_at(uint32_t m, int top, int left, int item) {
     if (!m || !deref(m)) return 0;
     uint32_t entry = mdef_entry(m);
     if (entry) return popup_mdef(m, entry, top, left, item);
-    if (RD32(mp(m) + 6)) {
-        if (count_items(m) > 0) return popup_standard(m, top, left, item);
-        return popup_fallback(m, top, left);
-    }
+    if (RD32(mp(m) + 6)) warn_missing_mdef(m);
     return popup_standard(m, top, left, item);
 }
