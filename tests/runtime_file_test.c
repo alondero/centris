@@ -1822,6 +1822,35 @@ static uint64_t host_size(const char *dir, const char *name) {
     return info.size;
 }
 
+static void test_data_like_a_resource_fork_is_left_alone(const char *dir) {
+    uint32_t home = make_folder(2, "Lookalike"), text = new_buf(64), spec = new_buf(70);
+    char path[1024];
+    snprintf(path, sizeof path, "%s/Lookalike/Level", dir);
+    FILE *f = fopen(path, "wb");
+    CHECK(f != NULL);
+    if (!f) return;
+    fwrite(rt_rsrc_fork, 1, APP_FORK_SIZE, f);
+    fclose(f);
+
+    WR16(LM_ResErr, 0);
+    CHECK_EQ((int16_t)call_trap(0xA81A, 'W', "WLLW", (uint32_t)-1, home, pstr_at(text, "Level"), 3), -1);
+    CHECK_EQ((int16_t)RD16(LM_ResErr), fnfErr);
+    make_spec_buf(spec, -1, (int32_t)home, "Level");
+    CHECK_EQ(ppc_FSpOpenResFile(spec, 3), -1);
+    CHECK_EQ((int16_t)RD16(LM_ResErr), fnfErr);
+
+    CHECK_EQ(create_resource_file(home, "Level"), noErr);
+    int16_t ref = (int16_t)call_trap(0xA81A, 'W', "WLLW", (uint32_t)-1, home, pstr_at(text, "Level"), 3);
+    CHECK(ref >= 2);
+    uint32_t handle = mm_new_handle(4);
+    call_trap(0xA9AB, 'V', "LLWL", handle, FOURCC('T', 'E', 'S', 'T'), 128, 0);
+    call_trap(0xA99A, 'V', "W", (uint32_t)(uint16_t)ref);
+    CHECK_EQ(host_size(dir, "Lookalike/Level"), APP_FORK_SIZE);
+    CHECK(host_size(dir, "Lookalike/.Level.rsrc") > APP_FORK_SIZE);
+    mm_dispose_ptr(spec);
+    mm_dispose_ptr(text);
+}
+
 static void test_software_volume_lock(const char *dir) {
     uint32_t home = make_folder(2, "Guarded"), text = new_buf(64);
     make_file(home, "Plain", "text");
@@ -2169,6 +2198,7 @@ int main(int argc, char **argv) {
     test_volume_information(argv[1]);
     test_calls_a_local_volume_lacks();
     test_software_volume_lock(argv[1]);
+    test_data_like_a_resource_fork_is_left_alone(argv[1]);
     test_range_locks_between_deny_mode_paths(argv[1]);
     test_moving_off_a_locked_volume(argv[1]);
     test_catalog_search_positions(argv[1]);

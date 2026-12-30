@@ -53,6 +53,7 @@ class RuntimeFileManagerTest(unittest.TestCase):
                            env={**os.environ, **env})
         self.assertEqual(r.returncode, 0, f"cpu={cpu}\nstdout:\n{r.stdout}\nstderr:\n{r.stderr}")
         self.assertIn("file tests: ok", r.stdout)
+        self.assertEqual(r.stderr.count("Level has no resource fork, but its data looks like one"), 1)
 
     def test_68k_file_manager(self):
         self._run(0)

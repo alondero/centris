@@ -9,7 +9,7 @@
 #define L_HSCROLL 32
 #define L_SELFLAGS 36
 #define L_ACTIVE 37
-#define L_DODRAW 38
+#define L_RESERVED 38
 #define L_LISTFLAGS 39
 #define L_CLIKTIME 40
 #define L_CLIKLOC 44
@@ -23,6 +23,14 @@
 #define L_MAXINDEX 84
 #define L_CELLARRAY 86
 #define CONTRL_VIS 16
+#define CONTRL_VALUE 18
+#define CONTRL_MIN 20
+#define CONTRL_MAX 22
+
+enum { LIST_DRAWS = 1, LIST_HAS_GROW = 2 };
+enum { BAR_WIDTH = 16, GROW_BOX = 15 };
+enum { inUpButton = 20, inDownButton = 21, inPageUp = 22, inThumb = 129 };
+typedef enum { DOWN, ACROSS } Axis;
 
 static uint32_t lp(uint32_t h) { return deref(h); }
 static Rect bounds(uint32_t h) { return rd_rect(lp(h) + L_DATABOUNDS); }
@@ -47,6 +55,34 @@ static void resize_record(uint32_t h, int cells) { mm_set_handle_size(h, L_CELLA
 static int cell_h(uint32_t h) { return (int16_t)RD16(lp(h) + L_CELLSIZE); }
 static int cell_w(uint32_t h) { return (int16_t)RD16(lp(h) + L_CELLSIZE + 2); }
 
+static int draws(uint32_t h) { return RD8(lp(h) + L_RESERVED) & LIST_DRAWS; }
+static uint32_t bar_of(uint32_t h, Axis axis) { return RD32(lp(h) + (axis == DOWN ? L_VSCROLL : L_HSCROLL)); }
+
+static int whole_cells(uint32_t h, Axis axis) {
+    Rect v = rd_rect(lp(h) + L_RVIEW);
+    int size = axis == DOWN ? cell_h(h) : cell_w(h);
+    return size > 0 ? (axis == DOWN ? v.bottom - v.top : v.right - v.left) / size : 0;
+}
+
+static Rect bar_rect(uint32_t h, Axis axis) {
+    Rect v = rd_rect(lp(h) + L_RVIEW);
+    int other_bar = bar_of(h, axis == DOWN ? ACROSS : DOWN) != 0;
+    int room = !other_bar && RD8(lp(h) + L_RESERVED) & LIST_HAS_GROW ? GROW_BOX : 0;
+    return axis == DOWN ? mkrect(v.top - 1, v.right, v.bottom + 1 - room, v.right + BAR_WIDTH)
+                        : mkrect(v.bottom, v.left - 1, v.bottom + BAR_WIDTH, v.right + 1 - room);
+}
+
+static void set_bar(uint32_t h, Axis axis, int hidden_before, int cells) {
+    uint32_t bar = bar_of(h, axis);
+    if (!bar) return;
+    int max = cells - whole_cells(h, axis);
+    if (max < 0) max = 0;
+    uint32_t c = deref(bar);
+    WR16(c + CONTRL_MIN, 0);
+    WR16(c + CONTRL_MAX, (uint16_t)max);
+    WR16(c + CONTRL_VALUE, (uint16_t)(hidden_before > max ? max : hidden_before));
+}
+
 static void calc_visible(uint32_t h) {
     Rect v = rd_rect(lp(h) + L_RVIEW);
     Rect b = bounds(h);
@@ -57,17 +93,8 @@ static void calc_visible(uint32_t h) {
     if (top < b.top) top = b.top;
     if (left < b.left) left = b.left;
     wr_rect(lp(h) + L_VISIBLE, mkrect(top, left, top + rows, left + cols));
-    uint32_t sb = RD32(lp(h) + L_VSCROLL);
-    if (sb) {
-        int full_rows = cell_h(h) > 0 ? (v.bottom - v.top) / cell_h(h) : 0;
-        int max = nrows(h) - full_rows;
-        uint32_t c = deref(sb);
-        WR16(c + 20, 0);
-        WR16(c + 22, (uint16_t)(max > 0 ? max : 0));
-        int val = top - b.top;
-        if (val > (max > 0 ? max : 0)) val = max > 0 ? max : 0;
-        WR16(c + 18, (uint16_t)val);
-    }
+    set_bar(h, DOWN, top - b.top, nrows(h));
+    set_bar(h, ACROSS, left - b.left, ncols(h));
 }
 
 static Rect cell_rect(uint32_t h, Point c) {
@@ -78,7 +105,7 @@ static Rect cell_rect(uint32_t h, Point c) {
 
 static void draw_cell(uint32_t h, Point c) {
     int i = cell_index(h, c);
-    if (i < 0 || !RD8(lp(h) + L_DODRAW)) return;
+    if (i < 0 || !draws(h)) return;
     uint32_t port = RD32(lp(h) + L_PORT);
     Rect v = rd_rect(lp(h) + L_RVIEW);
     Rect r = cell_rect(h, c);
@@ -101,7 +128,7 @@ static void draw_cell(uint32_t h, Point c) {
 }
 
 static void draw_all(uint32_t h) {
-    if (!RD8(lp(h) + L_DODRAW)) return;
+    if (!draws(h)) return;
     Rect vis = rd_rect(lp(h) + L_VISIBLE), b = bounds(h);
     uint32_t port = RD32(lp(h) + L_PORT);
     DrawCtx d;
@@ -112,20 +139,28 @@ static void draw_all(uint32_t h) {
     ctx_free(&d);
     for (int r = vis.top; r < vis.bottom && r < b.bottom; r++)
         for (int c = vis.left; c < vis.right && c < b.right; c++) draw_cell(h, (Point){(int16_t)r, (int16_t)c});
-    if (RD32(lp(h) + L_VSCROLL)) ctl_redraw(RD32(lp(h) + L_VSCROLL), 0);
+    for (Axis axis = DOWN; axis <= ACROSS; axis++)
+        if (bar_of(h, axis)) ctl_redraw(bar_of(h, axis), 0);
 }
 
-static void scroll_to(uint32_t h, int top_row) {
-    Rect b = bounds(h), v = rd_rect(lp(h) + L_RVIEW);
-    int full_rows = cell_h(h) > 0 ? (v.bottom - v.top) / cell_h(h) : 0;
-    int max = b.bottom - full_rows;
-    if (top_row > max) top_row = max;
-    if (top_row < b.top) top_row = b.top;
-    Rect vis = rd_rect(lp(h) + L_VISIBLE);
-    if (top_row == vis.top) return;
-    wr_rect(lp(h) + L_VISIBLE, mkrect(top_row, vis.left, top_row + (vis.bottom - vis.top), vis.right));
+static int clamp_first(int first, int start, int end, int whole) {
+    if (first > end - whole) first = end - whole;
+    return first < start ? start : first;
+}
+
+static void scroll_to(uint32_t h, Point first) {
+    Rect b = bounds(h), vis = rd_rect(lp(h) + L_VISIBLE);
+    int top = clamp_first(first.v, b.top, b.bottom, whole_cells(h, DOWN));
+    int left = clamp_first(first.h, b.left, b.right, whole_cells(h, ACROSS));
+    if (top == vis.top && left == vis.left) return;
+    wr_rect(lp(h) + L_VISIBLE, rect_offset(vis, left - vis.left, top - vis.top));
     calc_visible(h);
     draw_all(h);
+}
+
+static void scroll_by(uint32_t h, int rows, int cols) {
+    Rect vis = rd_rect(lp(h) + L_VISIBLE);
+    scroll_to(h, (Point){(int16_t)(vis.top + rows), (int16_t)(vis.left + cols)});
 }
 
 static uint32_t cells_size(uint32_t h) { return mm_handle_size(RD32(lp(h) + L_CELLS)); }
@@ -181,10 +216,13 @@ static void del_rows(uint32_t h, int count, int row) {
     WR16(lp(h) + L_MAXINDEX, (uint16_t)(2 * ncells(h)));
 }
 
+static void place_bars(uint32_t h) {
+    for (Axis axis = DOWN; axis <= ACROSS; axis++)
+        if (bar_of(h, axis)) ctl_set_rect(bar_of(h, axis), bar_rect(h, axis));
+}
+
 static void l_new(void) {
     int vert = pop_bool(), horiz = pop_bool(), grow = pop_bool(), draw = pop_bool();
-    (void)horiz;
-    (void)grow;
     uint32_t w = pop_l();
     pop_w();
     Point csize = pt_from_l(pop_l());
@@ -202,16 +240,18 @@ static void l_new(void) {
     int ch = csize.v ? csize.v : asc + desc + lead;
     wr_pt(p + L_CELLSIZE, (Point){(int16_t)ch, (int16_t)cw});
     WR8(p + L_ACTIVE, 1);
-    WR8(p + L_DODRAW, draw ? 1 : 0);
+    WR8(p + L_RESERVED, (draw ? LIST_DRAWS : 0) | (grow ? LIST_HAS_GROW : 0));
     wr_rect(p + L_DATABOUNDS, mkrect(db.top, db.left, db.top, db.right));
     wr_rect(p + L_VISIBLE, mkrect(db.top, db.left, db.top, db.left));
     WR32(p + L_CELLS, mm_new_handle(0));
     WR16(p + L_LASTCLICK, 0xFFFF);
     WR16(p + L_LASTCLICK + 2, 0xFFFF);
-    if (vert) {
-        uint32_t sb = ctl_new(w, mkrect(view.top - 1, view.right, view.bottom + 1, view.right + 16), "", draw, 0, 0, 0, 16, 0);
-        WR32(lp(h) + L_VSCROLL, sb);
+    for (Axis axis = DOWN; axis <= ACROSS; axis++) {
+        if (!(axis == DOWN ? vert : horiz)) continue;
+        uint32_t bar = ctl_new(w, bar_rect(h, axis), "", draw, 0, 0, 0, 16, 0);
+        WR32(lp(h) + (axis == DOWN ? L_VSCROLL : L_HSCROLL), bar);
     }
+    place_bars(h);
     if (db.bottom > db.top) add_rows(h, db.bottom - db.top, db.top);
     calc_visible(h);
     draw_all(h);
@@ -221,9 +261,9 @@ static void l_new(void) {
 static void l_dispose(void) {
     uint32_t h = pop_l();
     if (!h) return;
-    uint32_t sb = RD32(lp(h) + L_VSCROLL);
-    if (sb) {
-        PUSH32(sb);
+    for (Axis axis = DOWN; axis <= ACROSS; axis++) {
+        if (!bar_of(h, axis)) continue;
+        PUSH32(bar_of(h, axis));
         TRAP(0xA955);
     }
     mm_dispose_handle(RD32(lp(h) + L_CELLS));
@@ -342,30 +382,37 @@ static void select_only(uint32_t h, int keep) {
     }
 }
 
+static void track_bar(uint32_t h, Axis axis, Point pt) {
+    uint32_t bar = bar_of(h, axis);
+    int part = ctl_test(bar, pt);
+    if (part == inThumb) {
+        ctl_track(bar, pt);
+        int cells = (int16_t)RD16(deref(bar) + CONTRL_VALUE);
+        Rect b = bounds(h), vis = rd_rect(lp(h) + L_VISIBLE);
+        scroll_to(h, axis == DOWN ? (Point){(int16_t)(b.top + cells), vis.left} : (Point){vis.top, (int16_t)(b.left + cells)});
+        return;
+    }
+    int page = whole_cells(h, axis) - 1;
+    if (page < 1) page = 1;
+    int step = part == inUpButton ? -1 : part == inDownButton ? 1 : part == inPageUp ? -page : page;
+    uint32_t next = 0;
+    while (1) {
+        if (plat_ticks() >= next) {
+            scroll_by(h, axis == DOWN ? step : 0, axis == ACROSS ? step : 0);
+            next = plat_ticks() + 4;
+        }
+        if (!plat_button()) break;
+        wm_track_pump();
+    }
+}
+
 static void l_click(void) {
     uint32_t h = pop_l();
     pop_uw();
     Point pt = pt_from_l(pop_l());
-    uint32_t sb = RD32(lp(h) + L_VSCROLL);
-    if (sb && ctl_test(sb, pt)) {
-        int part = ctl_test(sb, pt);
-        if (part == 129) {
-            ctl_track(sb, pt);
-            scroll_to(h, bounds(h).top + (int16_t)RD16(deref(sb) + 18));
-        } else {
-            Rect v = rd_rect(lp(h) + L_RVIEW);
-            int page = cell_h(h) > 0 ? (v.bottom - v.top) / cell_h(h) - 1 : 1;
-            int step = part == 20 ? -1 : part == 21 ? 1 : part == 22 ? -page : page;
-            uint32_t next = 0;
-            while (1) {
-                if (plat_ticks() >= next) {
-                    scroll_to(h, rd_rect(lp(h) + L_VISIBLE).top + step);
-                    next = plat_ticks() + 4;
-                }
-                if (!plat_button()) break;
-                wm_track_pump();
-            }
-        }
+    for (Axis axis = DOWN; axis <= ACROSS; axis++) {
+        if (!bar_of(h, axis) || !ctl_test(bar_of(h, axis), pt)) continue;
+        track_bar(h, axis, pt);
         ret_bool(0);
         return;
     }
@@ -395,8 +442,7 @@ static void l_size(void) {
     v.right = (int16_t)(v.left + wid);
     v.bottom = (int16_t)(v.top + hgt);
     wr_rect(lp(h) + L_RVIEW, v);
-    uint32_t sb = RD32(lp(h) + L_VSCROLL);
-    if (sb) ctl_set_rect(sb, mkrect(v.top - 1, v.right, v.bottom + 1, v.right + 16));
+    place_bars(h);
     calc_visible(h);
     draw_all(h);
 }
@@ -410,11 +456,13 @@ static void l_update(void) {
 static void l_dodraw(void) {
     uint32_t h = pop_l();
     int on = pop_bool();
-    WR8(lp(h) + L_DODRAW, on);
-    uint32_t sb = RD32(lp(h) + L_VSCROLL);
-    if (on && sb && !RD8(deref(sb) + CONTRL_VIS)) {
-        WR8(deref(sb) + CONTRL_VIS, 255);
-        ctl_redraw(sb, 0);
+    uint32_t flags = RD8(lp(h) + L_RESERVED) & ~(uint32_t)LIST_DRAWS;
+    WR8(lp(h) + L_RESERVED, flags | (on ? LIST_DRAWS : 0));
+    for (Axis axis = DOWN; axis <= ACROSS; axis++) {
+        uint32_t bar = bar_of(h, axis);
+        if (!on || !bar || RD8(deref(bar) + CONTRL_VIS)) continue;
+        WR8(deref(bar) + CONTRL_VIS, 255);
+        ctl_redraw(bar, 0);
     }
 }
 
@@ -426,16 +474,16 @@ static void l_activate(void) {
 
 static void l_scroll(void) {
     uint32_t h = pop_l();
-    int16_t rows = pop_w();
-    pop_w();
-    scroll_to(h, rd_rect(lp(h) + L_VISIBLE).top + rows);
+    int16_t rows = pop_w(), cols = pop_w();
+    scroll_by(h, rows, cols);
 }
 
 static void l_autoscroll(void) {
     uint32_t h = pop_l();
     for (int i = 0; i < ncells(h); i++)
         if (selected(h, i)) {
-            scroll_to(h, bounds(h).top + i / ncols(h));
+            Rect b = bounds(h);
+            scroll_to(h, (Point){(int16_t)(b.top + i / ncols(h)), (int16_t)(b.left + i % ncols(h))});
             return;
         }
 }

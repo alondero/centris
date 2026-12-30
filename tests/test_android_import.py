@@ -118,6 +118,16 @@ def partitioned(volume):
     return b"ER".ljust(512, b"\0") + entry.ljust(1024, b"\0") + volume
 
 
+def raw_cd(mode, data_at):
+    """A partitioned disc as a sector-by-sector copy keeps it, with an audio track behind the data."""
+    def wrap(volume):
+        data = partitioned(volume)
+        head = (b"\0" + b"\xff" * 10 + b"\0\0\2\0" + bytes((mode,))).ljust(data_at, b"\0")
+        sectors = [(head + data[at:at + 2048].ljust(2048, b"\0")).ljust(2352, b"\xaa") for at in range(0, len(data), 2048)]
+        return b"".join(sectors) + b"\x12\x34" * 2352
+    return wrap
+
+
 def disk_copy(volume):
     return b"\x04Disk".ljust(64, b"\0") + struct.pack(">IIII", len(volume), 0, 0, 0) + b"\0\0\1\0" + volume
 
@@ -212,7 +222,8 @@ class ImporterTest(unittest.TestCase):
             forks += [file.data, file.rsrc]
             volume[f"File {n}"] = file
         image = volume.write(800 * 1024)
-        for wrap in (bytes, zipped, partitioned, disk_copy, lambda v: zipped(disk_copy(v)), lambda v: mac_binary(v, b"icon")):
+        for wrap in (bytes, zipped, partitioned, disk_copy, lambda v: zipped(disk_copy(v)), lambda v: mac_binary(v, b"icon"),
+                     raw_cd(1, 16), raw_cd(2, 24), lambda v: zipped(raw_cd(1, 16)(v))):
             with self.subTest(wrap=wrap):
                 self.assert_finds(wrap(image), forks)
 

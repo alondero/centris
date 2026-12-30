@@ -28,6 +28,7 @@ class Insn:
         "lk",
         "mb",
         "me",
+        "oe",
         "op",
         "ra",
         "rb",
@@ -50,7 +51,7 @@ class Insn:
         self.word = word
         self.op = None
         self.rd = self.ra = self.rb = self.rs = 0
-        self.rc = 0
+        self.rc = self.oe = 0
         self.imm = self.uimm = self.simm = 0
         self.sh = self.mb = self.me = 0
         self.bo = self.bi = self.lk = self.aa = 0
@@ -93,6 +94,7 @@ _X_RR = {
     663: "stfsx", 695: "stfsux", 725: "stswi", 727: "stfdx",
     759: "stfdux", 790: "lhbrx", 792: "sraw", 918: "sthbrx", 983: "stfiwx",
 }
+_XO_WITH_OE = {8, 10, 40, 104, 136, 138, 200, 202, 232, 234, 235, 266, 459, 491}
 _X_FP_RR = {535, 567, 599, 631, 663, 695, 727, 759, 983}
 _X_RT_RA = {104: "neg", 200: "subfze", 202: "addze", 232: "subfme", 234: "addme"}
 _X_RA_SHIFT = {824: "srawi"}
@@ -118,7 +120,7 @@ _FP_MISC = {
     64: "mcrfs", 70: "mtfsb0", 72: "fmr", 134: "mtfsfi", 136: "fnabs",
     264: "fabs", 583: "mffs", 711: "mtfsf",
 }
-_FP_AFORM = {23: "fsel", 24: "fres", 26: "frsqrte"}
+_FP_AFORM = {23: "fsel", 26: "frsqrte"}
 
 
 def decode(addr: int, word: int) -> Insn:
@@ -246,6 +248,9 @@ def decode(addr: int, word: int) -> Insn:
         d_form("andis.")
     elif op == 31:
         xo10 = (word >> 1) & 0x3FF
+        if xo10 & 0x1FF in _XO_WITH_OE:
+            ins.oe = xo10 >> 9
+            xo10 &= 0x1FF
         ins.xo = xo10
         if xo10 in (0, 32):
             ins.op = "cmpw" if xo10 == 0 else "cmplw"
@@ -366,6 +371,8 @@ def decode(addr: int, word: int) -> Insn:
         xo10 = (word >> 1) & 0x3FF
         if xo10 == 22:
             ins.op = "fsqrts"
+        elif xo5 == 24:
+            ins.op = "fres"
         elif xo5 not in _FP_AS:
             raise ValueError(f"unknown opcode 59 xo5 {xo5} at {addr:06x}")
         else:

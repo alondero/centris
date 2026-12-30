@@ -993,6 +993,16 @@ static int looks_like_resource_fork(const char *path) {
            (uint64_t)map_off + map_len <= (uint64_t)size;
 }
 
+int16_t rsrc_fork_missing(const char *data_path) {
+    const char *name = rt_path_base(data_path);
+    char key[64];
+    snprintf(key, sizeof key, "fork of %.50s", name);
+    if (looks_like_resource_fork(data_path))
+        rt_warn_once(key, "%s has no resource fork, but its data looks like one. If it is one, rename the file "
+                     "to .%s.rsrc and leave an empty file called %s in its place", name, name, name);
+    return fnfErr;
+}
+
 static int resolve_resource_fork(int16_t vref, int32_t dirID, const char *name, char *data_out, int dmax,
                                  char *rsrc_out, int rmax) {
     int err = host_mac_path_resolve_dir(vref, dirID, name, data_out, dmax, 0);
@@ -1000,11 +1010,7 @@ static int resolve_resource_fork(int16_t vref, int32_t dirID, const char *name, 
     host_resource_sidecar_path(data_out, rsrc_out, rmax);
     PlatFsInfo side;
     if (plat_fs_stat(rsrc_out, &side) == noErr && !side.is_dir) return noErr;
-    if (looks_like_resource_fork(data_out)) {
-        snprintf(rsrc_out, (size_t)rmax, "%s", data_out);
-        return noErr;
-    }
-    return fnfErr;
+    return rsrc_fork_missing(data_out);
 }
 
 static void open_resource_result(int ref) {

@@ -2,8 +2,8 @@
 
 Classic Mac files have two forks (data and resource) plus a type and creator code, none of which
 survive on other file systems, so programs come wrapped: StuffIt archives, DiskCopy floppy images
-and partitioned CD-ROM images holding an HFS volume, AppleDouble sidecar files, or several of these nested. `unpack` flattens
-whatever it is given into a list of MacFile objects.
+and partitioned CD-ROM images holding an HFS volume (also as raw CD sectors), AppleDouble sidecar files, or
+several of these nested. `unpack` flattens whatever it is given into a list of MacFile objects.
 
 StuffIt needs The Unarchiver's `unar` (a verified download on Windows, the system package
 elsewhere); HFS volumes need the `machfs` Python package.
@@ -12,11 +12,17 @@ import os
 import struct
 import subprocess
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from ..fetch_unar import ensure_unar
 
 SEGMENT_HEADER = 100
+SECTOR_SIZE = 2048
+RAW_SECTOR_SIZE = 2352
+RAW_SECTOR_SYNC = b"\0" + b"\xff" * 10 + b"\0"
+RAW_SECTOR_MODE_AT = 15
+RAW_SECTOR_DATA_AT = {1: 16, 2: 24}
+MAX_NESTING = 8
 
 
 @dataclass
@@ -103,8 +109,26 @@ def hfs_partition(image: bytes):
     return None
 
 
+def is_raw_cd(image: bytes) -> bool:
+    return image[:12] == RAW_SECTOR_SYNC and len(image) >= RAW_SECTOR_SIZE
+
+
+def cooked_sectors(image: bytes) -> bytes:
+    """The data of a CD track that was copied with its sync, header and error correction bytes. An
+    audio track after the data has no sync pattern and ends it."""
+    out = []
+    for at in range(0, len(image) - RAW_SECTOR_SIZE + 1, RAW_SECTOR_SIZE):
+        data_at = RAW_SECTOR_DATA_AT.get(image[at + RAW_SECTOR_MODE_AT])
+        if image[at:at + 12] != RAW_SECTOR_SYNC or data_at is None:
+            break
+        out.append(image[at + data_at:at + data_at + SECTOR_SIZE])
+    return b"".join(out)
+
+
 def disk_image_payload(image: bytes):
     """The HFS volume inside a disk image of any supported kind, or None for any other file."""
+    if is_raw_cd(image):
+        image = cooked_sectors(image)
     if is_hfs(image):
         return image
     if is_diskcopy(image):
@@ -202,42 +226,62 @@ def _join_stuffit_segments(files):
     return files
 
 
-def unpack(path: str):
-    """Flatten an archive, disk image or folder into MacFile objects, looking inside disk
-    images found along the way. A bare resource fork file is returned as a single MacFile."""
-    if os.path.isdir(path):
-        files = list(_host_tree(path))
-    else:
-        with open(path, "rb") as f:
-            head = f.read(1026)
-        if is_diskcopy(head.ljust(85, b"\0")):
-            with open(path, "rb") as f:
-                return _join_stuffit_segments(hfs_files(diskcopy_payload(f.read())))
-        if is_hfs(head):
-            with open(path, "rb") as f:
-                return _join_stuffit_segments(hfs_files(f.read()))
-        if head[:2] == b"ER" or head[512:514] == b"PM":
-            with open(path, "rb") as f:
-                volume = hfs_partition(f.read())
-            if volume is not None:
-                return _join_stuffit_segments(hfs_files(volume))
-        if _looks_like_rsrc_fork(path):
-            with open(path, "rb") as f:
-                return [MacFile(os.path.basename(path), b"", f.read())]
-        with tempfile.TemporaryDirectory(prefix="centris-") as tmp:
-            unar_extract(path, tmp)
-            files = list(_host_tree(tmp))
+def is_archive(data: bytes) -> bool:
+    return data[:4] == b"PK\3\4" or (data[:4] == b"SIT!" and data[10:14] == b"rLau") \
+        or data[:16] == b"StuffIt (c)1997-" or data[:40] == b"(This file must be converted with BinHex"
+
+
+def _archive_files(data: bytes):
+    """What an archive found inside another container holds, or None when unar cannot read it."""
+    with tempfile.TemporaryDirectory(prefix="centris-") as tmp:
+        packed, dest = os.path.join(tmp, "nested"), os.path.join(tmp, "out")
+        with open(packed, "wb") as f:
+            f.write(data)
+        try:
+            unar_extract(packed, dest)
+        except subprocess.CalledProcessError:
+            return None
+        return list(_host_tree(dest)) or None
+
+
+def _files_inside(mf: MacFile):
+    """The files of a disk image or archive, or None when `mf` is neither."""
+    payload = disk_image_payload(mf.data)
+    if payload is not None:
+        try:
+            return list(hfs_files(payload))
+        except Exception:
+            return None
+    return _archive_files(mf.data) if is_archive(mf.data) else None
+
+
+def _expand(files, nesting=0):
+    """Replace every disk image and archive with its files, however deeply they are nested."""
     out = []
     for mf in _join_stuffit_segments(files):
-        payload = disk_image_payload(mf.data)
-        if payload is not None:
-            try:
-                out.extend(_join_stuffit_segments(hfs_files(payload, mf.path)))
-                continue
-            except Exception:
-                pass
-        out.append(mf)
+        inside = _files_inside(mf) if nesting < MAX_NESTING else None
+        if inside is None:
+            out.append(mf)
+        else:
+            out += [replace(f, path=f"{mf.path}:{f.path}") for f in _expand(inside, nesting + 1)]
     return out
+
+
+def unpack(path: str):
+    """Flatten an archive, disk image or folder into MacFile objects, looking inside disk images
+    and archives found along the way. A bare resource fork file is returned as a single MacFile."""
+    if os.path.isdir(path):
+        return _expand(_host_tree(path))
+    if _looks_like_rsrc_fork(path):
+        with open(path, "rb") as f:
+            return [MacFile(os.path.basename(path), b"", f.read())]
+    with open(path, "rb") as f:
+        payload = disk_image_payload(f.read())
+    if payload is not None:
+        return _expand(hfs_files(payload))
+    with tempfile.TemporaryDirectory(prefix="centris-") as tmp:
+        unar_extract(path, tmp)
+        return _expand(_host_tree(tmp))
 
 
 def _looks_like_rsrc_fork(path):

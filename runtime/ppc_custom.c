@@ -10,7 +10,6 @@ extern void t_FrameRoundRect(uint32_t);
 extern void t_NewCWindow(uint32_t);
 extern void t_GetNewCWindow(uint32_t);
 extern void t_GetNewWindow(uint32_t);
-extern void t_TENew(uint32_t);
 extern void t_FrameOval(uint32_t);
 extern void t_InvertRgn(uint32_t);
 extern void t_SetDItem(uint32_t);
@@ -705,12 +704,10 @@ void ppc_custom_FindDialogItem(void) {
     ppc.r[3] = (uint32_t)(int32_t)dialog_find_item(ppc.r[3], p);
 }
 
-void ppc_custom_TEStyleNew(void) { ppc_bridge(t_TENew, "LL", 'L'); }
 void ppc_custom_TESetAlignment(void) {
     uint32_t h = ppc.r[4];
     if (h && deref(h)) WR16(deref(h) + 58, (uint16_t)ppc.r[3]);
 }
-void ppc_custom_TEUseStyleScrap(void) {}
 void ppc_custom_TETextBox(void) {
     uint32_t text = ppc.r[3], boxp = ppc.r[5];
     int len = (int32_t)ppc.r[4], just = (int16_t)ppc.r[6];
