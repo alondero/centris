@@ -136,7 +136,8 @@ than owning a separate buffer, and the host shows it borderless, scaled to fit t
 keeping the native menu bar reachable. The whole page is shown, so a window that starts below the
 menu bar has the page's top rows above its content. Before each present the host compares
 the page with what it last showed (`wm_screen_written`), so a program that writes to screen memory
-without calling QuickDraw is seen too.
+without calling QuickDraw is seen too. QuickDraw notes what a program draws on the page through a
+port of its own (`wm_note_pixels_drawn`), which also covers pages above 16 MB.
 
 The menus themselves are native, so the Mac menu bar's strip on the page carries no titles.
 `DrawMenuBar` and `InvalMenuBar` paint it white with a black line along the bottom, over anything
