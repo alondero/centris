@@ -182,7 +182,8 @@ class ImporterTest(unittest.TestCase):
         os.makedirs(self.out)
 
     def import_copy(self, copy, recipe):
-        source, recipe_path = os.path.join(self.tmp, "copy"), os.path.join(self.tmp, "recipe")
+        inputs = tempfile.mkdtemp(prefix="inputs-", dir=self.tmp)
+        source, recipe_path = os.path.join(inputs, "copy"), os.path.join(inputs, "recipe")
         for path, content in ((source, copy), (recipe_path, zlib.compress(recipe))):
             with open(path, "wb") as f:
                 f.write(content)
