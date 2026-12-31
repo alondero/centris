@@ -1014,6 +1014,11 @@ static void ctx_defaults(DrawCtx *c, uint32_t port, int basic) {
     }
 }
 
+static void note_drawn(uint32_t port, const Surface *s) {
+    wm_note_draw(port);
+    wm_note_pixels_drawn(s->base);
+}
+
 void ctx_from_port(DrawCtx *c, uint32_t port) {
     forget_search_answers();
     c->s = port_surface(port);
@@ -1029,7 +1034,15 @@ void ctx_from_port(DrawCtx *c, uint32_t port) {
     c->fg = port_fg(port);
     c->bk = port_bk(port);
     ctx_defaults(c, port, !port_is_color(port));
-    wm_note_draw(port);
+    note_drawn(port, &c->s);
+}
+
+static void ctx_draw_into(DrawCtx *c, const Surface *dst) {
+    if (dst->base == c->s.base && dst->rowBytes == c->s.rowBytes) return;
+    hr_free(&c->clip);
+    hr_from_rect(&c->clip, dst->bounds);
+    c->s = *dst;
+    wm_note_pixels_drawn(dst->base);
 }
 
 void ctx_screen(DrawCtx *c, const HRgn *clip) {
@@ -1469,7 +1482,7 @@ void qd_plot_cicn(uint32_t h, Rect dst) {
         simple_port_clip(port, &clip) &&
         mask.bounds.left + sw <= mask.bounds.right && mask.bounds.top + sh <= mask.bounds.bottom) {
         plot_cicn_fast(&ds, &pix, &mask, pix.bounds, dst, clip);
-        wm_note_draw(port);
+        note_drawn(port, &ds);
         rt_measure_draw();
         return;
     }
@@ -4152,12 +4165,7 @@ static void copy_bits_common(uint32_t srcBits, uint32_t srcR, uint32_t dstBits, 
     DrawCtx c;
     ctx_from_port(&c, port);
     Surface dst = surface_from_bits(dstBits);
-    Surface ps = c.s;
-    if (dst.base != ps.base || dst.rowBytes != ps.rowBytes) {
-        hr_free(&c.clip);
-        hr_from_rect(&c.clip, dst.bounds);
-        c.s = dst;
-    }
+    ctx_draw_into(&c, &dst);
     HRgn mask;
     hr_init(&mask);
     if (maskRgn) hr_from_mac(&mask, maskRgn);
@@ -4197,12 +4205,7 @@ void t_CopyMask(uint32_t op) {
     DrawCtx c;
     ctx_from_port(&c, port);
     Surface dst = surface_from_bits(dstBits);
-    Surface ps = c.s;
-    if (dst.base != ps.base || dst.rowBytes != ps.rowBytes) {
-        hr_free(&c.clip);
-        hr_from_rect(&c.clip, dst.bounds);
-        c.s = dst;
-    }
+    ctx_draw_into(&c, &dst);
     draw_mask_bits(&c, &src, &mask, sr, mr, dr);
     ctx_free(&c);
 }
@@ -5550,11 +5553,7 @@ void t_CopyDeepMask(uint32_t op) {
     DrawCtx c;
     ctx_from_port(&c, port);
     Surface dst = surface_from_bits(dstBits);
-    if (dst.base != c.s.base || dst.rowBytes != c.s.rowBytes) {
-        hr_free(&c.clip);
-        hr_from_rect(&c.clip, dst.bounds);
-        c.s = dst;
-    }
+    ctx_draw_into(&c, &dst);
     if (maskRgn) {
         HRgn rm;
         hr_init(&rm);
@@ -5830,7 +5829,7 @@ void t_SetCPixel(uint32_t op) {
     uint32_t rgb = cpix ? rgb_from_mac(cpix) : 0;
     forget_search_answers();
     if (surf_inside(&s, h, v)) surf_put_raw(&s, h - s.bounds.left, v - s.bounds.top, rgb_to_raw(&s, rgb));
-    wm_note_draw(port);
+    note_drawn(port, &s);
 }
 void t_GetCPixel(uint32_t op) {
     (void)op;

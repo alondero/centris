@@ -1428,6 +1428,43 @@ static void test_watch_pixel(void) {
     mm_dispose_ptr(rgbp);
 }
 
+static void test_drawing_through_a_screen_port_in_high_memory(void) {
+    CHECK(display_front_page() >= LAYOUT_PIXELS_START);
+    uint32_t win = wm_new_window(0, display_bounds(), "covered", 1, 0, 0xFFFFFFFFu, 0, 0, 1);
+    CHECK_EQ(wm_is_fullscreen(win), 1);
+    uint32_t port = mm_new_ptr(PORT_SIZE), rectp = mm_new_ptr(8);
+    call_trap(0xAA00, 'V', "L", port);
+    qd_set_port(port);
+    CHECK_EQ(RD32(deref(RD32(port + CPORT_PIXMAP))), display_front_page());
+    wr_rect(rectp, mkrect(40, 40, 60, 60));
+    call_trap(0xA8A3, 'V', "L", rectp);
+    wm_screen_written();
+    CHECK_EQ(wm_screen_written(), 0);
+    call_trap(0xA8A2, 'V', "L", rectp);
+    CHECK_EQ(wm_screen_written(), 1);
+    CHECK_EQ(wm_screen_written(), 0);
+
+    uint32_t offscreen = mm_new_ptr(PORT_SIZE), pixels = px_alloc((uint32_t)(display_row_bytes() * display_height()));
+    call_trap(0xAA00, 'V', "L", offscreen);
+    uint32_t from = deref(RD32(offscreen + CPORT_PIXMAP)), to = deref(RD32(port + CPORT_PIXMAP));
+    WR32(from, pixels);
+    qd_set_port(offscreen);
+    call_trap(0xA8A2, 'V', "L", rectp);
+    CHECK_EQ(wm_screen_written(), 0);
+    call_trap(0xA8EC, 'V', "LLLLWL", from, to, rectp, rectp, 0, 0);
+    CHECK_EQ(wm_screen_written(), 1);
+    CHECK_EQ(wm_screen_written(), 0);
+
+    qd_set_port(win);
+    call_trap(0xA87D, 'V', "L", offscreen);
+    call_trap(0xA87D, 'V', "L", port);
+    px_free(pixels);
+    mm_dispose_ptr(offscreen);
+    mm_dispose_ptr(port);
+    mm_dispose_ptr(rectp);
+    wm_dispose(win, 1);
+}
+
 static void test_display_pages_in_low_memory(uint32_t filler) {
     CHECK_EQ(filler, LAYOUT_SCREEN_BASE);
     uint32_t high = px_alloc_screen(0x1000);
@@ -1519,6 +1556,7 @@ int main(void) {
 #if RT_CPU_PPC
     test_ppc();
 #endif
+    test_drawing_through_a_screen_port_in_high_memory();
     test_display_pages_in_low_memory(filler);
     if (failures)
         fprintf(stderr, "display tests: %d failure(s)\n", failures);

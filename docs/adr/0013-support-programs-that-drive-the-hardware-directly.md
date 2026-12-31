@@ -20,9 +20,10 @@ Low memory and the screen hold real data. Screen pages stay below 16 MB while th
 - `vbl_sync_links` (`runtime/tasks.c`): The queue is also visible to programs: the header at LM_VBLQueue (flags, head, tail) and the link in each task name the installed tasks in order.
 - `wm_screen_open` (`runtime/wm.c`): Windows own their pixels here, but a Mac program may take the screen's address from the main GDevice and draw there.
 - `wm_screen_close` (`runtime/wm.c`): When a mode change or flip has replaced the page since it was opened, nothing is carried back: the new page was drawn afresh.
-- `wm_screen_written` (`runtime/wm.c`): Whether the page a full-screen window shares has changed since the last call. A program that writes to screen memory makes no call that would mark the window as drawn. Only pages below 16 MB are compared: those are the ones such programs can write to with 24-bit addresses.
+- `wm_screen_written` (`runtime/wm.c`): Whether the page a full-screen window shares has changed since the last call. A program that writes to screen memory makes no call that would mark the window as drawn, so the page is compared. Only pages below 16 MB are: those are the ones such programs can write to with 24-bit addresses, and comparing the page of a large deep screen takes most of a frame.
+- `wm_note_pixels_drawn` (`runtime/wm.c`): QuickDraw reaches the page wherever it lies. A program that draws through its own port or pixel map on the screen marks no window, so the drawing itself is noted and `wm_screen_written` reports it.
 - `wm_screen_open` (`runtime/wm.h`): A program that writes to the screen itself: between open and close the display draw page holds the whole screen, and what the program changes in it goes to the windows it is in.
 
 ## Consequences
 
-The comparison costs time, so it runs at most once a frame. Pages above 16 MB are not watched.
+The comparison costs time, so it runs at most once a frame. Above 16 MB only drawing through QuickDraw is seen, not writes a program makes itself.

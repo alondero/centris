@@ -642,13 +642,21 @@ void wm_note_draw(uint32_t port) {
     if (wi && wi->host) plat_win_dirty(wi->host);
 }
 
+static int front_page_drawn;
+
+void wm_note_pixels_drawn(uint32_t base) {
+    if (base == display_front_page()) front_page_drawn = 1;
+}
+
 int wm_screen_written(void) {
     static uint8_t *shown;
     static size_t shown_size;
     if (!pick_fullscreen()) return 0;
     uint32_t page = display_front_page();
     size_t size = (size_t)display_row_bytes() * (size_t)display_height();
-    if (page >= LAYOUT_PIXELS_START) return 0;
+    int drawn = front_page_drawn;
+    front_page_drawn = 0;
+    if (page >= LAYOUT_PIXELS_START) return drawn;
     if (size == shown_size && memcmp(shown, mem + page, size) == 0) return 0;
     if (size != shown_size) {
         shown = (uint8_t *)realloc(shown, size);
