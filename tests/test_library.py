@@ -4219,5 +4219,22 @@ class FlatLoadTest(unittest.TestCase):
         self.assertEqual(end, len(encoded))
 
 
+class PowerPcMathHeaderTest(unittest.TestCase):
+    def test_fused_multiply_add_is_declared(self):
+        compile_and_run_c(r'''
+#include <stdio.h>
+#include <stdint.h>
+#include "ppc.h"
+CPU cpu;
+uint8_t *mem;
+uint32_t rt_addr_mask;
+int main(void) {
+    volatile double a = 1.5, b = 2.0, c = 0.25;
+    volatile float x = 1.5f, y = 2.0f, z = 0.25f;
+    return fma(a, b, c) == 3.25 && fmaf(x, y, z) == 3.25f ? 0 : 1;
+}
+''')
+
+
 if __name__ == "__main__":
     unittest.main()
