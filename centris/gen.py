@@ -1,8 +1,12 @@
 """Write the generated C for a recompiled program (shared by the 68k and PowerPC back ends)."""
+import itertools
 import os
+import re
 import zlib
 
-from . import icon, traps
+from . import icon, png, traps
+from .config import ConfigError
+from .formats import rsrc
 
 ORIGINAL_BIN = "original.bin"
 ORIGINAL_ALIGN = 16
@@ -46,6 +50,63 @@ class Writer:
 
 def c_string(s):
     return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def mac_c_string(s):
+    """C text in the Mac's character set, which is how the runtime holds the program's own strings."""
+    return '"' + "".join(f"\\{b:03o}" if b < 32 or b > 126 or b in b'"\\' else chr(b) for b in s.encode("mac_roman")) + '"'
+
+
+CURSOR_RECORD_SIZE = 68
+COLOUR_CURSOR_RECORD_AT = 20
+
+
+def cursor_keys(fork, cursor_id):
+    """What tells a pointer apart at run time: a checksum of its one-bit record, as CURS and crsr each hold it."""
+    keys = []
+    for resource in rsrc.parse(fork):
+        start = {b"CURS": 0, b"crsr": COLOUR_CURSOR_RECORD_AT}.get(resource.type)
+        if start is None or resource.id != cursor_id:
+            continue
+        key = zlib.crc32(resource.data[start:start + CURSOR_RECORD_SIZE])
+        if key not in keys:
+            keys.append(key)
+    return keys
+
+
+def write_cursors(w, game, fork):
+    """The pointers of [[runtime.cursor]], as the C table's text and the count of its rows."""
+    rows, asm = [], [READ_ONLY_SECTION]
+    declarations = []
+    for i, cursor in enumerate(game.cursors):
+        try:
+            width, height, rgba = png.read_rgba(cursor.image)
+        except png.PngError as e:
+            raise ConfigError(f"[[runtime.cursor]][{i}]: {e}") from e
+        keys = cursor_keys(fork, cursor.id)
+        if not keys:
+            raise ConfigError(f"[[runtime.cursor]][{i}]: the program has no CURS or crsr resource {cursor.id}")
+        w.write_bytes(f"cursor_{i}.bin", rgba)
+        asm.append(incbin(f"rt_cursor_art_{i}", os.path.join(w.out_dir, f"cursor_{i}.bin")))
+        declarations.append(f"extern const uint8_t rt_cursor_art_{i}[];")
+        x, y = cursor.hotspot
+        rows += [f"    {{ 0x{key:08X}u, {width}, {height}, {float(x)}, {float(y)}, rt_cursor_art_{i} }}," for key in keys]
+    if rows:
+        w.write("cursors.S", "\n".join(asm + [NO_EXECUTABLE_STACK]) + "\n")
+    return declarations, rows
+
+
+def table(ctype, name, rows):
+    return [f"static const {ctype} {name}[] = {{", *rows, "};", ""] if rows else []
+
+
+def preference_keys(preferences):
+    """A settings key for each preference, numbered where the names alone would give the same key."""
+    keys = []
+    for p in preferences:
+        name = "gameplay." + re.sub(r"[^a-z0-9]+", "_", f"{p.menu} {p.item}".lower()).strip("_")[:44]
+        keys.append(next(k for k in itertools.chain([name], (f"{name}_{n}" for n in itertools.count(2))) if k not in keys))
+    return keys
 
 
 def incbin(symbol, path):
@@ -135,6 +196,15 @@ def write_common(w, game, layout, blobs, rsrc_path, tables=()):
             cfg.append(f"    {{ {image.width}, {image.height}, rt_app_icon_{i} }},")
         cfg.append("};")
         cfg.append("")
+    declarations, cursors = write_cursors(w, game, fork)
+    cfg += declarations
+    docks = [f"    {{ {c_string(d.window)}, DOCK_{d.edge.upper()} }}," for d in game.docks]
+    preferences = [
+        f"    {{ {c_string(key)}, {mac_c_string(p.menu)}, {mac_c_string(p.item)}, {c_string(p.label)}, "
+        f"{c_string(p.hint) if p.hint else 'NULL'}, {-1 if p.default is None else int(p.default)} }},"
+        for key, p in zip(preference_keys(game.preferences), game.preferences, strict=True)]
+    cfg += table("RtCursor", "cursors", cursors) + table("RtDock", "docks", docks)
+    cfg += table("RtPreference", "preferences", preferences)
     cfg += [
         "const RtGame rt_game = {",
         f"    .name = {c_string(game.name)},",
@@ -147,6 +217,14 @@ def write_common(w, game, layout, blobs, rsrc_path, tables=()):
         f"    .null_event_ms = {game.null_event_ms},",
         f"    .screen_w = {game.screen[0] if game.screen else 0},",
         f"    .screen_h = {game.screen[1] if game.screen else 0},",
+        f"    .stage = {1 if game.stage == 'desktop' else 0},",
+        f"    .accent = 0x{game.accent or 0:06X}u,",
+        f"    .docks = {'docks' if docks else 'NULL'},",
+        f"    .dock_count = {len(docks)},",
+        f"    .cursors = {'cursors' if cursors else 'NULL'},",
+        f"    .cursor_count = {len(cursors)},",
+        f"    .preferences = {'preferences' if preferences else 'NULL'},",
+        f"    .preference_count = {len(preferences)},",
         f"    .icons = {'rt_app_icons' if icons else 'NULL'},",
         f"    .icon_count = {len(icons)},",
         f"    .original_name = {c_string(os.path.basename(game.source.archive or 'the original game'))},",

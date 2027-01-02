@@ -366,6 +366,15 @@ static uint32_t curl_builtin_handle(int16_t id) {
     return 0;
 }
 
+int qd_cursor_system_id(uint32_t cursor) {
+    uint16_t rows[32];
+    for (int i = 0; i < 32; i++) rows[i] = RD16(cursor + 2 * i);
+    if (!memcmp(rows, arrow_data, 32) && !memcmp(rows + 16, arrow_mask, 32)) return SYSTEM_ARROW;
+    for (int i = 0; i < SYS_CURSOR_COUNT; i++)
+        if (!memcmp(rows, sys_cursors[i].data, 32) && !memcmp(rows + 16, sys_cursors[i].mask, 32)) return sys_cursors[i].id;
+    return 0;
+}
+
 static uint32_t curl_ensure(void) {
     if (!curl_handle || !deref(curl_handle)) {
         curl_handle = mm_new_handle(68);

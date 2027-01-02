@@ -1,7 +1,7 @@
 enum {
     STAGE_DEFAULT_W = 640,
     STAGE_DEFAULT_H = 480,
-    STAGE_DESKTOP = 0x808080,
+    STAGE_GREY = 0x808080,
     CAPTION_H = 18,
     CLOSE_BOX = 11,
     CLOSE_BOX_LEFT = 9,
@@ -19,6 +19,21 @@ void plat_use_touch_screen(int width, int height) {
     stage_requested_w = width;
     stage_requested_h = height;
 }
+
+static int desk_caption_height(const HostWin *hw);
+static void desk_layout(int mac_w, int mac_h);
+static int desk_bar_shown(void);
+static int desk_bar_press(int px, int py);
+static void desk_hover(int x, int y);
+static void draw_desk_bar(void);
+static void draw_desk_frame(HostWin *hw, int active);
+static void draw_backdrop(void);
+static void draw_dock_columns(void);
+static void desk_remember_window(void);
+static void forget_desk_textures(void);
+static void sharp_scale(HostWin *hw);
+static const RtDock *dock_of(const HostWin *hw);
+static int docking;
 
 static HostWin *host_of(uint32_t macw) {
     for (int i = 0; i < MAXHOST; i++)
@@ -57,6 +72,10 @@ static void place_pad_panel(PadPanel panel, int x, int y, int narrow) {
 
 static void stage_layout(void) {
     int mac_w = display_initialized() ? display_width() : screen_w, mac_h = display_initialized() ? display_height() : screen_h;
+    if (desk_open) {
+        desk_layout(mac_w, mac_h);
+        return;
+    }
     stage.content = mkrect(stage_menu_bar_covered() ? 0 : MBAR_H, 0, mac_h, mac_w);
     stage.pw = mac_w;
     stage.ph = mac_h - stage.content.top;
@@ -146,7 +165,13 @@ static FrameStyle frame_style(const HostWin *hw) {
 
 static Rect caption_rect(const HostWin *hw) {
     Rect c = hw->content;
-    return mkrect(c.top - CAPTION_H, c.left, c.top, c.right);
+    return mkrect(c.top - (desk_themed() ? desk_caption_height(hw) : CAPTION_H), c.left, c.top, c.right);
+}
+
+static int close_box_at(const HostWin *hw, Point p) {
+    if (!hw->go_away) return 0;
+    Rect c = caption_rect(hw);
+    return desk_themed() ? p.h >= c.right - (c.bottom - c.top) - 2 : p.h < c.left + CLOSE_REACH;
 }
 
 static SDL_Texture *stage_texture(const uint32_t *pixels, int w, int h) {
@@ -216,6 +241,11 @@ static void draw_frame(HostWin *hw, int active) {
 }
 
 static void draw_bar(void) {
+    if (desk_open && !desk_bar_shown()) return;
+    if (desk_themed()) {
+        draw_desk_bar();
+        return;
+    }
     WindowMetrics m;
     if (!stage_metrics(&stage, &m) || !ensure_texture(&stage, stage.pw, MBAR_H)) return;
     if (menu_dirty) rebuild_menubar();
@@ -232,7 +262,7 @@ static void draw_bar(void) {
 enum { CURSOR_SIDE = 16, CURSOR_BYTES = 68, CURSOR_MASK = 32, CURSOR_HOT = 64 };
 
 static void draw_pointer(void) {
-    if (!pointer_mode || qd_cursor_level() > 0) return;
+    if (desk_open || !pointer_mode || qd_cursor_level() > 0) return;
     uint32_t h = qd_cursor_handle(), p = h ? deref(h) : 0;
     if (!p || mm_handle_size(h) < CURSOR_BYTES) return;
     Point hot = rd_pt(p + CURSOR_HOT);
@@ -299,10 +329,15 @@ static void draw_stage(void) {
     SDL_RenderClear(stage.renderer);
     int top = stage_first_row();
     Rect whole = mkrect(top, 0, stage.content.bottom, stage.pw);
-    SDL_Rect clip = stage_pixels(whole);
+    SDL_Rect clip = desk_themed() ? view.area : stage_pixels(whole);
     SDL_IntersectRect(&clip, &view.area, &clip);
     SDL_RenderSetClipRect(stage.renderer, &clip);
-    stage_fill(whole, STAGE_DESKTOP);
+    if (desk_themed()) {
+        draw_backdrop();
+        if (docking) draw_dock_columns();
+    } else {
+        stage_fill(whole, STAGE_GREY);
+    }
     HostWin *shown[MAXHOST];
     int n = 0;
     for (uint32_t w = next_mac_window(0); w && n < MAXHOST; w = next_mac_window(w)) {
@@ -313,17 +348,19 @@ static void draw_stage(void) {
         HostWin *hw = shown[i];
         WindowMetrics m;
         if (!stage_metrics(hw, &m)) continue;
-        draw_frame(hw, i == 0);
-        if ((hw->dirty || !hw->texture) && !refresh_window_texture(hw, 0)) continue;
+        if ((hw->dirty || !hw->texture) && refresh_window_texture(hw, 0) == TEXTURE_FAILED) continue;
         hw->dirty = 0;
+        if (desk_open) sharp_scale(hw);
+        if (desk_themed()) draw_desk_frame(hw, i == 0);
+        else draw_frame(hw, i == 0);
         SDL_Rect dst = {m.offx, m.offy, m.dw, m.dh};
-        SDL_RenderCopy(stage.renderer, hw->texture, NULL, &dst);
+        SDL_RenderCopy(stage.renderer, desk_open ? hw->drawn : hw->texture, NULL, &dst);
     }
     if (growing) stage_outline(grow_outline, 1, 0x000000);
     draw_bar();
     draw_pointer();
     SDL_RenderSetClipRect(stage.renderer, NULL);
-    for (int i = 0; i < PAD_KEYS; i++)
+    for (int i = 0; !desk_open && i < PAD_KEYS; i++)
         if (pad_keys[i].shown) draw_pad_key(&pad_keys[i]);
 }
 
@@ -346,11 +383,20 @@ static int settling_frame_due(void) {
 }
 
 static void present_stage(void) {
-    int dirty = stage.dirty || settling_frame_due();
-    for (int i = 0; i < MAXHOST; i++) dirty |= hosts[i].window && hosts[i].visible && hosts[i].dirty;
-    if (!dirty) return;
+    int changed = stage.dirty || settling_frame_due();
+    for (int i = 0; i < MAXHOST; i++) {
+        HostWin *hw = &hosts[i];
+        if (!hw->window || !hw->visible || !hw->dirty) continue;
+        changed |= refresh_window_texture(hw, 0) == TEXTURE_CHANGED;
+        hw->dirty = 0;
+    }
+    if (!changed) return;
     stage.dirty = 0;
+    Uint32 started = SDL_GetTicks();
     draw_stage();
+    save_hostshot(stage.renderer);
+    SDL_RenderFlush(stage.renderer);
+    frame_cost_ms = SDL_GetTicks() - started;
     SDL_RenderPresent(stage.renderer);
     last_present_ms = plat_uptime_ms();
 }
@@ -358,15 +404,17 @@ static void present_stage(void) {
 static void drop_window_textures(HostWin *hw) {
     if (hw->texture) SDL_DestroyTexture(hw->texture);
     if (hw->caption) SDL_DestroyTexture(hw->caption);
-    hw->texture = hw->caption = NULL;
+    if (hw->sharp) SDL_DestroyTexture(hw->sharp);
+    hw->texture = hw->caption = hw->sharp = hw->drawn = NULL;
     hw->texw = hw->texh = 0;
-    hw->dirty = 1;
+    hw->dirty = hw->redo = 1;
 }
 
 static void drop_stage_textures(void) {
     for (int i = 0; i < MAXHOST; i++)
         if (hosts[i].window) drop_window_textures(&hosts[i]);
     drop_window_textures(&stage);
+    forget_desk_textures();
     for (int i = 0; i < PAD_KEYS; i++) {
         if (pad_keys[i].texture) SDL_DestroyTexture(pad_keys[i].texture);
         pad_keys[i].texture = NULL;
@@ -417,6 +465,7 @@ static void stage_close(void) {
     SDL_DestroyRenderer(stage.renderer);
     SDL_DestroyWindow(stage.window);
     memset(&stage, 0, sizeof stage);
+    desk_open = 0;
 }
 
 static HostWin *stage_window_at(Point p, int *on_caption) {
@@ -441,7 +490,8 @@ static void stage_drag(HostWin *hw) {
             else if (ev.type == SDL_QUIT || ev.type == SDL_APP_DIDENTERBACKGROUND) done = 1;
         }
         int h = from.left + mouse.h - start.h, v = from.top + mouse.v - start.v;
-        if (v < MBAR_H + CAPTION_H + 1) v = MBAR_H + CAPTION_H + 1;
+        int highest = MBAR_H + (caption_rect(hw).bottom - caption_rect(hw).top) + 1;
+        if (v < highest) v = highest;
         if (h != hw->content.left || v != hw->content.top) {
             hw->content = rect_offset(hw->content, h - hw->content.left, v - hw->content.top);
             wm_host_moved(hw->macw, h, v);
@@ -483,7 +533,8 @@ static void stage_mouse_down(int px, int py) {
     WindowMetrics m;
     if (!stage_metrics(&stage, &m)) return;
     int row = floor_d((py - m.offy) / m.sy), col = floor_d((px - m.offx) / m.sx);
-    if (row >= 0 && row < MBAR_H) {
+    if (desk_open && desk_bar_press(px, py)) return;
+    if (row >= 0 && row < MBAR_H && (!desk_open || desk_bar_shown())) {
         if (menu_dirty) rebuild_menubar();
         int idx = menu_bar_entry_at_x(col);
         if (idx >= 0) menu_bar_track(&stage, idx, px, py);
@@ -499,8 +550,8 @@ static void stage_mouse_down(int px, int py) {
         stage.dirty = 1;
     }
     if (on_caption) {
-        if (hw->go_away && mouse.h < hw->content.left + CLOSE_REACH) request_close(hw);
-        else stage_drag(hw);
+        if (close_box_at(hw, mouse)) request_close(hw);
+        else if (!dock_of(hw)) stage_drag(hw);
         return;
     }
     button = 1;
@@ -510,7 +561,9 @@ static void stage_mouse_down(int px, int py) {
 static int stage_handles(const SDL_Event *ev) {
     switch (ev->type) {
     case SDL_WINDOWEVENT:
+        if (desk_open && ev->window.event == SDL_WINDOWEVENT_CLOSE) return 0;
         surface_changed();
+        if (desk_open) desk_remember_window();
         return 1;
     case SDL_RENDER_DEVICE_RESET:
         drop_stage_textures();
@@ -520,6 +573,7 @@ static int stage_handles(const SDL_Event *ev) {
         return 1;
     case SDL_MOUSEMOTION:
         update_mouse_for(&stage, ev->motion.x, ev->motion.y);
+        if (desk_open) desk_hover(ev->motion.x, ev->motion.y);
         return 1;
     case SDL_MOUSEBUTTONDOWN:
         if (ev->button.button == SDL_BUTTON_LEFT) stage_mouse_down(ev->button.x, ev->button.y);

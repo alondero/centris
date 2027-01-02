@@ -49,3 +49,7 @@ it to this table. When a decision is reversed, rewrite the point in the same cha
 | [0039](0039-recompile-fragments-that-a-program-loads-from-memory.md) | Recompile fragments that a program loads from memory |
 | [0040](0040-model-powerpc-overflow-reservations-and-fused-arithmetic.md) | Model PowerPC overflow, reservations and fused arithmetic |
 | [0041](0041-play-sampled-sound-in-every-uncompressed-format.md) | Play sampled sound in every uncompressed format |
+| [0042](0042-compose-the-mac-screen-in-one-window-on-the-desktop.md) | Compose the Mac screen in one window on the desktop |
+| [0043](0043-keep-settings-in-one-registry-and-draw-preferences-ourselves.md) | Keep settings in one registry and draw Preferences ourselves |
+| [0044](0044-show-the-programs-pointers-at-the-hosts-resolution.md) | Show the program's pointers at the host's resolution |
+| [0045](0045-send-only-what-changed-and-rest-when-nothing-happens.md) | Send only what changed and rest when nothing happens |

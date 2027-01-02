@@ -57,6 +57,31 @@ class PpcConfig:
     fragments: list = field(default_factory=list)
 
 
+@dataclass
+class Dock:
+    """A window that keeps its place in the single-window layout."""
+    window: str
+    edge: str
+
+
+@dataclass
+class Cursor:
+    """A picture shown in place of one of the program's own pointers."""
+    id: int
+    image: str
+    hotspot: tuple
+
+
+@dataclass
+class Preference:
+    """A check-marked menu item of the program, offered in the Preferences window."""
+    menu: str
+    item: str
+    label: str
+    hint: str | None
+    default: bool | None
+
+
 ORIGINAL_ICON = "original"
 
 
@@ -92,6 +117,11 @@ class Game:
     embed_original: bool = True
     window_icon: bool = True
     work_dir: str | None = None
+    stage: str = "windows"
+    accent: int | None = None
+    docks: list = field(default_factory=list)
+    cursors: list = field(default_factory=list)
+    preferences: list = field(default_factory=list)
 
     @property
     def build_dir(self):
@@ -162,6 +192,67 @@ def _fragments(items):
     return out
 
 
+def _required(item, keys, where):
+    for key in keys:
+        if key not in item:
+            raise ConfigError(f"{where}: missing '{key}'")
+
+
+def _docks(items):
+    out = []
+    for i, item in enumerate(items):
+        at = f"[[runtime.dock]][{i}]"
+        _check_keys(item, {"window", "edge"}, at)
+        _required(item, ("window", "edge"), at)
+        if item["edge"] not in ("left", "right", "fill"):
+            raise ConfigError(f'{at}: edge must be "left", "right" or "fill"')
+        out.append(Dock(str(item["window"]), item["edge"]))
+    if out and sum(dock.edge == "fill" for dock in out) != 1:
+        raise ConfigError('[[runtime.dock]]: exactly one window must have edge = "fill"')
+    return out
+
+
+def _cursors(items, game_dir):
+    out = []
+    for i, item in enumerate(items):
+        at = f"[[runtime.cursor]][{i}]"
+        _check_keys(item, {"id", "image", "hotspot"}, at)
+        _required(item, ("id", "image", "hotspot"), at)
+        hotspot = item["hotspot"]
+        if not isinstance(hotspot, list) or len(hotspot) != 2 or not all(type(v) in (int, float) and v >= 0 for v in hotspot):
+            raise ConfigError(f"{at}: hotspot must be [x, y] in pixels of the image")
+        out.append(Cursor(int(item["id"]), os.path.join(game_dir, item["image"]), tuple(hotspot)))
+    return out
+
+
+def _preferences(items):
+    out = []
+    for i, item in enumerate(items):
+        at = f"[[runtime.preference]][{i}]"
+        _check_keys(item, {"menu", "item", "label", "hint", "default"}, at)
+        _required(item, ("menu", "item"), at)
+        default = item.get("default")
+        if default is not None and not isinstance(default, bool):
+            raise ConfigError(f"{at}: default must be true or false")
+        for key in ("menu", "item"):
+            try:
+                item[key].encode("mac_roman")
+            except (AttributeError, UnicodeEncodeError):
+                raise ConfigError(f"{at}: {key} must be text in the Mac's own characters") from None
+        if any((p.menu.lower(), p.item.lower()) == (item["menu"].lower(), item["item"].lower()) for p in out):
+            raise ConfigError(f"{at}: {item['menu']}, {item['item']} is listed twice")
+        out.append(Preference(item["menu"], item["item"], item.get("label", item["item"]), item.get("hint"), default))
+    return out
+
+
+def _accent(value):
+    if value is None:
+        return None
+    if not isinstance(value, str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", value):
+        raise ConfigError('[runtime] accent must be a colour such as "#C9A24B"')
+    return int(value[1:], 16)
+
+
 def _android(table, slug):
     _check_keys(table, {"package", "version_name", "version_code", "icon"}, "[android]")
     package = table.get("package", f"org.centris.{slug if slug[0].isalpha() else 'app' + slug}")
@@ -229,7 +320,7 @@ def load(path):
 
     r = raw.get("runtime", {})
     _check_keys(r, {"scale", "controls", "backend", "hooks", "init", "enhancements_menu", "screen_depth", "screen",
-                    "null_event_ms"},
+                    "null_event_ms", "stage", "accent", "dock", "cursor", "preference"},
                 "[runtime]")
     controls = r.get("controls", "classic")
     if controls not in ("classic", "modern"):
@@ -237,6 +328,12 @@ def load(path):
     backend = r.get("backend", "auto")
     if backend not in ("auto", "win32", "sdl2"):
         raise ConfigError("[runtime] backend must be \"auto\", \"win32\" or \"sdl2\"")
+
+    stage = r.get("stage", "windows")
+    if stage not in ("windows", "desktop"):
+        raise ConfigError("[runtime] stage must be \"windows\" or \"desktop\"")
+    if stage == "desktop" and backend == "win32":
+        raise ConfigError("[runtime] stage = \"desktop\" needs the sdl2 backend")
 
     screen_depth = int(r.get("screen_depth", 32))
     if screen_depth not in (1, 2, 4, 8, 16, 32):
@@ -279,4 +376,6 @@ def load(path):
                 scale=int(r.get("scale", 2)), controls=controls, backend=backend,
                 enhancements_menu=bool(r.get("enhancements_menu", False)), screen_depth=screen_depth,
                 null_event_ms=null_event_ms,
-                screen=screen, hooks=list(r.get("hooks", [])), init=r.get("init"), source=source, m68k=m68k, ppc=ppc, android=android)
+                screen=screen, hooks=list(r.get("hooks", [])), init=r.get("init"), source=source, m68k=m68k, ppc=ppc, android=android,
+                stage=stage, accent=_accent(r.get("accent")), docks=_docks(r.get("dock", [])),
+                cursors=_cursors(r.get("cursor", []), game_dir), preferences=_preferences(r.get("preference", [])))

@@ -16,6 +16,20 @@ typedef struct { uint32_t base; uint32_t size; const uint8_t *data; } ImageBlob;
 /* A width x height icon image, RGBA bytes in row-major order (top row first). */
 typedef struct { int width; int height; const uint8_t *rgba; } RtIcon;
 
+typedef struct {
+    uint32_t key;
+    int width, height;
+    double hot_x, hot_y;
+    const uint8_t *rgba;
+} RtCursor;
+typedef enum { DOCK_LEFT, DOCK_RIGHT, DOCK_FILL } DockEdge;
+typedef struct { const char *title; DockEdge edge; } RtDock;
+enum { PREFERENCE_HAS_NO_DEFAULT = -1 };
+typedef struct {
+    const char *key, *menu, *item, *label, *hint;
+    int fallback;
+} RtPreference;
+
 extern const FuncEntry rt_functions[];
 extern const int rt_function_count;
 extern const ImageBlob rt_blobs[];
@@ -76,6 +90,14 @@ typedef struct RtGame {
     int screen_depth;
     int null_event_ms;
     int screen_w, screen_h;
+    int stage;
+    uint32_t accent;
+    const RtDock *docks;
+    int dock_count;
+    const RtPreference *preferences;
+    int preference_count;
+    const RtCursor *cursors;
+    int cursor_count;
     const RtIcon *icons;
     int icon_count;
     const char *original_name;
@@ -389,6 +411,8 @@ uint32_t qd_cursor_current(void);
 void qd_cursor_set_ccursor(uint32_t h);
 void qd_cursor_dispose_ccursor(uint32_t h);
 int qd_cursor_level(void);
+enum { SYSTEM_IBEAM = 1, SYSTEM_CROSS = 2, SYSTEM_PLUS = 3, SYSTEM_WATCH = 4, SYSTEM_ARROW = 128 };
+int qd_cursor_system_id(uint32_t cursor);
 int qd_cursor_obscured(void);
 int plat_button(void);
 uint16_t plat_modifiers(void);
@@ -465,6 +489,7 @@ void plat_menu_changed(void);
 /* native popup menu at global top-left where; returns the item, 0 for none, -1 when headless */
 int plat_popup_menu(uint32_t menu, Rect control, int cur);
 void plat_use_touch_screen(int width, int height);
+void plat_use_stage(int width, int height);
 void plat_text_field(uint32_t win, const Rect *global_field);
 
 void wm_host_moved(uint32_t w, int h, int v);
@@ -482,6 +507,7 @@ int menu_bar_count(void);
 uint32_t menu_bar_get(int index);
 int16_t menu_get_id(uint32_t m);
 void menu_get_title(uint32_t m, char *out, int max);
+uint32_t menu_by_title(const char *title);
 int menu_count_items(uint32_t m);
 void menu_item_text(uint32_t m, int item, char *out, int max);
 void menu_item_state(uint32_t m, int item, MenuItemState *out);
@@ -516,6 +542,8 @@ void ticks_update(void);
 /* A NumVersion: major, minor and fix, stage, release. This is 3.0, final. */
 #define SOUND_VERSION 0x03008000u
 void sound_idle(void);
+void sound_register_settings(void);
+void sound_host_focus(bool focused);
 uint8_t *file_contents(int16_t ref, uint32_t *size);
 
 void tm_install(uint32_t task);

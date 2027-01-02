@@ -15,7 +15,7 @@ Low memory and the screen hold real data. Screen pages stay below 16 MB while th
 - `t_SwapMMUMode` (`runtime/extras.c`): There is no memory management unit, cache or power manager to manage; the calls only report.
 - `t_SwapMMUMode` (`runtime/extras.c`): A program switches to 32-bit addressing to reach the screen itself.
 - `px_alloc_screen` (`runtime/pixels.c`): A display page. Programs that write to the screen themselves often do so with 24-bit addresses, as they could on a Mac, so a page goes into the screen area below 16 MB while it fits there.
-- `note_screen_writes` (`runtime/plat_host_posix.inc`): Drawing done straight into screen memory is looked for at most once a frame.
+- `note_screen_writes` (`runtime/plat_host_sdl.inc`): Drawing done straight into screen memory is looked for at most once a frame.
 - `note_screen_writes` (`runtime/plat_host_win32.inc`): Look for drawing done straight into screen memory, at most once a frame.
 - `vbl_sync_links` (`runtime/tasks.c`): The queue is also visible to programs: the header at LM_VBLQueue (flags, head, tail) and the link in each task name the installed tasks in order.
 - `wm_screen_open` (`runtime/wm.c`): Windows own their pixels here, but a Mac program may take the screen's address from the main GDevice and draw there.

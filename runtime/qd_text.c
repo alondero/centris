@@ -181,25 +181,26 @@ static Strike *strike_from_system(int family, int size, int face) {
 }
 
 #else
-#define FT_FONT_SLOTS 16
+#define FT_FONT_SLOTS 20
 static char ft_font_file[FT_FONT_SLOTS][RT_PATH_MAX];
 static int ft_font_state[FT_FONT_SLOTS];
 static FT_Library ft_lib;
 static int ft_lib_state;
 
 static int ft_style_slot(int family, int face) {
-    int cls = (family == 2 || family == 20) ? 1 : (family == 4 || family == 22) ? 2 : family == 21 ? 3 : 0;
+    int cls = (family == 2 || family == 20) ? 1 : (family == 4 || family == 22) ? 2 : family == 21 ? 3 : family == FONT_UI ? 4 : 0;
     int style = ((face & 1) ? 1 : 0) | ((face & 2) ? 2 : 0);
     return cls * 4 + style;
 }
 
 #ifdef __ANDROID__
 static int ft_locate_font(int slot) {
-    static const char *const files[4][4] = {
+    static const char *const files[5][4] = {
         {"Roboto-Regular", "Roboto-Bold", "Roboto-Italic", "Roboto-BoldItalic"},
         {"NotoSerif-Regular", "NotoSerif-Bold", "NotoSerif-Italic", "NotoSerif-BoldItalic"},
         {"DroidSansMono", "DroidSansMono", "DroidSansMono", "DroidSansMono"},
         {"Roboto-Regular", "Roboto-Bold", "Roboto-Italic", "Roboto-BoldItalic"},
+        {"Roboto-Regular", "Roboto-Medium", "Roboto-Italic", "Roboto-MediumItalic"},
     };
     const char *const choices[] = {files[slot / 4][slot % 4], files[slot / 4][0], files[0][0], "DroidSans"};
     for (int i = 0; i < 4; i++) {
@@ -220,9 +221,9 @@ static void ft_apply_style(FT_Face ft, int face) {
 }
 
 static int ft_locate_font(int slot) {
-    static const char *const generic[4] = {"sans-serif", "Times New Roman,serif", "Courier New,monospace",
-                                          "Arial,sans-serif"};
-    static const char *const fallback[4][3] = {
+    static const char *const generic[5] = {"sans-serif", "Times New Roman,serif", "Courier New,monospace",
+                                          "Arial,sans-serif", "Inter,Noto Sans,Open Sans,Cantarell,Ubuntu,Roboto,Arial,sans-serif"};
+    static const char *const fallback[5][3] = {
         {"/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
          "/usr/share/fonts/TTF/DejaVuSans.ttf",
          "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"},
@@ -235,6 +236,9 @@ static int ft_locate_font(int slot) {
         {"/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
          "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
          "/usr/share/fonts/TTF/DejaVuSans.ttf"},
+        {"/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+         "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+         "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"},
     };
     int cls = slot / 4, style = slot % 4;
     const char *attrs = style == 0 ? "" : style == 1 ? ":weight=bold" : style == 2 ? ":slant=italic" : ":weight=bold:slant=italic";
@@ -261,6 +265,12 @@ static int ft_locate_font(int slot) {
 }
 #endif
 
+const char *font_host_file(int family, int face) {
+    int slot = ft_style_slot(family, face);
+    if (ft_font_state[slot] == 0) ft_font_state[slot] = ft_locate_font(slot) ? 1 : -1;
+    return ft_font_state[slot] > 0 ? ft_font_file[slot] : NULL;
+}
+
 static Strike *strike_empty(int size) {
     Strike *s = (Strike *)calloc(1, sizeof *s);
     if (size < 1) size = 12;
@@ -276,13 +286,12 @@ static Strike *strike_empty(int size) {
 }
 
 static Strike *strike_from_system(int family, int size, int face) {
-    int slot = ft_style_slot(family, face);
-    if (ft_font_state[slot] == 0) ft_font_state[slot] = ft_locate_font(slot) ? 1 : -1;
-    if (ft_font_state[slot] < 0) return strike_empty(size);
+    const char *file = font_host_file(family, face);
+    if (!file) return strike_empty(size);
     if (!ft_lib_state) ft_lib_state = FT_Init_FreeType(&ft_lib) == 0 ? 1 : -1;
     if (ft_lib_state < 0) return strike_empty(size);
     FT_Face ft;
-    if (FT_New_Face(ft_lib, ft_font_file[slot], 0, &ft) != 0) return strike_empty(size);
+    if (FT_New_Face(ft_lib, file, 0, &ft) != 0) return strike_empty(size);
     if (FT_Set_Pixel_Sizes(ft, 0, (FT_UInt)(size > 0 ? size : 12)) != 0) {
         FT_Done_Face(ft);
         return strike_empty(size);

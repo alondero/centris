@@ -12,13 +12,14 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from centris import build, config, extract, gen, scaffold, survey, traps
+from centris import build, config, extract, gen, png, scaffold, survey, traps
 from centris.formats import archive, rsrc
 from centris.formats.pef import PEF
 from centris.layout import Layout
@@ -219,6 +220,89 @@ class ConfigTest(unittest.TestCase):
                     c = f.read()
             self.assertIn(f".screen_w = {expected[0]},", c)
             self.assertIn(f".screen_h = {expected[1]},", c)
+
+    def test_presentation_keys_are_parsed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            g = config.load(game_dir(tmp, MINIMAL + """
+[runtime]
+stage = "desktop"
+accent = "#C9A24B"
+[[runtime.dock]]
+window = "Map"
+edge = "fill"
+[[runtime.cursor]]
+id = 130
+image = "art/cross.png"
+hotspot = [7.5, 8]
+[[runtime.preference]]
+menu = "Options"
+item = "Instant Advice"
+default = true
+"""))
+        self.assertEqual((g.stage, g.accent, g.docks), ("desktop", 0xC9A24B, [config.Dock("Map", "fill")]))
+        self.assertEqual(g.cursors, [config.Cursor(130, os.path.join(tmp, "art/cross.png"), (7.5, 8))])
+        self.assertEqual(g.preferences, [config.Preference("Options", "Instant Advice", "Instant Advice", None, True)])
+
+    def test_preference_keys_differ_between_menus_and_similar_names(self):
+        names = [("Options", "Sound"), ("World", "Sound"), ("Options", "Sound!"), ("Options", "x" * 80), ("Options", "x" * 81)]
+        keys = gen.preference_keys([config.Preference(menu, item, item, None, None) for menu, item in names])
+        self.assertEqual(keys[:3], ["gameplay.options_sound", "gameplay.world_sound", "gameplay.options_sound_2"])
+        self.assertEqual(len(set(keys)), len(names))
+        self.assertLess(max(map(len, keys)), 64)
+
+    def test_presentation_mistakes_are_named(self):
+        bad = {
+            '[runtime]\nstage = "one"\n': "stage",
+            '[runtime]\nstage = "desktop"\nbackend = "win32"\n': "sdl2",
+            '[runtime]\naccent = "gold"\n': "accent",
+            '[[runtime.dock]]\nwindow = "Map"\nedge = "top"\n': "edge",
+            '[[runtime.dock]]\nwindow = "Map"\nedge = "left"\n': "fill",
+            '[[runtime.cursor]]\nid = 1\nimage = "a.png"\nhotspot = [1]\n': "hotspot",
+            '[[runtime.cursor]]\nid = 1\nhotspot = [1, 1]\n': "image",
+            '[[runtime.preference]]\nmenu = "Options"\n': "item",
+            '[[runtime.preference]]\nmenu = "Options"\nitem = "\u6f22"\n': "characters",
+            '[[runtime.preference]]\nmenu = "A"\nitem = "B"\n[[runtime.preference]]\nmenu = "a"\nitem = "b"\n': "twice",
+        }
+        for text, complaint in bad.items():
+            with self.subTest(text=text), tempfile.TemporaryDirectory() as tmp, \
+                    self.assertRaisesRegex(config.ConfigError, complaint):
+                config.load(game_dir(tmp, MINIMAL + text))
+
+    def test_cursor_art_is_keyed_by_the_original_pointer(self):
+        record = bytes(range(68))
+        fork = resource_fork([(b"CURS", 130, record), (b"crsr", 130, b"\1" * 20 + record + b"\2" * 40), (b"crsr", 131, b"\3" * 120)])
+        self.assertEqual(gen.cursor_keys(fork, 130), [zlib.crc32(record)])
+        self.assertEqual(gen.cursor_keys(fork, 131), [zlib.crc32(b"\3" * 68)])
+        self.assertEqual(gen.cursor_keys(fork, 132), [])
+
+    def test_png_filters_are_undone(self):
+        rows = [b"\1\x0a\x14\x1e\xff\1\1\1\0", b"\2\1\1\1\0\1\1\1\0"]
+        header = struct.pack(">IIBBBBB", 2, 2, 8, 6, 0, 0, 0)
+        data = b"\x89PNG\r\n\x1a\n"
+        for tag, body in ((b"IHDR", header), (b"IDAT", zlib.compress(b"".join(rows))), (b"IEND", b"")):
+            data += struct.pack(">I", len(body)) + tag + body + struct.pack(">I", zlib.crc32(tag + body))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "a.png")
+            with open(path, "wb") as f:
+                f.write(data)
+            width, height, rgba = png.read_rgba(path)
+            with open(path, "wb") as f:
+                f.write(data[:40])
+            with self.assertRaises(png.PngError):
+                png.read_rgba(path)
+        self.assertEqual((width, height), (2, 2))
+        self.assertEqual(rgba, bytes([10, 20, 30, 255, 11, 21, 31, 255, 11, 21, 31, 255, 12, 22, 32, 255]))
+
+    def test_an_empty_png_is_refused(self):
+        for size in ((0, 2), (2, 0)):
+            body = b"IHDR" + struct.pack(">IIBBBBB", *size, 8, 6, 0, 0, 0)
+            data = b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + body + struct.pack(">I", zlib.crc32(body))
+            with self.subTest(size=size), tempfile.TemporaryDirectory() as tmp:
+                path = os.path.join(tmp, "a.png")
+                with open(path, "wb") as f:
+                    f.write(data)
+                with self.assertRaisesRegex(png.PngError, "empty"):
+                    png.read(path)
 
     def test_missing_source_explains_what_to_provide(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ):
@@ -3401,8 +3485,10 @@ class RuntimeCheckTest(unittest.TestCase):
             checked = runtime_check.check()
 
         sdl_calls = [cmd for cmd in calls if os.path.basename(cmd[-3]) == "plat_sdl.c"]
-        self.assertEqual(checked, (len(self.runtime_sources()) + 1) * 2)
-        self.assertEqual(len(sdl_calls), 2)
+        hosts = 2 if build_mod.WINDOWS else 1
+        self.assertEqual(checked, (len(self.runtime_sources()) + hosts) * 2)
+        self.assertEqual(len(sdl_calls), 2 * hosts)
+        self.assertEqual(sum(build_mod.STAGE_HOST in cmd for cmd in sdl_calls), 2 * (hosts - 1))
         self.assertEqual({next(x.rsplit("=", 1)[1] for x in cmd if x.startswith("-DRT_CPU_PPC="))
                           for cmd in sdl_calls}, {"0", "1"})
         for cmd in sdl_calls:
@@ -3432,7 +3518,7 @@ class RuntimeCheckTest(unittest.TestCase):
         self.assertIn("boom", str(cm.exception))
 
     def test_platform_pumps_present_dirty_windows_without_waiting(self):
-        for name in ("plat_host_win32.inc", "plat_host_posix.inc"):
+        for name in ("plat_host_win32.inc", "plat_host_sdl.inc"):
             with self.subTest(host=name):
                 with open(os.path.join(ROOT, "runtime", name), encoding="utf-8") as f:
                     text = f.read()

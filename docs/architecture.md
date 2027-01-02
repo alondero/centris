@@ -52,8 +52,13 @@ your copy of the game (.sit, disk image, ...)
 | `wm.c`, `menu.c`, `dialog.c`, `control.c`, `te.c`, `te_style.c`, `list.c`, `event.c`, `tasks.c` | windows, menus, dialogs, controls, text editing, lists, events, deferred timer and retrace callbacks |
 | `sound.c`, `sound_format.c`, `sane.c`, `misc.c`, `extras.c` | Sound Manager, numerics, the long tail of small traps |
 | `plat_stage.inc`, `plat_touch.inc` | the one-window display of touch screens: composing the Mac screen, window frames, on-screen keys, gestures |
+| `plat_desk.inc` | the one-window display on a desktop: size and scale, themed frames and menus, docking, full screen |
+| `plat_sdl_prefs.inc` | Preferences in the SDL host: a layer over the stage or a window of its own |
+| `settings.c`, `prefs.c`, `program_prefs.c` | the settings registry and `settings.ini`, the Preferences panel, the program's own options in it |
+| `ui_canvas.c`, `ui_font.c` | shapes and text for the panel and the themed stage |
+| `damage.c`, `cursor.c` | the part of a window that changed since it was shown, and the program's pointer as a picture |
 | `ppc_imports.inc`, `ppc_custom.c` | PowerPC: the system library functions by name |
-| `plat_host_win32.inc`, `plat_win32.c`, `plat_host_posix.inc`, `plat_desktop.inc`, `plat_android.inc`, `plat_sdl.c`, `os_compat.h` | the host: native windows/menus or SDL2 windows, input, sound output, file dialogs, the script driver, small OS differences |
+| `plat_host_win32.inc`, `plat_win32.c`, `plat_host_sdl.inc`, `plat_desktop.inc`, `plat_android.inc`, `plat_sdl.c`, `plat_os_posix.inc`, `plat_os_win32.inc`, `plat_windows.inc`, `plat_win32_pointer.inc`, `plat_win32_prefs.inc`, `os_compat.h` | the host: native windows/menus or SDL2 windows, input, sound output, file dialogs, the script driver, small OS differences |
 
 The runtime is compiled per game rather than shipped as a prebuilt library, because two things
 are fixed at compile time: the CPU (`-DRT_CPU_PPC=0/1`) and the game's memory layout (`layout.h`).
@@ -163,7 +168,7 @@ native window's taskbar and title-bar icon.
 Everything the runtime needs from the operating system goes through the `plat_*` functions
 declared in `runtime.h` (create/move/show a window, present its pixels, present full-screen
 pages, post an event, play samples, show a file dialog, the clock). `plat_host_win32.inc`
-implements them for Win32, with an SDL2 variant for window contents. `plat_host_posix.inc`
+implements them for Win32, with an SDL2 variant for window contents. `plat_host_sdl.inc`
 implements them for Linux with SDL2: each Mac window is an SDL window, the main window reserves
 the top rows of its client area for an in-window menu bar, and drop-down/pop-up menus are drawn
 as overlays so they do not depend on native popup positioning on X11 or Wayland. System text is
@@ -179,6 +184,12 @@ Android gives a program one surface, so there `plat_stage.inc` composes the whol
 Mac window with a frame drawn for it, the menu bar and the on-screen keys. `plat_touch.inc` turns fingers into the mouse and key
 events that the rest of the SDL host already understands. `--touch` selects the same display on Linux, where the tests run it.
 What differs between the two systems (dialogs, alerts, folders, the log) is in `plat_desktop.inc` and `plat_android.inc`.
+
+With `[runtime] stage = "desktop"`, `plat_desk.inc` uses the same composition on Linux and Windows for a mouse and a keyboard. The
+Mac screen then has the size of the window, divided by the interface size. `--stage 1280x800` opens one of an exact size.
+
+Settings are registered by the part that owns them (`settings_register`), kept in `settings.ini` and shown by `prefs.c`; hooks can add
+their own. Headless runs neither read nor write them.
 
 A port to another host, or a different presenter (filtering, GPU upscaling), replaces only this layer. See `docs/prior-art.md`
 for why the renderer is not a separate library.

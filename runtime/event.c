@@ -1,4 +1,5 @@
 #include <time.h>
+#include "idle.h"
 #include "wm.h"
 
 #define EQ_MAX 128
@@ -10,10 +11,13 @@ static int local_utc_offset(void) {
 #ifdef _WIN32
     return -_timezone;
 #else
+    static time_t asked;
+    static int offset;
     time_t t = time(NULL);
     struct tm lt;
-    if (!localtime_r(&t, &lt)) return 0;
-    return (int)lt.tm_gmtoff;
+    if (t != asked && localtime_r(&t, &lt)) offset = (int)lt.tm_gmtoff;
+    asked = t;
+    return offset;
 #endif
 }
 
@@ -41,6 +45,33 @@ static void idle(int ms) {
     if (plat_headless) {
         if (!rt_poll_suspended()) plat_sleep_ms(ms);
     } else plat_pump(ms > 1 ? 1 : 0);
+}
+
+enum { REST_AFTER_NULL_EVENTS = 8, IDLE_LOOP_US = 300, REST_AFTER_SPINS = 200, SPIN_US = 3 };
+
+static int ms_to_next_tick(void) {
+    uint64_t us = plat_microseconds(), tick = us * 60 / 1000000 + 1;
+    return (int)((tick * 1000000 / 60 + 1 - us) / 1000) + 1;
+}
+
+static int rest_after_null_event(uint16_t mask, uint32_t ev) {
+    static IdleWatch watch;
+    if (plat_headless) return 0;
+    int got = 0;
+    if (idle_for(&watch, wm_drawings, plat_microseconds(), IDLE_LOOP_US, REST_AFTER_NULL_EVENTS)) {
+        plat_pump(ms_to_next_tick());
+        ticks_update();
+        got = ev_get(mask, ev, 1);
+    }
+    watch.left_us = plat_microseconds();
+    return got;
+}
+
+static void rest_if_spinning(void) {
+    static IdleWatch watch;
+    if (plat_headless) return;
+    if (idle_for(&watch, wm_drawings, plat_microseconds(), SPIN_US, REST_AFTER_SPINS)) plat_pump(1);
+    watch.left_us = plat_microseconds();
 }
 
 static void drain_host(void) {
@@ -134,7 +165,7 @@ int ev_wait(uint16_t mask, uint32_t ev, uint32_t sleep_ticks) {
             return 1;
         }
         uint32_t now = plat_ticks();
-        if (now >= until) return wait_out_null_event(mask, ev);
+        if (now >= until) return wait_out_null_event(mask, ev) || rest_after_null_event(mask, ev);
         uint32_t left = until - now;
         plat_pump((int)(left * 1000 / 60 > 20 ? 20 : left * 1000 / 60 + 1));
         sound_idle();
@@ -148,7 +179,7 @@ void t_GetNextEvent(uint32_t op) {
     uint16_t mask = (uint16_t)pop_w();
     plat_pump(0);
     sound_idle();
-    int got = ev_get(mask, ev, 1) || wait_out_null_event(mask, ev);
+    int got = ev_get(mask, ev, 1) || wait_out_null_event(mask, ev) || rest_after_null_event(mask, ev);
     if (!got) idle(16);
     ret_bool(got);
 }
@@ -171,6 +202,7 @@ void t_EventAvail(uint32_t op) {
     plat_pump(0);
     int got = ev_get(mask, ev, 0);
     if (!got) idle(1);
+    if (!got) rest_if_spinning();
     ret_bool(got);
 }
 
@@ -278,6 +310,7 @@ void t_Button(uint32_t op) {
     (void)op;
     plat_pump(0);
     idle(1);
+    rest_if_spinning();
     ret_bool(plat_button() || (rt_button_breaks_waits && quit_event_queued()));
 }
 void t_StillDown(uint32_t op) {
@@ -311,6 +344,7 @@ void t_TickCount(uint32_t op) {
     (void)op;
     if (plat_headless) idle(1);
     else plat_maybe_present();
+    rest_if_spinning();
     ret_l(plat_ticks());
 }
 void t_Delay(uint32_t op) {

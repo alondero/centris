@@ -1,7 +1,7 @@
+#include "runtime.h"
 #define HOST_BACKEND_SDL 1
-#ifdef _WIN32
+#if defined(_WIN32) && !RT_STAGE_HOST
 #include "plat_host_win32.inc"
 #else
-#define SDL_MAIN_HANDLED 1
-#include "plat_host_posix.inc"
+#include "plat_host_sdl.inc"
 #endif

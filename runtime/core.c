@@ -358,6 +358,14 @@ int rt_main(int argc, char **argv) {
             }
             plat_use_touch_screen(w, h);
         }
+        else if (!strcmp(argv[i], "--stage") && i + 1 < argc) {
+            int w = 0, h = 0;
+            if (sscanf(argv[++i], "%dx%d", &w, &h) != 2 || w < 480 || h < 320) {
+                fprintf(stderr, "--stage needs the size of the window, at least 480x320\n");
+                return 2;
+            }
+            plat_use_stage(w, h);
+        }
         else if (!strcmp(argv[i], "--list-traps")) {
             list_traps();
             return 0;

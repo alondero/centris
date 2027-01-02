@@ -147,6 +147,16 @@ static int find_sub_index(int16_t id) {
     return -1;
 }
 
+uint32_t menu_by_title(const char *title) {
+    for (int i = 0; i < nbar + nsubs; i++) {
+        uint32_t m = i < nbar ? bar[i] : subs[i - nbar];
+        char text[256];
+        menu_get_title(m, text, sizeof text);
+        if (!rt_stricmp(text, title)) return m;
+    }
+    return 0;
+}
+
 #define HMENU_CMD 0x1B
 static int item_key(uint32_t p) {
     int key = RD8(p + RD8(p) + 2);
