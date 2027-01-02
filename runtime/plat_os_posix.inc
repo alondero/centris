@@ -109,12 +109,17 @@ int plat_fs_chsize(FILE *f, uint64_t size) {
     return ftruncate(fileno(f), (off_t)size) == 0 ? noErr : host_write_error(errno);
 }
 
-FILE *plat_fs_reopen_without_unwritten(FILE *f, int64_t *host_offset) {
-    int fd = dup(fileno(f));
-    fclose(f);
-    if (fd < 0) return NULL;
+static void store_host_offset(int fd, int64_t *host_offset) {
     off_t offset = lseek(fd, 0, SEEK_CUR);
     if (offset >= 0) *host_offset = offset;
+}
+
+FILE *plat_fs_reopen_without_unwritten(FILE *f, int64_t *host_offset) {
+    int fd = dup(fileno(f));
+    if (fd < 0) store_host_offset(fileno(f), host_offset);
+    fclose(f);
+    if (fd < 0) return NULL;
+    store_host_offset(fd, host_offset);
     FILE *reopened = fdopen(fd, "r+b");
     if (!reopened) close(fd);
     return reopened;

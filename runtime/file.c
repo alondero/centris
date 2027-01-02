@@ -142,6 +142,7 @@ typedef struct {
 
 typedef struct {
     FILE *fp;
+    int stream_lost;
     int used;
     int vol;
     ForkAccess access;
@@ -1116,7 +1117,7 @@ static void release_range_locks(int16_t ref) {
 }
 
 static void open_resource_sidecar_for_writing(HostFile *f) {
-    if (f->fp || !f->is_rsrc) return;
+    if (f->fp || f->stream_lost || !f->is_rsrc) return;
     f->fp = fopen(f->rsrc_path, "r+b");
     if (!f->fp) f->fp = fopen(f->rsrc_path, "w+b");
     if (f->fp && may_share_writes(f->access)) setvbuf(f->fp, NULL, _IONBF, 0);
@@ -1153,6 +1154,7 @@ static int open_result_pb(uint32_t pb, int16_t vref, int32_t dirID, const char *
 
 static int do_seek(HostFile *f, int mode, int32_t off) {
     if (!f) return rfNumErr;
+    if (f->stream_lost) return ioErr;
     if (mode == 0) return noErr;
     if (!f->fp) {
         long np = mode == 1 ? off : mode == 3 ? f->pos + off : f->image_len + off;
@@ -1196,6 +1198,7 @@ static long do_tell(HostFile *f) {
 static int16_t do_read(HostFile *f, uint32_t want, uint32_t buf, uint16_t mode, uint32_t *got_out) {
     if (!f) return rfNumErr;
     *got_out = 0;
+    if (f->stream_lost) return ioErr;
     if (locked_by_another_path(f, do_tell(f), want)) return fLckdErr;
     stream_direction(f, 0);
     buf &= ADDR_MASK;
@@ -1236,6 +1239,7 @@ static int16_t do_read(HostFile *f, uint32_t want, uint32_t buf, uint16_t mode, 
 static uint32_t abandon_unwritten(HostFile *f, long start, uint32_t want) {
     int64_t reached = start;
     f->fp = plat_fs_reopen_without_unwritten(f->fp, &reached);
+    f->stream_lost = !f->fp;
     int64_t written = reached - start;
     if (written < 0) written = 0;
     if (written > want) written = want;
@@ -1251,6 +1255,7 @@ static int16_t do_write(HostFile *f, uint32_t want, uint32_t buf, uint32_t *put_
     if (!f) return rfNumErr;
     if (!f->writable) return wrPermErr;
     if (volume_lock_error(f->vol) != noErr) return vLckdErr;
+    if (f->stream_lost) return ioErr;
     long start = do_tell(f);
     if (locked_by_another_path(f, start, want)) return fLckdErr;
     open_resource_sidecar_for_writing(f);
@@ -1275,6 +1280,7 @@ static int16_t do_write(HostFile *f, uint32_t want, uint32_t buf, uint32_t *put_
 
 static int16_t do_get_eof(HostFile *f, int32_t *eofp) {
     if (!f) return rfNumErr;
+    if (f->stream_lost) return ioErr;
     if (!f->fp) { *eofp = (int32_t)f->image_len; return noErr; }
     long cur = ftell(f->fp);
     if (fseek(f->fp, 0, SEEK_END) != 0) return ioErr;

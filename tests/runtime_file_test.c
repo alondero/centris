@@ -5,6 +5,7 @@
 #include "runtime.h"
 #if RT_WINDOWS
 #include <windows.h>
+#include <io.h>
 #else
 #include <signal.h>
 #include <sys/resource.h>
@@ -2216,6 +2217,19 @@ static void refuse_host_growth_beyond(const char *path, long size) {
 }
 
 static void allow_host_growth(void) { CloseHandle(write_blocker); }
+
+enum { MAX_HOST_DESCRIPTORS = 8192 };
+static int spare_descriptors[MAX_HOST_DESCRIPTORS], spare_count;
+
+static void use_up_host_descriptors(void) {
+    int fd = 0;
+    while (spare_count < MAX_HOST_DESCRIPTORS && (fd = _dup(_fileno(stderr))) >= 0) spare_descriptors[spare_count++] = fd;
+    CHECK(fd < 0);
+}
+
+static void release_host_descriptors(void) {
+    while (spare_count) _close(spare_descriptors[--spare_count]);
+}
 #else
 enum { refusedWriteError = dskFulErr, refusedWriteFits = 2 };
 static struct rlimit usual_file_size;
@@ -2228,6 +2242,16 @@ static void refuse_host_growth_beyond(const char *path, long size) {
 }
 
 static void allow_host_growth(void) { CHECK_EQ(setrlimit(RLIMIT_FSIZE, &usual_file_size), 0); }
+
+static struct rlimit usual_descriptors;
+
+static void use_up_host_descriptors(void) {
+    CHECK_EQ(getrlimit(RLIMIT_NOFILE, &usual_descriptors), 0);
+    struct rlimit limit = {.rlim_cur = 0, .rlim_max = usual_descriptors.rlim_max};
+    CHECK_EQ(setrlimit(RLIMIT_NOFILE, &limit), 0);
+}
+
+static void release_host_descriptors(void) { CHECK_EQ(setrlimit(RLIMIT_NOFILE, &usual_descriptors), 0); }
 #endif
 
 enum { opFlushFile = 0xA045, opFlushVol = 0xA013, opGetEOF = 0xA011 };
@@ -2329,8 +2353,44 @@ static void test_growing_a_file_on_a_full_disk(const char *dir) {
     WR32(pb + 28, 20000);
     int16_t err = call_pb(opSetEOF, pb, 0);
     allow_host_growth();
-    if (!RT_WINDOWS) CHECK_EQ(err, dskFulErr);
+    CHECK_EQ(err, refusedWriteError);
     close_path(ref);
+}
+
+static void test_a_lost_host_stream_keeps_failing(const char *dir) {
+    uint32_t folder = make_folder(2, "LostStream"), buf = new_buf(8);
+    for (int resource_fork = 0; resource_fork < 2; resource_fork++) {
+        const char *name = resource_fork ? "Fork" : "Data";
+        char path[1100];
+        snprintf(path, sizeof path, resource_fork ? "%s/LostStream/.%s.rsrc" : "%s/LostStream/%s", dir, name);
+        make_file(folder, name, "");
+        uint32_t pb = named_pb(folder, name), moved = 0;
+        CHECK_EQ(call_pb(resource_fork ? opHOpenRF : opHOpen, pb, 0), noErr);
+        int16_t ref = (int16_t)RD16(pb + 24);
+        CHECK_EQ(transfer(opWrite, ref, fromStart, 0, 4, buf, NULL), noErr);
+
+        refuse_host_growth_beyond(path, 4);
+        use_up_host_descriptors();
+        int16_t err = transfer(opWrite, ref, fromMark, 0, 4, buf, &moved);
+        release_host_descriptors();
+        allow_host_growth();
+        CHECK_EQ(err, refusedWriteError);
+        CHECK_EQ(moved, (uint32_t)refusedWriteFits);
+
+        CHECK_EQ(transfer(opRead, ref, fromMark, 0, 1, buf, &moved), ioErr);
+        CHECK_EQ(moved, 0u);
+        CHECK_EQ(transfer(opWrite, ref, fromMark, 0, 1, buf, &moved), ioErr);
+        CHECK_EQ(moved, 0u);
+        CHECK_EQ(call_pb(opSetFPos, range_pb(ref, fromStart, 0, 0), 0), ioErr);
+        CHECK_EQ(call_pb(opGetEOF, ref_pb(ref), 0), ioErr);
+        pb = ref_pb(ref);
+        WR32(pb + 28, 2);
+        CHECK_EQ(call_pb(opSetEOF, pb, 0), ioErr);
+        close_path(ref);
+        CHECK_EQ(call_pb(resource_fork ? opHOpenRF : opHOpen, named_pb(folder, name), 0), noErr);
+        close_path(ref);
+    }
+    mm_dispose_ptr(buf);
 }
 
 static void test_late_host_errors(const char *dir) {
@@ -2443,6 +2503,7 @@ int main(int argc, char **argv) {
     test_set_eof_keeps_the_mark_of_a_new_resource_fork();
     test_write_to_a_full_disk(argv[1]);
     test_growing_a_file_on_a_full_disk(argv[1]);
+    test_a_lost_host_stream_keeps_failing(argv[1]);
     test_late_host_errors(argv[1]);
     test_write_to_a_host_read_only_file(argv[1]);
 #if RT_CPU_PPC
