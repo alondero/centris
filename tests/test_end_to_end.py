@@ -35,6 +35,25 @@ quit
 """
 
 
+STAGE_SCRIPT = """wait 60
+hostshot playing.bmp
+wait 20
+dumpwindows windows.txt
+preferences open
+wait 20
+hostshot preferences.bmp
+wait 20
+setting audio.volume 40
+preferences close
+wait 20
+hostshot played_on.bmp
+wait 20
+quit
+"""
+STAGE_SIZE = (960, 640)
+ACCENT = 0xC9A24B
+
+
 class EndToEnd:
     """The steps for one CPU; the subclasses say which program."""
 
@@ -98,6 +117,46 @@ class EndToEnd:
             f.seek(300)
             f.write(b"another release")
         self.assertEqual(self.run_bare().returncode, 4)
+
+    def run_on_stage(self, exe):
+        """The pictures of a 960x640 stage while playing, in Preferences and after, and the dumped window lines."""
+        folder = tempfile.mkdtemp(dir=self.dir)
+        with open(os.path.join(folder, "script.txt"), "w", encoding="utf-8") as f:
+            f.write(STAGE_SCRIPT)
+        env = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy", SDL_RENDER_DRIVER="software")
+        ran = subprocess.run([exe, "--stage", "960x640", "--script", "script.txt", "--data-dir", "data"],
+                             cwd=folder, capture_output=True, text=True, timeout=60, env=env)
+        self.assertEqual(ran.returncode, 0, ran.stderr[-3000:])
+        with open(os.path.join(folder, "data", "settings.ini"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), "[audio]\nvolume=40\n")
+        pictures = [read_bmp(os.path.join(folder, name + ".bmp")) for name in ("playing", "preferences", "played_on")]
+        for picture in pictures:
+            self.assertEqual((picture.width, picture.height), STAGE_SIZE)
+        with open(os.path.join(folder, "windows.txt"), encoding="utf-8") as f:
+            return pictures, f.read()
+
+    @unittest.skipIf(build.WINDOWS, "the sample is built for the win32 host there")
+    def test_one_window_holds_the_program_and_its_preferences(self):
+        (playing, preferences, played_on), windows = self.run_on_stage(config.load(self.dir).exe_path)
+        self.assertIn("content=20,50,400,300", windows)
+        x, y, right, bottom = sample_programs.WINDOW
+        expected, across = sample_programs.expected_rgb(), sample_programs.SCREEN[0]
+        for row in range(y, bottom):
+            at = (row * STAGE_SIZE[0] + x) * 3, (row * across + x) * 3
+            self.assertEqual(playing.rgb[at[0]:at[0] + (right - x) * 3], expected[at[1]:at[1] + (right - x) * 3], f"row {row}")
+        self.assertNotEqual(playing.rgb, preferences.rgb)
+        self.assertEqual(playing.rgb, played_on.rgb)
+
+    @unittest.skipIf(build.WINDOWS, "the sample is built for the win32 host there")
+    def test_a_docked_window_moves_to_the_corner_and_the_accent_colours_preferences(self):
+        game = dataclasses.replace(config.load(self.dir), controls="modern", stage="desktop", accent=ACCENT,
+                                   docks=[config.Dock("Sample", "fill")], work_dir=os.path.join(self.dir, "docked"))
+        exe = os.path.join(self.dir, "docked_sample")
+        build.build(game, exe=exe, quiet=True)
+        (_, preferences, _), windows = self.run_on_stage(exe)
+        self.assertIn("content=0,20,", windows)
+        pixels = [preferences.rgb[i:i + 3] for i in range(0, len(preferences.rgb), 3)]
+        self.assertGreater(pixels.count(ACCENT.to_bytes(3, "big")), 1000)
 
     def assert_picture(self, name, expected):
         image = read_bmp(os.path.join(self.dir, name))

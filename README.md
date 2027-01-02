@@ -45,7 +45,7 @@ Debian/Ubuntu:
 sudo apt install gcc pkg-config libsdl2-dev libfreetype-dev unar
 ```
 
-On Linux the runtime uses the SDL2 backend (with an in-window menu bar and FreeType system fonts);
+A program with `[runtime] stage = "desktop"` needs SDL2 on Windows too. On Linux the runtime uses the SDL2 backend (with an in-window menu bar and FreeType system fonts);
 the built program has no `.exe` suffix. StuffIt extraction uses `unar`: Windows downloads a cached
 copy verified by SHA-256 automatically, while Linux uses the system package.
 
@@ -130,6 +130,7 @@ Every built program accepts these options:
 | `--data-dir DIR` | Where saves and preferences are kept |
 | `--screen WxH` | Size of the simulated screen |
 | `--touch WxH` | Show the touch display of the Android app in one window of this size (SDL2 on Linux) |
+| `--stage WxH` | Show the whole Mac screen in one window of this size (SDL2 host) |
 | `--headless --script FILE` | Run without a window, driven by a text script, with screenshots; `-` reads the script from standard input as the program runs |
 | `--trace-traps` | Log every Toolbox call the program makes (the main debugging tool) |
 | `--list-traps` | List the Toolbox calls the runtime implements |

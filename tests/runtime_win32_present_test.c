@@ -170,7 +170,8 @@ int main(void) {
 
     mem[pixels + (7 * 100 + 30) * 4 + 1] = 0xFF;
     clear_capture();
-    repaint(hwnd);
+    plat_win_dirty(id);
+    plat_present();
     CHECK_EQ(nstretch, 1);
     CHECK_EQ(nfill, 0);
     if (nstretch > 0) CHECK_EQ(rect_area(stretch_calls[0]), 2 * 2);
@@ -197,8 +198,7 @@ int main(void) {
     CHECK(enlarged.right > client.right && enlarged.bottom > client.bottom);
 
     clear_capture();
-    plat_win_dirty(id);
-    plat_present();
+    repaint(hwnd);
     CHECK_EQ(nstretch, 1);
     content = (RECT){0, 0, 0, 0};
     if (nstretch > 0) content = stretch_calls[0];

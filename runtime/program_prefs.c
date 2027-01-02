@@ -8,6 +8,25 @@ static const RtPreference *preference_of(const Setting *s) {
     return NULL;
 }
 
+static bool opens(uint32_t holder, uint32_t m, int depth) {
+    enum { DEEPEST = 4 };
+    MenuItemState state;
+    menu_item_state(holder, 0, &state);
+    if (!state.enabled) return false;
+    if (holder == m) return true;
+    for (int k = 1; depth < DEEPEST && k <= menu_count_items(holder); k++) {
+        menu_item_state(holder, k, &state);
+        if (state.submenu && state.enabled && opens(state.submenu, m, depth + 1)) return true;
+    }
+    return false;
+}
+
+static bool reachable(uint32_t m) {
+    for (int i = 0; i < menu_bar_count(); i++)
+        if (opens(menu_bar_get(i), m, 0)) return true;
+    return false;
+}
+
 static uint32_t find_choice(const RtPreference *p, MenuItemState *state) {
     uint32_t m = menu_by_title(p->menu);
     for (int k = 1; m && k <= menu_count_items(m); k++) {
@@ -15,7 +34,7 @@ static uint32_t find_choice(const RtPreference *p, MenuItemState *state) {
         menu_item_text(m, k, text, sizeof text);
         if (rt_stricmp(text, p->item)) continue;
         menu_item_state(m, k, state);
-        return state->enabled ? (uint32_t)(uint16_t)menu_get_id(m) << 16 | (uint32_t)k : 0;
+        return state->enabled && reachable(m) ? (uint32_t)(uint16_t)menu_get_id(m) << 16 | (uint32_t)k : 0;
     }
     return 0;
 }

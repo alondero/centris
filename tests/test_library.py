@@ -12,13 +12,14 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from centris import build, config, extract, gen, scaffold, survey, traps
+from centris import build, config, extract, gen, png, scaffold, survey, traps
 from centris.formats import archive, rsrc
 from centris.formats.pef import PEF
 from centris.layout import Layout
@@ -219,6 +220,71 @@ class ConfigTest(unittest.TestCase):
                     c = f.read()
             self.assertIn(f".screen_w = {expected[0]},", c)
             self.assertIn(f".screen_h = {expected[1]},", c)
+
+    def test_presentation_keys_are_parsed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            g = config.load(game_dir(tmp, MINIMAL + """
+[runtime]
+stage = "desktop"
+accent = "#C9A24B"
+[[runtime.dock]]
+window = "Map"
+edge = "fill"
+[[runtime.cursor]]
+id = 130
+image = "art/cross.png"
+hotspot = [7.5, 8]
+[[runtime.preference]]
+menu = "Options"
+item = "Instant Advice"
+default = true
+"""))
+        self.assertEqual((g.stage, g.accent, g.docks), ("desktop", 0xC9A24B, [config.Dock("Map", "fill")]))
+        self.assertEqual(g.cursors, [config.Cursor(130, os.path.join(tmp, "art/cross.png"), (7.5, 8))])
+        self.assertEqual(g.preferences, [config.Preference("Options", "Instant Advice", "Instant Advice", None, True)])
+        self.assertEqual(gen.preference_key("Instant Advice"), "gameplay.instant_advice")
+
+    def test_presentation_mistakes_are_named(self):
+        bad = {
+            '[runtime]\nstage = "one"\n': "stage",
+            '[runtime]\nstage = "desktop"\nbackend = "win32"\n': "sdl2",
+            '[runtime]\naccent = "gold"\n': "accent",
+            '[[runtime.dock]]\nwindow = "Map"\nedge = "top"\n': "edge",
+            '[[runtime.dock]]\nwindow = "Map"\nedge = "left"\n': "fill",
+            '[[runtime.cursor]]\nid = 1\nimage = "a.png"\nhotspot = [1]\n': "hotspot",
+            '[[runtime.cursor]]\nid = 1\nhotspot = [1, 1]\n': "image",
+            '[[runtime.preference]]\nmenu = "Options"\n': "item",
+            '[[runtime.preference]]\nmenu = "Options"\nitem = "\u6f22"\n': "characters",
+        }
+        for text, complaint in bad.items():
+            with self.subTest(text=text), tempfile.TemporaryDirectory() as tmp, \
+                    self.assertRaisesRegex(config.ConfigError, complaint):
+                config.load(game_dir(tmp, MINIMAL + text))
+
+    def test_cursor_art_is_keyed_by_the_original_pointer(self):
+        record = bytes(range(68))
+        fork = resource_fork([(b"CURS", 130, record), (b"crsr", 130, b"\1" * 20 + record + b"\2" * 40), (b"crsr", 131, b"\3" * 120)])
+        self.assertEqual(gen.cursor_keys(fork, 130), [zlib.crc32(record)])
+        self.assertEqual(gen.cursor_keys(fork, 131), [zlib.crc32(b"\3" * 68)])
+        self.assertEqual(gen.cursor_keys(fork, 132), [])
+
+    def test_png_filters_are_undone(self):
+        rows = [b"\1\x0a\x14\x1e\xff\1\1\1\0", b"\2\1\1\1\0\1\1\1\0"]
+        header = struct.pack(">IIBBBBB", 2, 2, 8, 6, 0, 0, 0)
+        data = b"\x89PNG\r\n\x1a\n"
+        for tag, body in ((b"IHDR", header), (b"IDAT", zlib.compress(b"".join(rows))), (b"IEND", b"")):
+            data += struct.pack(">I", len(body)) + tag + body + struct.pack(">I", zlib.crc32(tag + body))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "a.png")
+            with open(path, "wb") as f:
+                f.write(data)
+            width, height, rgba = png.read_rgba(path)
+            with open(path, "wb") as f:
+                f.write(data[:40])
+            with self.assertRaises(png.PngError):
+                png.read_rgba(path)
+        self.assertEqual((width, height), (2, 2))
+        self.assertEqual(rgba, bytes([10, 20, 30, 255, 11, 21, 31, 255, 11, 21, 31, 255, 12, 22, 32, 255]))
 
     def test_missing_source_explains_what_to_provide(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ):

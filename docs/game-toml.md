@@ -36,15 +36,45 @@ to = "maps"           # folder inside the data folder
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `scale` | `2` | Screen pixels per Mac pixel. `0` uses the scale the user last chose, 2 on first run |
+| `scale` | `2` | Screen pixels per Mac pixel. `0` picks the largest whole number that fits the desktop on the first run and keeps what the player chooses later |
 | `controls` | `"classic"` | `"classic"`: black-and-white System 7 buttons, check boxes and scroll bars. `"modern"`: flat desktop-style controls and grey dialog backgrounds |
-| `backend` | `"auto"` | `"auto"` picks `win32` on Windows and `sdl2` on Linux. `"win32"` (Windows only) or `"sdl2"` (needs SDL2 for MinGW-w64 on Windows; Linux always uses SDL2 and also needs FreeType) |
+| `backend` | `"auto"` | `"auto"` picks `win32` on Windows (`sdl2` with `stage = "desktop"`) and `sdl2` on Linux. `"win32"` (Windows only) or `"sdl2"` (needs SDL2 for MinGW-w64 on Windows; Linux always uses SDL2 and also needs FreeType) |
 | `screen_depth` | `32` | Bits per pixel the Mac screen starts at: 1, 2, 4, 8, 16 or 32. For games that insist on a 16- or 256-colour screen (`4` or `8`); a game can still change it with `SetDepth` |
 | `null_event_ms` | `0` | Least time from one null event to the next. A game that counts passes of its event loop to pace animation, timeouts or a demo races on a modern computer; 33 gives it the 30 or so passes a second of a Mac of its day. Real events are never held back |
 | `screen` | none | Fixed simulated Mac screen size as `"WIDTHxHEIGHT"`, for example `"640x480"`; `"512x342"`, the screen of the compact Macs, is the smallest. A window that covers the whole screen shares its pixels, so a game that writes to the screen memory itself can be given the size of its window. By default the screen fills the desktop work area at the chosen scale |
-| `enhancements_menu` | `false` | Add an Enhancements menu (UI scale 2x/3x/4x/5x) to the native menu bar |
+| `enhancements_menu` | `false` | Add an Enhancements menu (Preferences, and full screen or UI scale 2x/3x/4x/5x) to the menu bar |
+| `stage` | `"windows"` | `"windows"`: each Mac window is a native window. `"desktop"`: the whole Mac screen is in one window, full screen or not (Alt+Enter, F11), and the player can choose separate windows in Preferences. Needs SDL2 on Windows too. With `controls = "modern"` the window frames, menu bar and menus are themed |
+| `accent` | blue | Colour of selections and buttons in Preferences and the themed stage, as `"#RRGGBB"` |
 | `hooks` | `[]` | C files compiled into the game, relative to the game folder |
 | `init` | none | Function in the hooks, called once after the runtime registered its traps |
+
+### `[[runtime.dock]]`
+
+Keeps windows side by side on the desktop stage until the player turns "Dock panels" off. Windows that are not listed float.
+
+| Key | Meaning |
+| --- | --- |
+| `window` | Title of the Mac window |
+| `edge` | `"left"` or `"right"`: stacked there in the order of the file, at their own size. `"fill"`: takes the rest of the screen; exactly one window must, and it should have a grow box |
+
+### `[[runtime.cursor]]`
+
+| Key | Meaning |
+| --- | --- |
+| `id` | Resource ID of the program's `CURS` or `crsr` |
+| `image` | RGB or RGBA PNG, relative to the game folder, shown at the size of the original. 96x96 is enough for a 6x display |
+| `hotspot` | `[x, y]` in pixels of the image |
+
+### `[[runtime.preference]]`
+
+Offers a check-marked menu item of the program on the Gameplay page of Preferences. The program still keeps the option.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `menu`, `item` | | Title of the menu (a submenu's own title) and text of the item |
+| `label` | the item | Name in Preferences |
+| `hint` | none | A line of explanation |
+| `default` | none | `true` or `false` for "Reset to defaults"; without it a reset leaves the option alone |
 
 ## `[android]`
 
