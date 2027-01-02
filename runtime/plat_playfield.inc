@@ -84,8 +84,9 @@ static void playfield_layout(int mac_w, int mac_h) {
     picture_part = part_to_show();
     int top = desk_bar_hides() ? 0 : bar_px(MBAR_H), room_w = w, room_h = h - top;
     if (setting_value("video.framing") == FRAMING_AMBIENT) {
-        room_h -= 2 * (room_h * AMBIENT_MARGIN_PERCENT / 100);
-        room_w -= 2 * (room_h * AMBIENT_MARGIN_PERCENT / 100);
+        int margin = room_h * AMBIENT_MARGIN_PERCENT / 100;
+        room_h -= 2 * margin;
+        room_w -= 2 * margin;
     }
     int part_w = picture_part.right - picture_part.left, part_h = picture_part.bottom - picture_part.top;
     double sx = (double)room_w / part_w, sy = (double)room_h / part_h, fit = sx < sy ? sx : sy;

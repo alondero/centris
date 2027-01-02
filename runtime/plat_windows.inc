@@ -21,8 +21,9 @@ static int SDLCALL redraw_while_sizing(void *unused, SDL_Event *ev) {
     (void)unused;
     if (drawing || syncing || !stage.renderer || ev->type != SDL_WINDOWEVENT || ev->window.windowID != SDL_GetWindowID(stage.window)) return 0;
     if (ev->window.event != SDL_WINDOWEVENT_SIZE_CHANGED && ev->window.event != SDL_WINDOWEVENT_EXPOSED) return 0;
-    drawing = 1;
     stage.dirty = 1;
+    if (asking || prefs_is_open()) return 0;
+    drawing = 1;
     present_stage();
     drawing = 0;
     return 0;

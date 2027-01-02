@@ -1,4 +1,3 @@
-#include <ctype.h>
 #include "notice.h"
 #include "display.h"
 #include "wm.h"
@@ -38,7 +37,7 @@ void notice_text_drawn(const uint8_t *text, int length, Rect on_screen) {
     size_t room = sizeof prompt.text - 1 - used, n = (size_t)length < room ? (size_t)length : room;
     memcpy(prompt.text + used, text, n);
     prompt.text[used + n] = 0;
-    prompt.text[0] = (char)toupper((unsigned char)prompt.text[0]);
+    if (prompt.text[0] >= 'a' && prompt.text[0] <= 'z') prompt.text[0] = (char)(prompt.text[0] - 'a' + 'A');
     prompt.box = box;
     prompt.fingerprint = fingerprint_of(box);
 }

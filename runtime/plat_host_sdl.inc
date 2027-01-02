@@ -2619,9 +2619,12 @@ static void script_host_key(const char *name) {
     memset(&ev, 0, sizeof ev);
     ev.key.keysym.sym = key;
     ev.key.keysym.scancode = SDL_GetScancodeFromKey(key);
+    ev.key.windowID = stage.window ? SDL_GetWindowID(stage.window) : 0;
     ev.type = SDL_KEYDOWN;
+    ev.key.state = SDL_PRESSED;
     SDL_PushEvent(&ev);
     ev.type = SDL_KEYUP;
+    ev.key.state = SDL_RELEASED;
     SDL_PushEvent(&ev);
 }
 
