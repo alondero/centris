@@ -8,6 +8,8 @@
 #include FT_SYNTHESIS_H
 #endif
 #include "qd.h"
+#include "display.h"
+#include "notice.h"
 
 static const uint16_t mac_roman_hi[128] = {
     0x00C4, 0x00C5, 0x00C7, 0x00C9, 0x00D1, 0x00D6, 0x00DC, 0x00E1, 0x00E0, 0x00E2, 0x00E4, 0x00E3, 0x00E5, 0x00E7, 0x00E9, 0x00E8,
@@ -534,6 +536,8 @@ void port_draw_text(uint32_t port, const uint8_t *s, int n) {
             adv += ctx_draw_text(&c, h + adv, v, s + i, 1, fam, size, face, mode);
             adv += port_extra(port, s[i]);
         }
+        if (c.s.base == display_front_page())
+            notice_text_drawn(s, n, mkrect(v - size - c.s.bounds.top, h - c.s.bounds.left, v + 1 - c.s.bounds.top, h + adv - c.s.bounds.left));
         ctx_free(&c);
     } else {
         adv = port_text_width(port, s, n);

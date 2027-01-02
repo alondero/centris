@@ -343,7 +343,7 @@ static void nm_give(uint32_t request) {
     if (text) {
         char message[256];
         pstr_to_c(text, message, sizeof message);
-        plat_alert(1, rt_game.name, message, buttons, 1, 1);
+        if (!plat_toast(message)) plat_alert(1, rt_game.name, message, buttons, 1, 1);
     }
     if (response == REMOVE_WHEN_DONE) nm_remove(request);
     else if (response) {

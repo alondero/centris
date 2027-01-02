@@ -33,6 +33,15 @@ from centris.ppc.decode import decode as ppc_decode
 from centris.ppc.emit import emit_function as ppc_emit_function
 from centris.ppc.emit import fname as ppc_fname
 
+PLAYFIELD_TOML = """
+[runtime]
+stage = "desktop"
+screen = "640x480"
+picture = "redrawn"
+[runtime.playfield]
+rect = [64, 88, 576, 410]
+framing = "ambient"
+"""
 MINIMAL = '[game]\nname = "Test Game"\nexe = "testgame"\n'
 
 
@@ -242,6 +251,32 @@ default = true
         self.assertEqual((g.stage, g.accent, g.docks), ("desktop", 0xC9A24B, [config.Dock("Map", "fill")]))
         self.assertEqual(g.cursors, [config.Cursor(130, os.path.join(tmp, "art/cross.png"), (7.5, 8))])
         self.assertEqual(g.preferences, [config.Preference("Options", "Instant Advice", "Instant Advice", None, True)])
+
+    def test_playfield_is_parsed_and_reaches_the_runtime(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            g = config.load(game_dir(tmp, MINIMAL + PLAYFIELD_TOML))
+            out = os.path.join(tmp, "gen")
+            gen.write_common(gen.Writer(out), g, Layout(), [], os.path.join(tmp, "app.rsrc"))
+            with open(os.path.join(out, "game.c"), encoding="utf-8") as f:
+                c = f.read()
+        self.assertEqual((g.playfield, g.picture), (config.Playfield((64, 88, 576, 410), "ambient"), "redrawn"))
+        for field in (".playfield = { 64, 88, 576, 410 },", ".framing = 1,", ".picture = 3,"):
+            self.assertIn(field, c)
+
+    def test_playfield_mistakes_are_named(self):
+        changes = {
+            ('stage = "desktop"', 'stage = "windows"'): "desktop",
+            ('screen = "640x480"\n', ""): "screen",
+            ("[64, 88, 576, 410]", "[64, 88, 576]"): "rect",
+            ("[64, 88, 576, 410]", "[64, 8, 576, 410]"): "rect",
+            ("[64, 88, 576, 410]", "[64, 88, 700, 410]"): "rect",
+            ('"ambient"', '"tv"'): "framing",
+            ('"redrawn"', '"crt"'): "picture",
+        }
+        for (old, new), complaint in changes.items():
+            with self.subTest(new=new), tempfile.TemporaryDirectory() as tmp, self.assertRaisesRegex(config.ConfigError, complaint):
+                self.assertIn(old, PLAYFIELD_TOML)
+                config.load(game_dir(tmp, MINIMAL + PLAYFIELD_TOML.replace(old, new)))
 
     def test_preference_keys_differ_between_menus_and_similar_names(self):
         names = [("Options", "Sound"), ("World", "Sound"), ("Options", "Sound!"), ("Options", "x" * 80), ("Options", "x" * 81)]

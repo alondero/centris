@@ -10,6 +10,8 @@
 #include "program_prefs.h"
 #include "damage.h"
 #include "cursor.h"
+#include "notice.h"
+#include "redraw.h"
 #ifdef _WIN32
 #include "plat_os_win32.inc"
 #else
@@ -307,6 +309,8 @@ static void release_due_keys(uint32_t now) {
     }
 }
 
+enum { ALERT_BUTTONS = 3 };
+
 #define MAXHOST 64
 typedef struct {
     SDL_Window *window;
@@ -326,6 +330,10 @@ typedef struct {
     Damage damage;
     SDL_Texture *sharp, *drawn;
     int sharp_w, sharp_h, sharp_stale;
+    SDL_Texture *redrawn;
+    uint32_t *plain;
+    int plain_cap, redrawn_times;
+    Rect stale_part, redrawn_area;
     int bar_looks;
     int dirty, redo, exposed;
     int borderless;
@@ -392,17 +400,25 @@ static int menu_dirty = 1;
 
 void plat_menu_changed(void) { menu_dirty = 1; }
 
-typedef enum { ENHANCE_NOTHING, ENHANCE_PREFERENCES, ENHANCE_FULLSCREEN, ENHANCE_SCALE } EnhancementAction;
+typedef enum { ENHANCE_NOTHING, ENHANCE_PREFERENCES, ENHANCE_FULLSCREEN, ENHANCE_SCALE, ENHANCE_FRAMING, ENHANCE_PICTURE } EnhancementAction;
 typedef struct {
     EnhancementAction action;
-    int scale, checked;
+    int value, checked;
     char label[32];
 } Enhancement;
 
-static int enhancement_count(void) { return desk_open ? 2 : stage.window ? 1 : 2 + MOST_MENU_SCALE - LEAST_MENU_SCALE + 1; }
+static int has_playfield(void);
+static Enhancement view_menu_at(int index);
+static int view_menu_count(void);
+
+static int enhancement_count(void) {
+    if (has_playfield()) return view_menu_count();
+    return desk_open ? 2 : stage.window ? 1 : 2 + MOST_MENU_SCALE - LEAST_MENU_SCALE + 1;
+}
 
 static Enhancement enhancement_at(int index) {
     Enhancement e = {ENHANCE_NOTHING, 0, 0, ""};
+    if (has_playfield()) return view_menu_at(index);
     if (index == 0) {
         e.action = ENHANCE_PREFERENCES;
         snprintf(e.label, sizeof e.label, "Preferences\xC9");
@@ -412,9 +428,9 @@ static Enhancement enhancement_at(int index) {
         snprintf(e.label, sizeof e.label, "Full Screen");
     } else if (index > 1) {
         e.action = ENHANCE_SCALE;
-        e.scale = LEAST_MENU_SCALE + index - 2;
-        e.checked = scale == e.scale;
-        snprintf(e.label, sizeof e.label, "%dx", e.scale);
+        e.value = LEAST_MENU_SCALE + index - 2;
+        e.checked = scale == e.value;
+        snprintf(e.label, sizeof e.label, "%dx", e.value);
     }
     return e;
 }
@@ -488,7 +504,7 @@ static void rebuild_menubar(void) {
             BarEntry *e = &bar_entries[nbar_entries++];
             memset(e, 0, sizeof *e);
             e->special = 1;
-            snprintf(e->label, sizeof e->label, "Enhancements");
+            snprintf(e->label, sizeof e->label, "%s", has_playfield() ? "View" : "Enhancements");
             e->len = (int)strlen(e->label);
             e->enabled = 1;
         }
@@ -700,6 +716,8 @@ static void update_mouse_for(HostWin *hw, int px, int py);
 #include "plat_touch.inc"
 #include "plat_stage.inc"
 #include "plat_desk.inc"
+#include "plat_playfield.inc"
+#include "plat_notice.inc"
 #include "plat_sdl_prefs.inc"
 
 static int window_metrics(const HostWin *hw, WindowMetrics *m) {
@@ -728,6 +746,8 @@ static int upload_damage(HostWin *hw, int bar, const uint8_t *pixels, int row_by
     for (int i = 0; i < n; i++) {
         SDL_Rect part = {bands[i].left, bands[i].top + bar, bands[i].right - bands[i].left, bands[i].bottom - bands[i].top};
         damage_decode(pixels, row_bytes, depth, hw->ctab, bands[i], hw->conv);
+        tone_apply((Tone)desk_choice("video.colours"), hw->conv, part.w * part.h);
+        keep_plain(hw, bands[i], hw->conv);
         SDL_UpdateTexture(hw->texture, &part, hw->conv, part.w * 4);
     }
     return n;
@@ -785,6 +805,8 @@ static TextureUpdate refresh_window_texture(HostWin *hw, int bar) {
     }
     int count = hw->pw * hw->ph;
     for (int i = 0; i < count; i++) dst[i] |= 0xFF000000u;
+    tone_apply((Tone)desk_choice("video.colours"), dst, count);
+    keep_plain(hw, mkrect(0, 0, hw->ph, hw->pw), dst);
     SDL_UpdateTexture(hw->texture, NULL, hw->conv, tw * 4);
     return TEXTURE_CHANGED;
 }
@@ -1201,7 +1223,9 @@ static int show_menu_tree(MenuTrack *mt, uint32_t mac, int depth, uint32_t *menu
 static void enhance(Enhancement e) {
     if (e.action == ENHANCE_PREFERENCES) prefs_wanted = 1;
     if (e.action == ENHANCE_FULLSCREEN) toggle_fullscreen();
-    if (e.action == ENHANCE_SCALE) plat_set_ui_scale(e.scale);
+    if (e.action == ENHANCE_SCALE) plat_set_ui_scale(e.value);
+    if (e.action == ENHANCE_FRAMING) setting_set("video.framing", e.value);
+    if (e.action == ENHANCE_PICTURE) setting_set("video.filter", e.value);
 }
 
 static void menu_bar_track(HostWin *hw, int entry_idx, int start_px, int start_py) {
@@ -1400,6 +1424,7 @@ void plat_win_destroy(int id) {
     }
     syncing--;
     free(hw->conv);
+    free(hw->plain);
     damage_free(&hw->damage);
     memset(hw, 0, sizeof *hw);
 }
@@ -1647,9 +1672,13 @@ static int key_host_enabled(void) {
 static void update_mouse_for(HostWin *hw, int px, int py) {
     WindowMetrics m;
     if (!window_metrics(hw, &m)) return;
+    if (hw == &stage && desk_open) {
+        mouse_from_view(px, py);
+        return;
+    }
     int x = floor_d((px - m.offx) / m.sx);
     int y = floor_d((py - m.offy) / m.sy) - m.bar;
-    if (hw->fullscreen || desk_open) {
+    if (hw->fullscreen) {
         if (x < 0) x = 0;
         if (x >= hw->pw) x = hw->pw - 1;
         if (y < -m.bar) y = -m.bar;
@@ -1987,13 +2016,23 @@ static void register_video_settings(int desk, int can_be_desk, int window_scale)
     if (can_be_desk && desk) {
         settings_register(&(Setting){.key = "video.fullscreen", .kind = SETTING_TOGGLE, .label = "Full screen",
                                      .hint = "Also Alt+Enter or F11", .fallback = 1, .changed = fullscreen_changed});
+        if (rt_game.playfield.right) register_playfield_settings();
         if (!screen_fixed)
             settings_register(&(Setting){.key = "video.interface_size", .kind = SETTING_CHOICE, .label = "Interface size",
                                          .hint = "Larger shows less of the world at once", .most = 7, .choices = interface_sizes,
                                          .next_start = true});
-        settings_register(&(Setting){.key = "video.filter", .kind = SETTING_CHOICE, .label = "Picture scaling",
-                                     .hint = "How the original pixels fill the screen", .most = FILTER_PIXEL_PERFECT,
+        settings_register(&(Setting){.key = "video.filter", .kind = SETTING_CHOICE, .label = "Picture",
+                                     .hint = rt_game.playfield.right ? "How the pixels are enlarged. Also F9" : "How the original pixels are enlarged",
+                                     .fallback = rt_game.picture, .most = FILTER_VINTAGE,
                                      .choices = filter_names, .changed = picture_changed});
+        settings_register(&(Setting){.key = "video.colours", .kind = SETTING_CHOICE, .label = "Colours",
+                                     .hint = "Brighter like a Macintosh, or richer", .most = TONE_VIVID, .choices = tone_names,
+                                     .changed = picture_changed});
+        if (rt_game.modern_controls)
+            settings_register(&(Setting){.key = "video.look", .kind = SETTING_CHOICE, .label = "Menus and messages", .hint = "The interface around the picture",
+                                         .most = LOOK_SYSTEM_7, .choices = look_names, .changed = interface_changed});
+        settings_register(&(Setting){.key = "video.maximized", .kind = SETTING_HIDDEN, .label = "", .most = 1});
+        settings_register(&(Setting){.key = "video.welcomed", .kind = SETTING_HIDDEN, .label = "", .most = 1});
         settings_register(&(Setting){.key = "video.vsync", .kind = SETTING_TOGGLE, .label = "Vertical sync",
                                      .hint = "Show each frame between two refreshes", .fallback = 1, .changed = vsync_changed});
     } else {
@@ -2003,7 +2042,7 @@ static void register_video_settings(int desk, int can_be_desk, int window_scale)
     if (can_be_desk && desk && rt_game.dock_count)
         settings_register(&(Setting){.key = "video.dock_panels", .kind = SETTING_TOGGLE, .label = "Dock panels",
                                      .hint = "Keep the windows side by side, filling the screen", .fallback = 1});
-    if (can_be_desk && !desk_requested)
+    if (can_be_desk && !desk_requested && !rt_game.playfield.right)
         settings_register(&(Setting){.key = "video.separate_windows", .kind = SETTING_TOGGLE, .label = "Separate windows",
                                      .hint = "Give every window its own place on the desktop", .next_start = true});
     for (int i = 0; can_be_desk && desk && i < 4; i++) {
@@ -2016,10 +2055,8 @@ static int wants_desk(void) {
     if (stage_requested_w > 0) return 0;
     if (desk_requested) return 1;
     if (!rt_game.stage || plat_headless) return 0;
-    return !setting_stored("video.separate_windows", 0);
+    return rt_game.playfield.right || !setting_stored("video.separate_windows", 0);
 }
-
-enum { ALERT_BUTTONS = 3 };
 
 #ifdef __ANDROID__
 #include "plat_android.inc"
@@ -2045,6 +2082,7 @@ int plat_alert(int type, const char *title, const char *text,
         mac_to_utf8(buttons && buttons[i] && *buttons[i] ? buttons[i] : "OK", labels[i], sizeof labels[i]);
         label[i] = labels[i];
     }
+    if (desk_themed()) return ask_on_stage(message, label, nbuttons, default_button);
     return native_alert(type, heading, message, label, nbuttons, default_button);
 }
 
@@ -2078,11 +2116,17 @@ void plat_init(bool headless, int sc) {
     if (!headless) {
         SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "0");
         SDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1");
+#ifdef SDL_HINT_WINDOWS_DPI_AWARENESS
+        SDL_SetHint(SDL_HINT_WINDOWS_DPI_AWARENESS, "permonitorv2");
+#endif
         if (stage_requested_w > 0) stage_hints();
         if (!SDL_WasInit(SDL_INIT_VIDEO) && SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS) != 0)
             rt_fatal("SDL_Init failed: %s", SDL_GetError());
         if (stage_requested_w > 0) stage_open();
-        if (desk) desk_open_stage();
+        if (desk) {
+            desk_open_stage();
+            welcome();
+        }
 #ifdef __ANDROID__
         atexit(close_app);
 #endif
@@ -2136,7 +2180,7 @@ static int frame_due_in(void) {
 }
 
 static int something_to_show(void) {
-    if (stage.dirty || surface_settling) return 1;
+    if (stage.dirty || surface_settling || (desk_open && notices_moving())) return 1;
     for (int i = 0; i < MAXHOST; i++)
         if (hosts[i].window && hosts[i].visible && hosts[i].dirty) return 1;
     return 0;
@@ -2271,7 +2315,7 @@ static int pointer_over_program(double *pixels_per_mac_pixel) {
     SDL_GetWindowSize(stage.window, &units, NULL);
     SDL_GetRendererOutputSize(stage.renderer, &pixels, NULL);
     *pixels_per_mac_pixel = pixels > 0 ? view.scale * units / pixels : view.scale;
-    return !(pointer_y < view.y + MBAR_H * view.scale && desk_bar_shown()) && !close_hover;
+    return !(pointer_y < bar_at.y + MBAR_H * bar_at.scale && desk_bar_shown()) && !close_hover;
 }
 
 static void show_pointer(void) {
@@ -2402,6 +2446,12 @@ static void dump_windows(const char *path) {
     fprintf(f, "state|scale=%d|headless=%d|screen=%dx%d|origin=%d,%d", scale, plat_headless ? 1 : 0, screen_w, screen_h,
             screen_x, screen_y);
     if (stage.window) fprintf(f, "|keyboard=%d|pointer=%d|zoom=%.2f", keyboard_raised(), pointer_mode, view.zoom);
+    if (desk_open) {
+        SDL_Rect r = picture_rect();
+        fprintf(f, "|stage=%d,%d|picture=%d,%d,%d,%d|shown=%d,%d,%d,%d|menubar=%s|mouse=%d,%d|asking=%d|prompt=%s|toasts=%d", view.area.w, view.area.h, r.x, r.y, r.w, r.h,
+                picture_part.left, picture_part.top, picture_part.right, picture_part.bottom, desk_bar_shown() ? "shown" : "hidden",
+                mouse.h, mouse.v, asking, prompt_shown, ntoasts);
+    }
     fputc('\n', f);
     for (int i = 0; i < MAXHOST; i++) {
         HostWin *hw = &hosts[i];
@@ -2536,6 +2586,48 @@ static void script_key_event(const char *name, int down) {
     push_event(down ? evKeyDown : evKeyUp, msg, modBtnState | script_mods);
 }
 
+enum { ANSWER_TICKS = 600 };
+
+static void script_pointer(Uint32 type, int x, int y) {
+    if (plat_headless || !stage.window) rt_fatal("script: the host's pointer needs a stage");
+    SDL_Event ev;
+    int units = 0, pixels = 0;
+    SDL_GetWindowSize(stage.window, &units, NULL);
+    SDL_GetRendererOutputSize(stage.renderer, &pixels, NULL);
+    double density = units > 0 && pixels > 0 ? (double)units / pixels : 1;
+    memset(&ev, 0, sizeof ev);
+    ev.type = type;
+    if (type == SDL_MOUSEMOTION) {
+        ev.motion.windowID = SDL_GetWindowID(stage.window);
+        ev.motion.x = pixel_of(x * density);
+        ev.motion.y = pixel_of(y * density);
+    } else {
+        ev.button.windowID = SDL_GetWindowID(stage.window);
+        ev.button.button = SDL_BUTTON_LEFT;
+        ev.button.state = type == SDL_MOUSEBUTTONDOWN ? SDL_PRESSED : SDL_RELEASED;
+        ev.button.x = pixel_of(x * density);
+        ev.button.y = pixel_of(y * density);
+    }
+    SDL_PushEvent(&ev);
+}
+
+static void script_host_key(const char *name) {
+    if (plat_headless) rt_fatal("script: the host's keys need a window");
+    SDL_Keycode key = SDL_GetKeyFromName(name);
+    if (key == SDLK_UNKNOWN) rt_fatal("script: no key called %s", name);
+    SDL_Event ev;
+    memset(&ev, 0, sizeof ev);
+    ev.key.keysym.sym = key;
+    ev.key.keysym.scancode = SDL_GetScancodeFromKey(key);
+    ev.key.windowID = stage.window ? SDL_GetWindowID(stage.window) : 0;
+    ev.type = SDL_KEYDOWN;
+    ev.key.state = SDL_PRESSED;
+    SDL_PushEvent(&ev);
+    ev.type = SDL_KEYUP;
+    ev.key.state = SDL_RELEASED;
+    SDL_PushEvent(&ev);
+}
+
 void script_tick(void) {
     while ((script_pos < script_n || script_live) && now_ms() >= script_wait_until) {
         if (script_pos >= script_n && !script_read_live()) break;
@@ -2577,6 +2669,21 @@ void script_tick(void) {
             else if (x == 0xF003) plat_set_ui_scale(4);
             else if (x == 0xF004) plat_set_ui_scale(5);
             else rt_fatal("unknown native menu command: %s", l);
+        } else if (sscanf(l, "answer %d", &x) == 1) {
+            if (asking) {
+                scripted_answer = x < 1 ? 1 : x;
+                script_wait_done();
+            } else if (script_wait_timed_out(ANSWER_TICKS)) {
+                rt_fatal("script: no question to answer");
+            }
+        } else if (sscanf(l, "hostmove %d %d", &x, &y) == 2) {
+            script_pointer(SDL_MOUSEMOTION, x, y);
+        } else if (sscanf(l, "hostclick %d %d", &x, &y) == 2) {
+            script_pointer(SDL_MOUSEMOTION, x, y);
+            script_pointer(SDL_MOUSEBUTTONDOWN, x, y);
+            script_pointer(SDL_MOUSEBUTTONUP, x, y);
+        } else if (sscanf(l, "hostkey %255s", arg) == 1) {
+            script_host_key(arg);
         } else if (!strcmp(l, "wmclose")) {
             if (!plat_headless) request_close(host(main_id));
         } else if (!strcmp(l, "preferences open")) {

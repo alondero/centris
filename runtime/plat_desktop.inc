@@ -24,6 +24,8 @@ void plat_startup_error(const char *title, const char *text) {
     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, title, text, NULL);
 }
 
+static void dress_window(SDL_Window *window) { (void)window; }
+
 static int run_tool(char *const argv[], char *out, int outlen) {
     int fds[2];
     if (pipe(fds) != 0) return 127;

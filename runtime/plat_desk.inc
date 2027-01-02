@@ -15,9 +15,8 @@ enum {
     WINDOWED_SHARE_PERCENT = 80,
 };
 
-typedef enum { FILTER_SHARP, FILTER_SMOOTH, FILTER_PIXEL_PERFECT } Filter;
-
-static const char *const filter_names[] = {"Sharp", "Smooth", "Whole pixels"};
+static const char *const filter_names[] = {"Sharp", "Smooth", "Whole pixels", "Redrawn", "Vintage display"};
+typedef enum { LOOK_MODERN, LOOK_SYSTEM_7 } Look;
 static const char *const interface_sizes[] = {"Automatic", "100%", "125%", "150%", "200%", "250%", "300%", "400%"};
 static const double interface_factors[] = {0, 1, 1.25, 1.5, 2, 2.5, 3, 4};
 
@@ -27,7 +26,23 @@ static int bar_revealed, bar_hover = -1, gear_hover;
 static uint32_t close_hover;
 static int prefs_wanted;
 
-static int desk_themed(void) { return desk_open && rt_game.modern_controls; }
+typedef struct { double scale, x, y; } BarView;
+static BarView bar_at;
+static Rect picture_part;
+static int bar_pinned;
+static int has_playfield(void);
+static void playfield_layout(int mac_w, int mac_h);
+static int playfield_shortcut(SDL_Scancode sc);
+static void watch_lone_alt(const SDL_Event *ev);
+static SDL_Rect snug_window(SDL_Rect room);
+static int desk_bar_hides(void);
+static void dress_window(SDL_Window *window);
+static int bar_px(double units);
+static SDL_Rect bar_rect(void);
+static int redrawn_texture(HostWin *hw);
+static void drop_glow(void);
+
+static int desk_themed(void) { return desk_open && rt_game.modern_controls && setting_value("video.look") == LOOK_MODERN; }
 
 static int desk_px(double mac) {
     int px = pixel_of(mac * view.scale);
@@ -65,6 +80,10 @@ static void desk_screen_size(int *w, int *h) {
 
 static void desk_layout(int mac_w, int mac_h) {
     int w = 0, h = 0;
+    if (has_playfield()) {
+        playfield_layout(mac_w, mac_h);
+        return;
+    }
     stage.content = mkrect(MBAR_H, 0, mac_h, mac_w);
     stage.pw = mac_w;
     stage.ph = mac_h - MBAR_H;
@@ -79,6 +98,7 @@ static void desk_layout(int mac_w, int mac_h) {
     view.fit = view.scale = fit;
     view.x = (int)((w - mac_w * fit) / 2);
     view.y = (int)((h - mac_h * fit) / 2);
+    bar_at = (BarView){view.scale, view.x, view.y};
 }
 
 static void canvas_to_screen(const Canvas *c, const SDL_Rect *dst) {
@@ -101,7 +121,7 @@ typedef struct {
     int w, h, extra;
 } KeptTexture;
 
-static KeptTexture kept_backdrop, kept_shadow, kept_bar;
+static KeptTexture kept_backdrop, kept_shadow, kept_bar, kept_picture_shadow, kept_vintage;
 
 static void drop_kept(KeptTexture *k) {
     if (k->texture) SDL_DestroyTexture(k->texture);
@@ -134,13 +154,12 @@ static void draw_backdrop(void) {
     SDL_RenderCopy(stage.renderer, kept_backdrop.texture, NULL, &view.area);
 }
 
-static void draw_shadow(SDL_Rect body) {
-    int blur = desk_px(SHADOW_BLUR), radius = desk_px(CORNER), corner = 2 * blur + radius, side = 2 * corner + 1;
-    if (!keep_ready(&kept_shadow, side, blur, radius)) {
+static void draw_shadow_of(KeptTexture *kept, SDL_Rect body, int blur, int radius, int alpha) {
+    int corner = 2 * blur + radius, side = 2 * corner + 1;
+    if (!keep_ready(kept, side, blur, radius)) {
         Canvas c = canvas_new(side, side);
-        if (c.px) canvas_shadow(&c, blur, blur, side - 2 * blur, side - 2 * blur, radius, blur, 150);
-        keep_canvas(&kept_shadow, &c);
-        kept_shadow.w = side;
+        if (c.px) canvas_shadow(&c, blur, blur, side - 2 * blur, side - 2 * blur, radius, blur, alpha);
+        keep_canvas(kept, &c);
     }
     int x0 = body.x - blur, y0 = body.y - blur + blur / 4, w = body.w + 2 * blur, h = body.h + 2 * blur;
     if (w < 2 * corner) corner = w / 2;
@@ -151,8 +170,13 @@ static void draw_shadow(SDL_Rect body) {
         int col = i % 3, row = i / 3;
         SDL_Rect src = {from[col], from[row], from[col + 1] - from[col], from[row + 1] - from[row]};
         SDL_Rect dst = {across[col], down[row], across[col + 1] - across[col], down[row + 1] - down[row]};
-        if (dst.w > 0 && dst.h > 0) SDL_RenderCopy(stage.renderer, kept_shadow.texture, &src, &dst);
+        if (dst.w > 0 && dst.h > 0) SDL_RenderCopy(stage.renderer, kept->texture, &src, &dst);
     }
+}
+
+static void draw_shadow(SDL_Rect body, double scale) {
+    enum { SHADOW_ALPHA = 150 };
+    draw_shadow_of(&kept_shadow, body, pixel_of(SHADOW_BLUR * scale), pixel_of(CORNER * scale), SHADOW_ALPHA);
 }
 
 typedef struct { int w, h, asked; Uint32 asked_ms; } DockRequest;
@@ -322,7 +346,7 @@ static void draw_desk_frame(HostWin *hw, int active) {
     if (style == FRAME_TITLED) whole.top = caption_rect(hw).top;
     SDL_Rect body = stage_pixels(whole);
     int edge = desk_px(0.5);
-    draw_shadow(body);
+    draw_shadow(body, view.scale);
     SDL_Rect content = stage_pixels(hw->content);
     SDL_Rect border = {content.x - edge, content.y - (style == FRAME_TITLED ? 0 : edge), content.w + 2 * edge,
                        content.h + (style == FRAME_TITLED ? edge : 2 * edge)};
@@ -330,11 +354,11 @@ static void draw_desk_frame(HostWin *hw, int active) {
     if (style == FRAME_TITLED) draw_desk_caption(hw, active, 0);
 }
 
-static int desk_bar_shown(void) { return !stage_menu_bar_covered() || bar_revealed || highlight_bar >= 0; }
+static int desk_bar_shown(void) { return !desk_bar_hides() || bar_revealed || highlight_bar >= 0; }
 
 static SDL_Rect gear_rect(void) {
-    int side = desk_px(MBAR_H);
-    return (SDL_Rect){view.area.w - side - desk_px(4), pixel_of(view.y), side, side};
+    int side = bar_px(MBAR_H);
+    return (SDL_Rect){view.area.w - side - bar_px(4), pixel_of(bar_at.y), side, side};
 }
 
 static int in_pixels(SDL_Rect r, int x, int y) { return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h; }
@@ -351,25 +375,25 @@ static void draw_gear(Canvas *c, SDL_Rect r, uint32_t rgb) {
 
 static void draw_desk_bar(void) {
     if (menu_dirty) rebuild_menubar();
-    SDL_Rect dst = {0, pixel_of(view.y), view.area.w, desk_px(MBAR_H)};
+    SDL_Rect dst = {0, pixel_of(bar_at.y), view.area.w, bar_px(MBAR_H)};
     int state = (highlight_bar + 1) | (bar_hover + 1) << 8 | gear_hover << 16;
     if (!keep_ready(&kept_bar, dst.w, dst.h, state ^ bar_serial << 17)) {
         Canvas c = canvas_new(dst.w, dst.h);
         if (!c.px) return;
         canvas_clear(&c, ui_colour(ui_theme.surface, ALPHA_SOLID));
-        int size = desk_px(DESK_MENU_TEXT);
+        int size = bar_px(DESK_MENU_TEXT);
         for (int i = 0; i < nbar_entries; i++) {
             const BarEntry *e = &bar_entries[i];
             char label[1024];
-            double x = view.x + e->x * view.scale, w = e->w * view.scale, inset = view.scale * 2;
+            double x = bar_at.x + e->x * bar_at.scale, w = e->w * bar_at.scale, inset = bar_at.scale * 2;
             mac_to_utf8(e->label, label, sizeof label);
-            if (i == highlight_bar) canvas_round(&c, x, inset, w, dst.h - 2 * inset, view.scale * 4, ui_colour(ui_theme.accent, ALPHA_SOLID));
-            else if (i == bar_hover && e->enabled) canvas_round(&c, x, inset, w, dst.h - 2 * inset, view.scale * 4, ui_colour(ui_theme.surface_hover, ALPHA_SOLID));
+            if (i == highlight_bar) canvas_round(&c, x, inset, w, dst.h - 2 * inset, bar_at.scale * 4, ui_colour(ui_theme.accent, ALPHA_SOLID));
+            else if (i == bar_hover && e->enabled) canvas_round(&c, x, inset, w, dst.h - 2 * inset, bar_at.scale * 4, ui_colour(ui_theme.surface_hover, ALPHA_SOLID));
             uint32_t ink = i == highlight_bar ? ui_theme.accent_text : e->enabled ? ui_theme.text : ui_theme.text_disabled;
-            canvas_text_middle(&c, x + view.scale * 8, 0, dst.h, label, size, 0, ui_colour(ink, ALPHA_SOLID));
+            canvas_text_middle(&c, x + bar_at.scale * 8, 0, dst.h, label, size, 0, ui_colour(ink, ALPHA_SOLID));
         }
         SDL_Rect gear = gear_rect();
-        if (gear_hover) canvas_round(&c, gear.x + view.scale, view.scale * 2, gear.w - 2 * view.scale, dst.h - 4 * view.scale, view.scale * 4, ui_colour(ui_theme.surface_hover, ALPHA_SOLID));
+        if (gear_hover) canvas_round(&c, gear.x + bar_at.scale, bar_at.scale * 2, gear.w - 2 * bar_at.scale, dst.h - 4 * bar_at.scale, bar_at.scale * 4, ui_colour(ui_theme.surface_hover, ALPHA_SOLID));
         draw_gear(&c, gear, gear_hover ? ui_theme.accent : ui_theme.text_muted);
         canvas_fill(&c, 0, dst.h - 1, dst.w, 1, ui_colour(ui_theme.line, ALPHA_SOLID));
         keep_canvas(&kept_bar, &c);
@@ -385,7 +409,7 @@ static void menu_key_label(int key, char out[16]) {
 static int desk_text_width(const char *mac_text) {
     char text[1024];
     mac_to_utf8(mac_text, text, sizeof text);
-    return (int)(ui_text_width(text, desk_px(DESK_MENU_TEXT), 0) / view.scale) + 1;
+    return (int)(ui_text_width(text, bar_px(DESK_MENU_TEXT), 0) / bar_at.scale) + 1;
 }
 
 static int desk_menu_row(const MenuList *ml) {
@@ -416,7 +440,7 @@ static void draw_desk_menu(const MenuTrack *mt, int hover) {
     Canvas c = canvas_new(dst.w, dst.h);
     if (!c.px) return;
     double row_h = menu_row_height(ml) * s;
-    int size = desk_px(DESK_MENU_TEXT);
+    int size = bar_px(DESK_MENU_TEXT);
     canvas_round(&c, 0, 0, dst.w, dst.h, s * CORNER, ui_colour(ui_theme.surface_raised, ALPHA_SOLID));
     canvas_ring(&c, 0, 0, dst.w, dst.h, s * CORNER, 1, ui_colour(ui_theme.line, ALPHA_SOLID));
     for (int i = 0; i < ml->n; i++) {
@@ -448,7 +472,7 @@ static void draw_desk_menu(const MenuTrack *mt, int hover) {
             canvas_text_middle(&c, dst.w - s * 12 - ui_text_width(shown, size, 0), top, row_h, shown, size, 0, ui_colour(lit ? ink : ui_theme.text_muted, ALPHA_SOLID));
         }
     }
-    draw_shadow(dst);
+    draw_shadow(dst, s);
     canvas_to_screen(&c, &dst);
     canvas_free(&c);
 }
@@ -457,14 +481,31 @@ static void forget_desk_textures(void) {
     drop_kept(&kept_backdrop);
     drop_kept(&kept_shadow);
     drop_kept(&kept_bar);
+    drop_kept(&kept_picture_shadow);
+    drop_kept(&kept_vintage);
+    drop_glow();
+}
+
+enum { GEOMETRY_SETTLE_MS = 700 };
+static Uint32 left_full_screen_ms;
+
+static void position_to_reopen_at(int *x, int *y) {
+    SDL_GetWindowPosition(stage.window, x, y);
+    const char *driver = SDL_GetCurrentVideoDriver();
+    int top = 0, left = 0, places_the_frame = driver && !strcmp(driver, "x11");
+    if (!places_the_frame || SDL_GetWindowBordersSize(stage.window, &top, &left, NULL, NULL) != 0) return;
+    *x -= left;
+    *y -= top;
 }
 
 static void desk_remember_window(void) {
     int x = 0, y = 0, w = 0, h = 0;
     if (desk_requested_w > 0 || setting_value("video.fullscreen")) return;
+    if (left_full_screen_ms && SDL_GetTicks() - left_full_screen_ms < GEOMETRY_SETTLE_MS) return;
+    setting_set("video.maximized", (SDL_GetWindowFlags(stage.window) & SDL_WINDOW_MAXIMIZED) != 0);
     if (SDL_GetWindowFlags(stage.window) & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MAXIMIZED | SDL_WINDOW_MINIMIZED)) return;
     SDL_GetWindowSize(stage.window, &w, &h);
-    SDL_GetWindowPosition(stage.window, &x, &y);
+    position_to_reopen_at(&x, &y);
     setting_set("video.window_w", w);
     setting_set("video.window_h", h);
     setting_set("video.window_x", x);
@@ -473,7 +514,10 @@ static void desk_remember_window(void) {
 
 static void fullscreen_changed(int on) {
     if (!stage.window || !desk_open) return;
+    int maximize = !on && setting_value("video.maximized");
+    left_full_screen_ms = SDL_GetTicks() | 1;
     SDL_SetWindowFullscreen(stage.window, on ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
+    if (maximize) SDL_MaximizeWindow(stage.window);
     surface_changed();
 }
 
@@ -484,6 +528,7 @@ static void vsync_changed(int on) {
 }
 
 static void picture_changed(int unused) {
+    (void)unused;
     stage.dirty = 1;
     for (int i = 0; i < MAXHOST; i++) hosts[i].dirty = hosts[i].redo = 1;
     drop_kept(&kept_bar);
@@ -505,6 +550,7 @@ static SDL_Rect windowed_bounds(void) {
     if (SDL_GetDisplayUsableBounds(0, &room) != 0 || room.w <= 0) room = (SDL_Rect){0, 0, 1280, 720};
     r.w = room.w * WINDOWED_SHARE_PERCENT / 100;
     r.h = room.h * WINDOWED_SHARE_PERCENT / 100;
+    if (rt_game.playfield.right) return snug_window(r);
     r.x = r.y = SDL_WINDOWPOS_CENTERED;
     return r;
 }
@@ -517,8 +563,10 @@ static void desk_open_stage(void) {
     Uint32 flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_SHOWN | SDL_WINDOW_ALLOW_HIGHDPI;
     int fullscreen = setting_value("video.fullscreen") && desk_requested_w <= 0;
     if (fullscreen) flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
+    else if (setting_value("video.maximized") && desk_requested_w <= 0) flags |= SDL_WINDOW_MAXIMIZED;
     stage.window = SDL_CreateWindow(title, r.x, r.y, r.w, r.h, flags);
     if (!stage.window) rt_fatal("cannot create an SDL window: %s", SDL_GetError());
+    dress_window(stage.window);
     SDL_SetWindowMinimumSize(stage.window, LEAST_WINDOW_W, LEAST_WINDOW_H);
     Uint32 wanted = SDL_RENDERER_ACCELERATED | SDL_RENDERER_TARGETTEXTURE;
     if (setting_value("video.vsync")) stage.renderer = SDL_CreateRenderer(stage.window, -1, wanted | SDL_RENDERER_PRESENTVSYNC);
@@ -531,7 +579,9 @@ static void desk_open_stage(void) {
 
 static void sharp_scale(HostWin *hw) {
 #if SDL_VERSION_ATLEAST(2, 0, 12)
-    Filter filter = (Filter)setting_value("video.filter");
+    PictureFilter filter = (PictureFilter)setting_value("video.filter");
+    if (filter == FILTER_REDRAWN && redrawn_texture(hw)) return;
+    if (filter == FILTER_REDRAWN || filter == FILTER_VINTAGE) filter = FILTER_SHARP;
     int whole = (int)view.scale, times = view.scale > whole ? whole + 1 : whole;
     int exact = view.scale == whole;
     if (times < 1) times = 1;
@@ -571,6 +621,7 @@ static void toggle_fullscreen(void) {
 
 static int desk_shortcut(const SDL_Event *ev) {
     static SDL_Scancode swallowed;
+    watch_lone_alt(ev);
     if (ev->type == SDL_KEYUP && swallowed && ev->key.keysym.scancode == swallowed) {
         swallowed = SDL_SCANCODE_UNKNOWN;
         return 1;
@@ -580,7 +631,11 @@ static int desk_shortcut(const SDL_Event *ev) {
     int alt = ev->key.keysym.mod & KMOD_ALT, control = ev->key.keysym.mod & (KMOD_CTRL | KMOD_GUI);
     int screen = desk_open && (sc == SDL_SCANCODE_F11 || (sc == SDL_SCANCODE_RETURN && alt));
     int preferences = sc == SDL_SCANCODE_F10 || (sc == SDL_SCANCODE_COMMA && control);
-    if (!screen && !preferences) return 0;
+    if (!screen && !preferences) {
+        if (ev->key.repeat || !playfield_shortcut(sc)) return 0;
+        swallowed = sc;
+        return 1;
+    }
     swallowed = sc;
     if (ev->key.repeat) return 1;
     if (screen) toggle_fullscreen();
@@ -611,12 +666,14 @@ static void desk_scale_event(SDL_Event *ev) {
 }
 
 static void desk_hover(int x, int y) {
-    double row = (y - view.y) / view.scale;
-    int covered = stage_menu_bar_covered(), revealed = covered && row < (bar_revealed ? MBAR_H : BAR_REVEAL_ROWS);
+    double row = (y - bar_at.y) / bar_at.scale;
+    int covered = desk_bar_hides();
+    if (row >= 0 && row < MBAR_H) bar_pinned = 0;
+    int revealed = covered && (bar_pinned || row < (bar_revealed ? MBAR_H : BAR_REVEAL_ROWS));
     int on_bar = row >= 0 && row < MBAR_H && (!covered || revealed), entry = -1, on_caption = 0;
-    if (on_bar) entry = menu_bar_entry_at_x(floor_d((x - view.x) / view.scale));
+    if (on_bar) entry = menu_bar_entry_at_x(floor_d((x - bar_at.x) / bar_at.scale));
     int gear = on_bar && in_pixels(gear_rect(), x, y);
-    Point p = {(int16_t)floor_d(row), (int16_t)floor_d((x - view.x) / view.scale)};
+    Point p = {(int16_t)floor_d((y - view.y) / view.scale), (int16_t)floor_d((x - view.x) / view.scale)};
     HostWin *hw = on_bar ? NULL : stage_window_at(p, &on_caption);
     uint32_t closing = hw && on_caption && hw->enabled && close_box_at(hw, p) ? hw->macw : 0;
     if (revealed == bar_revealed && entry == bar_hover && gear == gear_hover && closing == close_hover) return;

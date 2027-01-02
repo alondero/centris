@@ -25,7 +25,7 @@ static void prefs_paint(PrefsView *pv) {
     if (pv->window == stage.window) {
         draw_stage();
         fill_pixels(view.area, 0x000000, 130);
-        if (desk_open) draw_shadow(pv->panel);
+        if (desk_open) draw_shadow(pv->panel, pv->scale);
     } else {
         uint32_t behind = ui_theme.surface;
         SDL_SetRenderDrawColor(pv->renderer, (Uint8)(behind >> 16), (Uint8)(behind >> 8), (Uint8)behind, 255);

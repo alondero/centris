@@ -4,6 +4,8 @@
 
 enum { LOG_DRAIN_MS = 50 };
 
+static void dress_window(SDL_Window *window) { (void)window; }
+
 static void *log_reader(void *arg) {
     int from = (int)(intptr_t)arg;
     char text[1024];

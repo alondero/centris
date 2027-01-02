@@ -1605,6 +1605,9 @@ void plat_beep(void) {
     if (!plat_headless) MessageBeep(MB_OK);
 }
 
+bool plat_toast(const char *mac_text) { (void)mac_text; return false; }
+bool plat_draws_dialogs(void) { return false; }
+
 int plat_alert(int type, const char *title, const char *text,
                const char *const *buttons, int nbuttons, int default_button) {
     (void)buttons;

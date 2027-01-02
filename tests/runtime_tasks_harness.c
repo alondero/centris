@@ -68,6 +68,8 @@ void pstr_to_c(uint32_t p, char *out, int max) {
     memcpy(out, mem + p + 1, (size_t)length);
     out[length] = 0;
 }
+bool plat_toast(const char *mac_text) { (void)mac_text; return false; }
+
 int plat_alert(int type, const char *title, const char *text, const char *const *buttons, int nbuttons,
                int default_button) {
     (void)type; (void)title; (void)buttons; (void)nbuttons; (void)default_button;

@@ -80,6 +80,10 @@ extern const CodeModule rt_modules[];
 extern const int rt_module_count;
 #endif
 
+typedef struct { int left, top, right, bottom; } RtPlayfield;
+typedef enum { FRAMING_FILL, FRAMING_AMBIENT, FRAMING_SCREEN } Framing;
+typedef enum { FILTER_SHARP, FILTER_SMOOTH, FILTER_PIXEL_PERFECT, FILTER_REDRAWN, FILTER_VINTAGE } PictureFilter;
+
 typedef struct RtGame {
     const char *name;
     const char *data_dir;
@@ -92,6 +96,9 @@ typedef struct RtGame {
     int screen_w, screen_h;
     int stage;
     uint32_t accent;
+    RtPlayfield playfield;
+    Framing framing;
+    PictureFilter picture;
     const RtDock *docks;
     int dock_count;
     const RtPreference *preferences;
@@ -455,6 +462,8 @@ int file_save_dialog(const char *prompt, const char *defname, char *out, int out
  * labels; default_button is 1-based. Returns the 1-based button chosen. */
 int plat_alert(int type, const char *title, const char *text,
                const char *const *buttons, int nbuttons, int default_button);
+bool plat_draws_dialogs(void);
+bool plat_toast(const char *mac_text);
 void plat_sleep_ms(int ms);
 uint64_t plat_microseconds(void);
 uint32_t rt_mactime(void);

@@ -5,7 +5,7 @@ import re
 import zlib
 
 from . import icon, png, traps
-from .config import ConfigError
+from .config import FRAMINGS, PICTURES, ConfigError
 from .formats import rsrc
 
 ORIGINAL_BIN = "original.bin"
@@ -219,6 +219,9 @@ def write_common(w, game, layout, blobs, rsrc_path, tables=()):
         f"    .screen_h = {game.screen[1] if game.screen else 0},",
         f"    .stage = {1 if game.stage == 'desktop' else 0},",
         f"    .accent = 0x{game.accent or 0:06X}u,",
+        f"    .playfield = {{ {', '.join(map(str, game.playfield.rect if game.playfield else (0, 0, 0, 0)))} }},",
+        f"    .framing = {FRAMINGS.index(game.playfield.framing) if game.playfield else 0},",
+        f"    .picture = {PICTURES.index(game.picture)},",
         f"    .docks = {'docks' if docks else 'NULL'},",
         f"    .dock_count = {len(docks)},",
         f"    .cursors = {'cursors' if cursors else 'NULL'},",

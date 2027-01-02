@@ -45,6 +45,7 @@ to = "maps"           # folder inside the data folder
 | `enhancements_menu` | `false` | Add an Enhancements menu (Preferences, and full screen or UI scale 2x/3x/4x/5x) to the menu bar |
 | `stage` | `"windows"` | `"windows"`: each Mac window is a native window. `"desktop"`: the whole Mac screen is in one window, full screen or not (Alt+Enter, F11), and the player can choose separate windows in Preferences. Needs SDL2 on Windows too. With `controls = "modern"` the window frames, menu bar and menus are themed |
 | `accent` | blue | Colour of selections and buttons in Preferences and the themed stage, as `"#RRGGBB"` |
+| `picture` | `"sharp"` | How a new player sees the pixels enlarged on the desktop stage: `"sharp"`, `"smooth"`, `"whole"` (whole multiples only), `"redrawn"` (smooth outlines) or `"vintage"` (an old display). Changed in Preferences |
 | `hooks` | `[]` | C files compiled into the game, relative to the game folder |
 | `init` | none | Function in the hooks, called once after the runtime registered its traps |
 
@@ -56,6 +57,17 @@ Keeps windows side by side on the desktop stage until the player turns "Dock pan
 | --- | --- |
 | `window` | Title of the Mac window |
 | `edge` | `"left"` or `"right"`: stacked there in the order of the file, at their own size. `"fill"`: takes the rest of the screen; exactly one window must, and it should have a grow box |
+
+### `[runtime.playfield]`
+
+For a game that draws its picture in one part of a fixed screen and leaves the rest empty. Needs `stage = "desktop"` and a
+fixed `screen`. The stage then shows only that part, with the menu bar above it or hidden in full screen, and adds a View menu (F8
+changes the framing, F9 the picture).
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `rect` | required | `[left, top, right, bottom]` of the picture in Mac screen pixels, below the menu bar |
+| `framing` | `"fill"` | What a new player sees: `"fill"`, `"ambient"` (a margin lit by the picture) or `"screen"` (the whole Mac screen). Changed in Preferences |
 
 ### `[[runtime.cursor]]`
 

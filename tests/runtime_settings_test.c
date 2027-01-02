@@ -1,5 +1,6 @@
 #include <stdio.h>
 #include <string.h>
+#include "redraw.h"
 #include "idle.h"
 #include "runtime.h"
 #include "cursor.h"
@@ -266,6 +267,50 @@ static void test_automatic_scale(void) {
     CHECK_EQ(scale_to_fit(300, 200, false, 0, 0), 1);
 }
 
+static void test_redraw(void) {
+    enum { WIDE = 40, HIGH = 30, TIMES = 3, FLAT = 0x336699 };
+    static uint32_t from[WIDE * HIGH], whole[WIDE * HIGH * TIMES * TIMES], piece[WIDE * HIGH * TIMES * TIMES];
+    const RedrawPart all = {0, 0, WIDE, HIGH};
+    for (int i = 0; i < WIDE * HIGH; i++) from[i] = 0xFF000000u | FLAT;
+    redraw_part(from, WIDE, HIGH, TIMES, all, whole);
+    int changed = 0;
+    for (int i = 0; i < WIDE * HIGH * TIMES * TIMES; i++) changed += (whole[i] & 0xFFFFFF) != FLAT;
+    CHECK_EQ(changed, 0);
+
+    const int centre_x = 21, centre_y = 14;
+    for (int y = 0; y < HIGH; y++)
+        for (int x = 0; x < WIDE; x++)
+            if ((x - centre_x) * (x - centre_x) + (y - centre_y) * (y - centre_y) < 60) from[y * WIDE + x] = 0xFFFFCC00u;
+    redraw_part(from, WIDE, HIGH, TIMES, all, whole);
+    from[centre_y * WIDE + centre_x] = 0xFF000000u;
+    const RedrawPart reach = redraw_reach((RedrawPart){centre_x, centre_y, centre_x + 1, centre_y + 1}, WIDE, HIGH);
+    const int across = (reach.right - reach.left) * TIMES;
+    redraw_part(from, WIDE, HIGH, TIMES, reach, piece);
+    for (int y = reach.top * TIMES; y < reach.bottom * TIMES; y++)
+        memcpy(whole + y * WIDE * TIMES + reach.left * TIMES, piece + (y - reach.top * TIMES) * across, (size_t)across * 4);
+    redraw_part(from, WIDE, HIGH, TIMES, all, piece);
+    CHECK(!memcmp(whole, piece, sizeof whole));
+
+    CHECK_EQ(redraw_times_for(0.5), REDRAW_LEAST);
+    CHECK_EQ(redraw_times_for(3), 3);
+    CHECK_EQ(redraw_times_for(3.35), 4);
+    CHECK_EQ(redraw_times_for(50), REDRAW_MOST);
+}
+
+static void test_tones(void) {
+    const uint32_t before[] = {0xFF000000u, 0xFF808080u, 0xFFFFFFFFu, 0xFFC04040u};
+    enum { COLOURS = sizeof before / sizeof before[0] };
+    for (int tone = TONE_ORIGINAL; tone <= TONE_VIVID; tone++) {
+        uint32_t after[COLOURS];
+        memcpy(after, before, sizeof after);
+        tone_apply((Tone)tone, after, COLOURS);
+        CHECK(after[0] == before[0] && after[2] == before[2]);
+        if (tone == TONE_ORIGINAL) CHECK(!memcmp(after, before, sizeof after));
+        if (tone == TONE_MACINTOSH) CHECK((after[1] & 0xFF) > (before[1] & 0xFF));
+        if (tone == TONE_VIVID) CHECK((int)(after[3] >> 16 & 0xFF) - (int)(after[3] & 0xFF) > 0x80);
+    }
+}
+
 int main(void) {
     rt_init(true, 1, NULL);
     test_settings();
@@ -275,6 +320,8 @@ int main(void) {
     for (int depth = 1; depth <= 32; depth *= 2) test_damage(depth);
     test_pointers();
     test_automatic_scale();
+    test_redraw();
+    test_tones();
     if (failures) return 1;
     puts("settings tests: ok");
     return 0;
