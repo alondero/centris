@@ -53,7 +53,7 @@ your copy of the game (.sit, disk image, ...)
 | `sound.c`, `sound_format.c`, `sane.c`, `misc.c`, `extras.c` | Sound Manager, numerics, the long tail of small traps |
 | `plat_stage.inc`, `plat_touch.inc` | the one-window display of touch screens: composing the Mac screen, window frames, on-screen keys, gestures |
 | `ppc_imports.inc`, `ppc_custom.c` | PowerPC: the system library functions by name |
-| `plat_host_win32.inc`, `plat_win32.c`, `plat_host_posix.inc`, `plat_desktop.inc`, `plat_android.inc`, `plat_sdl.c`, `os_compat.h` | the host: native windows/menus or SDL2 windows, input, sound output, file dialogs, the script driver, small OS differences |
+| `plat_host_win32.inc`, `plat_win32.c`, `plat_host_sdl.inc`, `plat_desktop.inc`, `plat_android.inc`, `plat_sdl.c`, `os_compat.h` | the host: native windows/menus or SDL2 windows, input, sound output, file dialogs, the script driver, small OS differences |
 
 The runtime is compiled per game rather than shipped as a prebuilt library, because two things
 are fixed at compile time: the CPU (`-DRT_CPU_PPC=0/1`) and the game's memory layout (`layout.h`).
@@ -163,7 +163,7 @@ native window's taskbar and title-bar icon.
 Everything the runtime needs from the operating system goes through the `plat_*` functions
 declared in `runtime.h` (create/move/show a window, present its pixels, present full-screen
 pages, post an event, play samples, show a file dialog, the clock). `plat_host_win32.inc`
-implements them for Win32, with an SDL2 variant for window contents. `plat_host_posix.inc`
+implements them for Win32, with an SDL2 variant for window contents. `plat_host_sdl.inc`
 implements them for Linux with SDL2: each Mac window is an SDL window, the main window reserves
 the top rows of its client area for an in-window menu bar, and drop-down/pop-up menus are drawn
 as overlays so they do not depend on native popup positioning on X11 or Wayland. System text is

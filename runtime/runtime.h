@@ -16,6 +16,15 @@ typedef struct { uint32_t base; uint32_t size; const uint8_t *data; } ImageBlob;
 /* A width x height icon image, RGBA bytes in row-major order (top row first). */
 typedef struct { int width; int height; const uint8_t *rgba; } RtIcon;
 
+typedef struct {
+    uint32_t key;
+    int width, height;
+    double hot_x, hot_y;
+    const uint8_t *rgba;
+} RtCursor;
+typedef enum { DOCK_LEFT, DOCK_RIGHT, DOCK_FILL } DockEdge;
+typedef struct { const char *title; DockEdge edge; } RtDock;
+
 extern const FuncEntry rt_functions[];
 extern const int rt_function_count;
 extern const ImageBlob rt_blobs[];
@@ -76,6 +85,12 @@ typedef struct RtGame {
     int screen_depth;
     int null_event_ms;
     int screen_w, screen_h;
+    int stage;
+    uint32_t accent;
+    const RtDock *docks;
+    int dock_count;
+    const RtCursor *cursors;
+    int cursor_count;
     const RtIcon *icons;
     int icon_count;
     const char *original_name;
@@ -389,6 +404,8 @@ uint32_t qd_cursor_current(void);
 void qd_cursor_set_ccursor(uint32_t h);
 void qd_cursor_dispose_ccursor(uint32_t h);
 int qd_cursor_level(void);
+enum { SYSTEM_IBEAM = 1, SYSTEM_CROSS = 2, SYSTEM_PLUS = 3, SYSTEM_WATCH = 4, SYSTEM_ARROW = 128 };
+int qd_cursor_system_id(uint32_t cursor);
 int qd_cursor_obscured(void);
 int plat_button(void);
 uint16_t plat_modifiers(void);

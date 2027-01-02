@@ -242,6 +242,8 @@ typedef struct {
 } Strike;
 
 int font_actual_size(int family, int size);
+enum { FONT_UI = -1 };
+const char *font_host_file(int family, int face);
 const Strike *font_strike(int family, int size, int face);
 uint32_t mac_roman_unicode(int byte);
 int mac_roman_from_unicode(uint32_t cp);

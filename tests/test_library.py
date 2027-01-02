@@ -3432,7 +3432,7 @@ class RuntimeCheckTest(unittest.TestCase):
         self.assertIn("boom", str(cm.exception))
 
     def test_platform_pumps_present_dirty_windows_without_waiting(self):
-        for name in ("plat_host_win32.inc", "plat_host_posix.inc"):
+        for name in ("plat_host_win32.inc", "plat_host_sdl.inc"):
             with self.subTest(host=name):
                 with open(os.path.join(ROOT, "runtime", name), encoding="utf-8") as f:
                     text = f.read()
