@@ -3,7 +3,7 @@
 #include <stdlib.h>
 #include "redraw.h"
 
-enum { REACH = 2, CORNERS = 4, GRID = 5, ALIKE = 24, OPAQUE = 256 };
+enum { REACH = 2, CORNERS = 4, GRID = 5, ALIKE = 24, FULL_WEIGHT = 256 };
 typedef enum { SLOPE_EVEN, SLOPE_FLAT, SLOPE_STEEP, SLOPES } Slope;
 
 typedef struct { uint16_t share[REDRAW_MOST * REDRAW_MOST]; } Mask;
@@ -40,7 +40,7 @@ static const Mask *masks_for(int times) {
                 for (int sy = 0; sy < SAMPLES; sy++)
                     for (int sx = 0; sx < SAMPLES; sx++)
                         inside += beyond_line((Slope)s, (x + (sx + 0.5) / SAMPLES) / times, (y + (sy + 0.5) / SAMPLES) / times) > 0;
-                masks[times][s].share[y * times + x] = (uint16_t)(inside * OPAQUE / (SAMPLES * SAMPLES));
+                masks[times][s].share[y * times + x] = (uint16_t)(inside * FULL_WEIGHT / (SAMPLES * SAMPLES));
             }
     made[times] = true;
     return masks[times];
@@ -57,20 +57,20 @@ static int unlike(uint32_t a, uint32_t b) {
 static bool alike(uint32_t a, uint32_t b) { return unlike(a, b) < ALIKE; }
 
 static uint32_t mixed(uint32_t under, uint32_t over, int share) {
-    uint32_t rb = ((under & 0xFF00FF) * (uint32_t)(OPAQUE - share) + (over & 0xFF00FF) * (uint32_t)share) >> 8 & 0xFF00FF;
-    uint32_t g = ((under & 0x00FF00) * (uint32_t)(OPAQUE - share) + (over & 0x00FF00) * (uint32_t)share) >> 8 & 0x00FF00;
+    uint32_t rb = ((under & 0xFF00FF) * (uint32_t)(FULL_WEIGHT - share) + (over & 0xFF00FF) * (uint32_t)share) >> 8 & 0xFF00FF;
+    uint32_t g = ((under & 0x00FF00) * (uint32_t)(FULL_WEIGHT - share) + (over & 0x00FF00) * (uint32_t)share) >> 8 & 0x00FF00;
     return 0xFF000000u | rb | g;
 }
 
 typedef struct { const uint32_t *px; int w, h, x, y; } Spot;
 
-static void around(const Spot *s, uint32_t near[GRID * GRID]) {
+static void around(const Spot *s, uint32_t around_it[GRID * GRID]) {
     for (int dy = -REACH; dy <= REACH; dy++) {
         int y = s->y + dy < 0 ? 0 : s->y + dy >= s->h ? s->h - 1 : s->y + dy;
         const uint32_t *row = s->px + (size_t)y * (size_t)s->w;
         for (int dx = -REACH; dx <= REACH; dx++) {
             int x = s->x + dx < 0 ? 0 : s->x + dx >= s->w ? s->w - 1 : s->x + dx;
-            near[(dy + REACH) * GRID + dx + REACH] = row[x];
+            around_it[(dy + REACH) * GRID + dx + REACH] = row[x];
         }
     }
 }
@@ -93,8 +93,8 @@ static size_t turned_back(int corner, int times, int x, int y) {
 
 typedef struct { bool cut; Slope slope; uint32_t colour; } Cut;
 
-static Cut cut_corner(const uint32_t near[GRID * GRID], int corner) {
-#define AT(dx, dy) near[turned(corner, dx, dy)]
+static Cut cut_corner(const uint32_t around_it[GRID * GRID], int corner) {
+#define AT(dx, dy) around_it[turned(corner, dx, dy)]
     Cut none = {false, SLOPE_EVEN, 0};
     uint32_t e = AT(0, 0), f = AT(1, 0), h = AT(0, 1);
     if (alike(e, f) || alike(e, h)) return none;
@@ -126,10 +126,10 @@ static void redraw_pixel(const Spot *s, int times, const Mask *masks, uint32_t *
     uint32_t cell[REDRAW_MOST * REDRAW_MOST];
     for (int i = 0; i < times * times; i++) cell[i] = centre;
     if (!plain(s)) {
-        uint32_t near[GRID * GRID];
-        around(s, near);
+        uint32_t around_it[GRID * GRID];
+        around(s, around_it);
         for (int corner = 0; corner < CORNERS; corner++) {
-            Cut cut = cut_corner(near, corner);
+            Cut cut = cut_corner(around_it, corner);
             if (!cut.cut) continue;
             for (int y = 0; y < times; y++)
                 for (int x = 0; x < times; x++) {
