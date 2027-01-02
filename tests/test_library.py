@@ -3467,8 +3467,10 @@ class RuntimeCheckTest(unittest.TestCase):
             checked = runtime_check.check()
 
         sdl_calls = [cmd for cmd in calls if os.path.basename(cmd[-3]) == "plat_sdl.c"]
-        self.assertEqual(checked, (len(self.runtime_sources()) + 1) * 2)
-        self.assertEqual(len(sdl_calls), 2)
+        hosts = 2 if build_mod.WINDOWS else 1
+        self.assertEqual(checked, (len(self.runtime_sources()) + hosts) * 2)
+        self.assertEqual(len(sdl_calls), 2 * hosts)
+        self.assertEqual(sum(build_mod.STAGE_HOST in cmd for cmd in sdl_calls), 2 * (hosts - 1))
         self.assertEqual({next(x.rsplit("=", 1)[1] for x in cmd if x.startswith("-DRT_CPU_PPC="))
                           for cmd in sdl_calls}, {"0", "1"})
         for cmd in sdl_calls:
