@@ -52,6 +52,43 @@ quit
 """
 STAGE_SIZE = (960, 640)
 ACCENT = 0xC9A24B
+DEFAULT_BUTTON = 0x4C9AFF
+MAC_SCREEN = (640, 480)
+ASKING_HOOK = """#include "runtime.h"
+
+void t_InvertRect(uint32_t op);
+
+static void draw_in_menu_bar(const char *text) {
+    enum { TEXT_BYTES = 32, GET_PORT = 0xA874, SET_PORT = 0xA873, WINDOW_MANAGER_PORT = 0xA910, MOVE_TO = 0xA893, DRAW_STRING = 0xA884 };
+    uint32_t before = A(7), string = before - TEXT_BYTES, old = string - 4, screen = old - 4;
+    A(7) = screen;
+    c_to_pstr(text, string);
+    PUSH32(old);
+    TRAP(GET_PORT);
+    PUSH32(screen);
+    TRAP(WINDOW_MANAGER_PORT);
+    PUSH32(RD32(screen));
+    TRAP(SET_PORT);
+    PUSH16(300);
+    PUSH16(14);
+    TRAP(MOVE_TO);
+    PUSH32(string);
+    TRAP(DRAW_STRING);
+    PUSH32(RD32(old));
+    TRAP(SET_PORT);
+    A(7) = before;
+}
+
+static void invert_and_ask(uint32_t op) {
+    static const char *const answers[] = {"Keep", "Drop"};
+    t_InvertRect(op);
+    draw_in_menu_bar("press a key");
+    if (!plat_draws_dialogs()) return;
+    if (plat_alert(1, "Sample", "Keep the change?", answers, 2, 1) == 2) plat_toast("Dropped");
+}
+
+void sample_init(void) { trap_register(0xA8A4, invert_and_ask); }
+"""
 
 
 class EndToEnd:
@@ -158,6 +195,23 @@ class EndToEnd:
         pixels = [preferences.rgb[i:i + 3] for i in range(0, len(preferences.rgb), 3)]
         self.assertGreater(pixels.count(ACCENT.to_bytes(3, "big")), 1000)
 
+    def look_on_stage(self, exe, lines, size=STAGE_SIZE):
+        """What `dumpwindows` says about the stage at each "look" in the script."""
+        folder = tempfile.mkdtemp(dir=self.dir)
+        looks = iter(range(len(lines)))
+        script = [f"dumpwindows look{next(looks)}.txt" if line == "look" else line for line in lines]
+        with open(os.path.join(folder, "script.txt"), "w", encoding="utf-8") as f:
+            f.write("\n".join([*script, "quit"]) + "\n")
+        env = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy", SDL_RENDER_DRIVER="software")
+        ran = subprocess.run([exe, "--stage", "{}x{}".format(*size), "--script", "script.txt", "--data-dir", "data"],
+                             cwd=folder, capture_output=True, text=True, timeout=60, env=env)
+        self.assertEqual(ran.returncode, 0, ran.stderr[-3000:])
+        states = []
+        for i in range(next(looks)):
+            with open(os.path.join(folder, f"look{i}.txt"), encoding="utf-8") as f:
+                states.append(dict(part.partition("=")[::2] for part in f.readline().rstrip("\n").split("|")))
+        return folder, states
+
     def assert_picture(self, name, expected):
         image = read_bmp(os.path.join(self.dir, name))
         self.assertEqual((image.width, image.height), sample_programs.SCREEN)
@@ -195,6 +249,80 @@ class SampleListingTest(unittest.TestCase):
 class M68kEndToEndTest(EndToEnd, unittest.TestCase):
     cpu = "68k"
     program = staticmethod(sample_programs.m68k_program)
+
+    @classmethod
+    def playfield_sample(cls):
+        if not hasattr(cls, "playfield_exe"):
+            hook = os.path.join(cls.dir, "asking.c")
+            with open(hook, "w", encoding="utf-8") as f:
+                f.write(ASKING_HOOK)
+            game = dataclasses.replace(config.load(cls.dir), controls="modern", stage="desktop", screen=MAC_SCREEN, hooks=["asking.c"],
+                                       init="sample_init", playfield=config.Playfield(sample_programs.WINDOW, "fill"),
+                                       work_dir=os.path.join(cls.dir, "playfield"))
+            exe = os.path.join(cls.dir, "playfield_sample")
+            build.build(game, exe=exe, quiet=True)
+            cls.playfield_exe = exe
+        return cls.playfield_exe
+
+    @staticmethod
+    def numbers(state, key):
+        return tuple(map(int, state[key].split(",")))
+
+    @unittest.skipIf(build.WINDOWS, "the sample is built for the win32 host there")
+    def test_playfield_fills_the_stage_and_the_pointer_follows_it(self):
+        exe = self.playfield_sample()
+        for framing in config.FRAMINGS:
+            with self.subTest(framing=framing):
+                settings = [f"setting video.framing {config.FRAMINGS.index(framing)}", "wait 20"]
+                _, (state,) = self.look_on_stage(exe, [*settings, "look"])
+                x, y, w, h = self.numbers(state, "picture")
+                left, top, right, bottom = self.numbers(state, "shown")
+                self.assertGreater(y, 0, "the menu bar covers the picture")
+                self.assertLessEqual(y + h, STAGE_SIZE[1] + 1)
+                targets = [(left, top), (right - 1, bottom - 1), ((left + right) // 2, (top + bottom) // 3)]
+                moves = []
+                for mac_x, mac_y in targets:
+                    across, down = (mac_x - left + 0.5) / (right - left), (mac_y - top + 0.5) / (bottom - top)
+                    moves += [f"hostmove {int(x + across * w)} {int(y + down * h)}", "wait 5", "look"]
+                _, states = self.look_on_stage(exe, settings + moves)
+                self.assertEqual([self.numbers(s, "mouse") for s in states], targets)
+
+    @unittest.skipIf(build.WINDOWS, "the sample is built for the win32 host there")
+    def test_every_picture_preset_draws_the_playfield(self):
+        lines = []
+        for picture in range(len(config.PICTURES)):
+            lines += [f"setting video.filter {picture}", "wait 20", f"hostshot {picture}.bmp", "wait 20", "look"]
+        folder, states = self.look_on_stage(self.playfield_sample(), lines)
+        pictures = {}
+        for picture, state in enumerate(states):
+            self.assertEqual(self.numbers(state, "shown"), tuple(sample_programs.WINDOW))
+            x, y, w, h = self.numbers(state, "picture")
+            if config.PICTURES[picture] != "whole":
+                self.assertAlmostEqual(y + h, STAGE_SIZE[1], delta=1)
+            image = read_bmp(os.path.join(folder, f"{picture}.bmp"))
+            rows = [(row * STAGE_SIZE[0] + x) * 3 for row in range(y, y + h)]
+            pictures[config.PICTURES[picture]] = b"".join(image.rgb[at:at + w * 3] for at in rows)
+        for other in ("smooth", "whole", "vintage"):
+            self.assertNotEqual(pictures[other], pictures["sharp"], other)
+        black_and_white = pictures["redrawn"]
+        self.assertGreater(black_and_white.count(0), 1000, "nothing was drawn")
+        self.assertGreater(black_and_white.count(255), 1000, "nothing was drawn")
+
+    @unittest.skipIf(build.WINDOWS, "the sample is built for the win32 host there")
+    def test_prompt_question_and_notice_appear_on_the_stage(self):
+        click = ["click 300 225", "wait 20"]
+        folder, (before, asked, after) = self.look_on_stage(
+            self.playfield_sample(), ["wait 30", "look", *click, "look", "hostshot question.bmp", "wait 20", "answer 2", "wait 20", "look"])
+        self.assertEqual((before["prompt"], before["asking"], before["toasts"]), ("", "0", "0"))
+        self.assertEqual((asked["prompt"], asked["asking"]), ("Press a key", "1"))
+        self.assertEqual((after["asking"], after["toasts"]), ("0", "1"))
+        question = read_bmp(os.path.join(folder, "question.bmp"))
+        self.assertGreater([question.rgb[i:i + 3] for i in range(0, len(question.rgb), 3)].count(DEFAULT_BUTTON.to_bytes(3, "big")), 500)
+
+    @unittest.skipIf(build.WINDOWS, "the sample is built for the win32 host there")
+    def test_system_7_look_leaves_questions_to_the_program(self):
+        _, (state,) = self.look_on_stage(self.playfield_sample(), ["setting video.look 1", "click 300 225", "wait 20", "look"])
+        self.assertEqual((state["asking"], state["prompt"]), ("0", "Press a key"))
 
 
 class PpcEndToEndTest(EndToEnd, unittest.TestCase):

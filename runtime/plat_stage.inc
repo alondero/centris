@@ -29,6 +29,18 @@ static void draw_desk_bar(void);
 static void draw_desk_frame(HostWin *hw, int active);
 static void draw_backdrop(void);
 static void draw_dock_columns(void);
+static int has_playfield(void);
+static SDL_Rect bar_rect(void);
+static SDL_Rect picture_rect(void);
+static int needs_glow(void);
+static void make_glow(void);
+static void draw_picture_surround(void);
+static void draw_vintage(void);
+static void copy_to_stage(HostWin *hw, SDL_Rect dst);
+static void draw_notices(void);
+static void drop_glow(void);
+static void update_notices(void);
+static int bar_metrics(WindowMetrics *m);
 static void desk_remember_window(void);
 static void forget_desk_textures(void);
 static void sharp_scale(HostWin *hw);
@@ -118,6 +130,7 @@ static void stage_layout(void) {
 static int stage_metrics(const HostWin *hw, WindowMetrics *m) {
     stage_layout();
     if (hw->pw <= 0 || hw->ph <= 0 || view.scale <= 0) return 0;
+    if (hw == &stage && desk_open) return bar_metrics(m);
     m->bar = hw == &stage ? MBAR_H : 0;
     m->tw = hw->pw;
     m->th = hw->ph + m->bar;
@@ -255,7 +268,7 @@ static void draw_bar(void) {
     SDL_UpdateTexture(stage.texture, NULL, buf, stage.pw * 4);
     free(buf);
     int top = stage_first_row();
-    SDL_Rect dst = stage_pixels(mkrect(top, 0, top + MBAR_H, stage.pw));
+    SDL_Rect dst = desk_open ? bar_rect() : stage_pixels(mkrect(top, 0, top + MBAR_H, stage.pw));
     SDL_RenderCopy(stage.renderer, stage.texture, NULL, &dst);
 }
 
@@ -324,40 +337,50 @@ static void draw_pad_key(PadKey *k) {
 static void draw_stage(void) {
     if (!stage.renderer) return;
     stage_layout();
+    HostWin *shown[MAXHOST];
+    int n = 0;
+    for (uint32_t w = next_mac_window(0); w && n < MAXHOST; w = next_mac_window(w)) {
+        HostWin *hw = stage_shown_host(w);
+        if (!hw || ((hw->dirty || !hw->texture) && refresh_window_texture(hw, 0) == TEXTURE_FAILED)) continue;
+        hw->dirty = 0;
+        if (desk_open) sharp_scale(hw);
+        shown[n++] = hw;
+    }
+    if (needs_glow()) make_glow();
     SDL_RenderSetClipRect(stage.renderer, NULL);
     SDL_SetRenderDrawColor(stage.renderer, 0, 0, 0, 255);
     SDL_RenderClear(stage.renderer);
     int top = stage_first_row();
-    Rect whole = mkrect(top, 0, stage.content.bottom, stage.pw);
-    SDL_Rect clip = desk_themed() ? view.area : stage_pixels(whole);
+    Rect whole = mkrect(top, 0, stage.content.bottom, stage.content.right);
+    SDL_Rect clip = desk_themed() || has_playfield() ? view.area : stage_pixels(whole);
     SDL_IntersectRect(&clip, &view.area, &clip);
     SDL_RenderSetClipRect(stage.renderer, &clip);
-    if (desk_themed()) {
+    if (desk_themed() || has_playfield()) {
         draw_backdrop();
         if (docking) draw_dock_columns();
     } else {
         stage_fill(whole, STAGE_GREY);
     }
-    HostWin *shown[MAXHOST];
-    int n = 0;
-    for (uint32_t w = next_mac_window(0); w && n < MAXHOST; w = next_mac_window(w)) {
-        HostWin *hw = stage_shown_host(w);
-        if (hw) shown[n++] = hw;
+    if (has_playfield()) {
+        draw_picture_surround();
+        SDL_Rect picture = picture_rect();
+        SDL_IntersectRect(&picture, &clip, &picture);
+        SDL_RenderSetClipRect(stage.renderer, &picture);
     }
     for (int i = n - 1; i >= 0; i--) {
         HostWin *hw = shown[i];
         WindowMetrics m;
         if (!stage_metrics(hw, &m)) continue;
-        if ((hw->dirty || !hw->texture) && refresh_window_texture(hw, 0) == TEXTURE_FAILED) continue;
-        hw->dirty = 0;
-        if (desk_open) sharp_scale(hw);
         if (desk_themed()) draw_desk_frame(hw, i == 0);
         else draw_frame(hw, i == 0);
         SDL_Rect dst = {m.offx, m.offy, m.dw, m.dh};
-        SDL_RenderCopy(stage.renderer, desk_open ? hw->drawn : hw->texture, NULL, &dst);
+        copy_to_stage(hw, dst);
     }
+    if (desk_open) draw_vintage();
+    SDL_RenderSetClipRect(stage.renderer, &clip);
     if (growing) stage_outline(grow_outline, 1, 0x000000);
     draw_bar();
+    draw_notices();
     draw_pointer();
     SDL_RenderSetClipRect(stage.renderer, NULL);
     for (int i = 0; !desk_open && i < PAD_KEYS; i++)
@@ -383,6 +406,7 @@ static int settling_frame_due(void) {
 }
 
 static void present_stage(void) {
+    update_notices();
     int changed = stage.dirty || settling_frame_due();
     for (int i = 0; i < MAXHOST; i++) {
         HostWin *hw = &hosts[i];
@@ -405,7 +429,8 @@ static void drop_window_textures(HostWin *hw) {
     if (hw->texture) SDL_DestroyTexture(hw->texture);
     if (hw->caption) SDL_DestroyTexture(hw->caption);
     if (hw->sharp) SDL_DestroyTexture(hw->sharp);
-    hw->texture = hw->caption = hw->sharp = hw->drawn = NULL;
+    if (hw->redrawn) SDL_DestroyTexture(hw->redrawn);
+    hw->texture = hw->caption = hw->sharp = hw->redrawn = hw->drawn = NULL;
     hw->texw = hw->texh = 0;
     hw->dirty = hw->redo = 1;
 }
@@ -449,7 +474,8 @@ static void stage_open(void) {
 #endif
     stage.window = SDL_CreateWindow(title, SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, stage_requested_w, stage_requested_h, flags);
     if (!stage.window) rt_fatal("cannot create an SDL window: %s", SDL_GetError());
-    stage.renderer = SDL_CreateRenderer(stage.window, -1, SDL_RENDERER_ACCELERATED);
+    stage.renderer = SDL_CreateRenderer(stage.window, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+    if (!stage.renderer) stage.renderer = SDL_CreateRenderer(stage.window, -1, SDL_RENDERER_ACCELERATED);
     if (!stage.renderer) stage.renderer = SDL_CreateRenderer(stage.window, -1, 0);
     if (!stage.renderer) rt_fatal("cannot create an SDL renderer: %s", SDL_GetError());
     stage.enabled = stage.visible = stage.dirty = 1;
@@ -569,6 +595,8 @@ static int stage_handles(const SDL_Event *ev) {
         drop_stage_textures();
         return 1;
     case SDL_RENDER_TARGETS_RESET:
+        drop_glow();
+        for (int i = 0; i < MAXHOST; i++) hosts[i].sharp_stale = 1;
         surface_changed();
         return 1;
     case SDL_MOUSEMOTION:

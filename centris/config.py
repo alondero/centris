@@ -93,6 +93,17 @@ class AndroidConfig:
     icon: str | None = None
 
 
+MENU_BAR_HEIGHT = 20
+FRAMINGS = ("fill", "ambient", "screen")
+PICTURES = ("sharp", "smooth", "whole", "redrawn", "vintage")
+
+
+@dataclass
+class Playfield:
+    rect: tuple
+    framing: str = "fill"
+
+
 @dataclass
 class Game:
     dir: str
@@ -122,6 +133,8 @@ class Game:
     docks: list = field(default_factory=list)
     cursors: list = field(default_factory=list)
     preferences: list = field(default_factory=list)
+    playfield: Playfield | None = None
+    picture: str = "sharp"
 
     @property
     def build_dir(self):
@@ -245,6 +258,26 @@ def _preferences(items):
     return out
 
 
+def _playfield(table, screen, stage):
+    """The part of a fixed Mac screen that holds the program's picture."""
+    if table is None:
+        return None
+    _check_keys(table, {"rect", "framing"}, "[runtime.playfield]")
+    _required(table, ("rect",), "[runtime.playfield]")
+    if stage != "desktop" or not screen:
+        raise ConfigError('[runtime.playfield] needs stage = "desktop" and a fixed screen')
+    rect = table["rect"]
+    if not isinstance(rect, list) or len(rect) != 4 or not all(type(v) is int for v in rect):
+        raise ConfigError("[runtime.playfield] rect must be [left, top, right, bottom]")
+    left, top, right, bottom = rect
+    if not (0 <= left < right <= screen[0] and MENU_BAR_HEIGHT <= top < bottom <= screen[1]):
+        raise ConfigError("[runtime.playfield] rect must lie on the screen, below the menu bar")
+    framing = table.get("framing", "fill")
+    if framing not in FRAMINGS:
+        raise ConfigError(f"[runtime.playfield] framing must be one of {', '.join(FRAMINGS)}")
+    return Playfield(tuple(rect), framing)
+
+
 def _accent(value):
     if value is None:
         return None
@@ -320,7 +353,7 @@ def load(path):
 
     r = raw.get("runtime", {})
     _check_keys(r, {"scale", "controls", "backend", "hooks", "init", "enhancements_menu", "screen_depth", "screen",
-                    "null_event_ms", "stage", "accent", "dock", "cursor", "preference"},
+                    "null_event_ms", "stage", "accent", "dock", "cursor", "preference", "playfield", "picture"},
                 "[runtime]")
     controls = r.get("controls", "classic")
     if controls not in ("classic", "modern"):
@@ -334,6 +367,10 @@ def load(path):
         raise ConfigError("[runtime] stage must be \"windows\" or \"desktop\"")
     if stage == "desktop" and backend == "win32":
         raise ConfigError("[runtime] stage = \"desktop\" needs the sdl2 backend")
+
+    picture = r.get("picture", "sharp")
+    if picture not in PICTURES:
+        raise ConfigError(f"[runtime] picture must be one of {', '.join(PICTURES)}")
 
     screen_depth = int(r.get("screen_depth", 32))
     if screen_depth not in (1, 2, 4, 8, 16, 32):
@@ -378,4 +415,5 @@ def load(path):
                 null_event_ms=null_event_ms,
                 screen=screen, hooks=list(r.get("hooks", [])), init=r.get("init"), source=source, m68k=m68k, ppc=ppc, android=android,
                 stage=stage, accent=_accent(r.get("accent")), docks=_docks(r.get("dock", [])),
-                cursors=_cursors(r.get("cursor", []), game_dir), preferences=_preferences(r.get("preference", [])))
+                cursors=_cursors(r.get("cursor", []), game_dir), preferences=_preferences(r.get("preference", [])),
+                playfield=_playfield(r.get("playfield"), screen, stage), picture=picture)

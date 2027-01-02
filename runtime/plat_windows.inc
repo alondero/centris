@@ -16,6 +16,37 @@ static HWND dialog_owner(void) {
     return w && SDL_GetWindowWMInfo(w, &info) ? info.info.win.window : NULL;
 }
 
+static int SDLCALL redraw_while_sizing(void *unused, SDL_Event *ev) {
+    static int drawing;
+    (void)unused;
+    if (drawing || syncing || !stage.renderer || ev->type != SDL_WINDOWEVENT || ev->window.windowID != SDL_GetWindowID(stage.window)) return 0;
+    if (ev->window.event != SDL_WINDOWEVENT_SIZE_CHANGED && ev->window.event != SDL_WINDOWEVENT_EXPOSED) return 0;
+    drawing = 1;
+    stage.dirty = 1;
+    present_stage();
+    drawing = 0;
+    return 0;
+}
+
+static void dress_window(SDL_Window *window) {
+    static int watching;
+    if (!watching) SDL_AddEventWatch(redraw_while_sizing, NULL);
+    watching = 1;
+    enum { USE_IMMERSIVE_DARK_MODE = 20, USE_IMMERSIVE_DARK_MODE_BEFORE_20H1 = 19 };
+    typedef HRESULT(WINAPI * SetAttribute)(HWND, DWORD, LPCVOID, DWORD);
+    static HMODULE dwm;
+    SDL_SysWMinfo info;
+    SDL_VERSION(&info.version);
+    if (!dwm) dwm = LoadLibraryA("dwmapi.dll");
+    if (!dwm || !window || !SDL_GetWindowWMInfo(window, &info)) return;
+    SetAttribute set = (SetAttribute)(void *)GetProcAddress(dwm, "DwmSetWindowAttribute");
+    BOOL dark = desk_themed();
+    if (!set) return;
+    if (set(info.info.win.window, USE_IMMERSIVE_DARK_MODE, &dark, sizeof dark) != S_OK)
+        set(info.info.win.window, USE_IMMERSIVE_DARK_MODE_BEFORE_20H1, &dark, sizeof dark);
+    SetWindowPos(info.info.win.window, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+}
+
 static int native_file_dialog(int save, char *title, const char *initial, char *out, int outlen) {
     OPENFILENAMEA ofn;
     char chosen[MAX_PATH];

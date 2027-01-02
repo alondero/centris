@@ -96,6 +96,9 @@ A script is a text file, one command per line. Times are in ticks (1/60 s) of th
 | `hostshot FILE.bmp` | save what the SDL host's window really shows, with frames, menus and Preferences (windowed runs) |
 | `preferences open`, `preferences close` | open or close Preferences (windowed runs) |
 | `setting KEY VALUE` | change a setting, for example `setting audio.volume 40` |
+| `answer N` | press button N of the question on the stage, waiting for one to appear (windowed runs) |
+| `hostmove X Y`, `hostclick X Y` | move or click the host's pointer, in pixels of the stage (windowed runs) |
+| `hostkey NAME` | press a key in the host's window, for example `F11` or `Escape` (windowed runs) |
 | `dumpmenus FILE.txt` | list the menu bar: every menu id, item number, title, state and key, for the `menu` command (works headless) |
 | `waitpixel X Y RRGGBB [TIMEOUT]`, `waitdialog W H [TIMEOUT]` | wait for something to appear |
 | `pace MICROSECONDS` | virtual time one Toolbox call takes in a headless run (default 1000); lower it, to 20 for example, when a program makes thousands of calls a frame and lags behind its events |

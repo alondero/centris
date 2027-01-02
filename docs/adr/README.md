@@ -53,3 +53,6 @@ it to this table. When a decision is reversed, rewrite the point in the same cha
 | [0043](0043-keep-settings-in-one-registry-and-draw-preferences-ourselves.md) | Keep settings in one registry and draw Preferences ourselves |
 | [0044](0044-show-the-programs-pointers-at-the-hosts-resolution.md) | Show the program's pointers at the host's resolution |
 | [0045](0045-send-only-what-changed-and-rest-when-nothing-happens.md) | Send only what changed and rest when nothing happens |
+| [0046](0046-show-the-playfield-and-hide-the-rest-of-the-mac-screen.md) | Show the playfield and hide the rest of the Mac screen |
+| [0047](0047-enlarge-the-picture-without-shaders.md) | Enlarge the picture without shaders |
+| [0048](0048-show-prompts-notices-and-questions-in-the-interface.md) | Show prompts, notices and questions in the interface |
