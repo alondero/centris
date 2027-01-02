@@ -75,6 +75,7 @@ int plat_alert(int type, const char *title, const char *text, const char *const 
     snprintf(alert_text, sizeof alert_text, "%s", text);
     return 1;
 }
+uint32_t wm_drawings;
 void wm_screen_sync(void) {}
 uint32_t mm_new_ptr(uint32_t size) { (void)size; return 0x300000u; }
 

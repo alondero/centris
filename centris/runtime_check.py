@@ -7,7 +7,7 @@ import concurrent.futures
 import os
 import tempfile
 
-from .build import RUNTIME, RUNTIME_FLAGS, WINDOWS, BuildError, _compile, find_freetype, find_gcc, find_sdl2
+from .build import RUNTIME, RUNTIME_FLAGS, STAGE_HOST, WINDOWS, BuildError, _compile, find_freetype, find_gcc, find_sdl2
 from .layout import Layout
 
 OPTIONAL_BACKENDS = {"plat_sdl.c"}
@@ -46,6 +46,8 @@ def check():
                 if sdl and (base == "plat_sdl.c" or (not WINDOWS and base == "sound.c")):
                     src_flags += ["-I", sdl["include"]] + sdl.get("cflags", [])
                 jobs.append((src, os.path.join(tmp, f"{name}_cpu{cpu}.o"), src_flags))
+                if WINDOWS and base == "plat_sdl.c":
+                    jobs.append((src, os.path.join(tmp, f"{name}_stage_cpu{cpu}.o"), [*src_flags, STAGE_HOST]))
 
         errors = []
         with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as ex:

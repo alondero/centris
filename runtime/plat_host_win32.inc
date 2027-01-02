@@ -7,6 +7,11 @@
 #endif
 #include "wm.h"
 #include "pixels.h"
+#include "cursor.h"
+#include "damage.h"
+#include "prefs.h"
+#include "program_prefs.h"
+#include "window_scale.h"
 
 bool plat_headless;
 static int scale = 2;
@@ -209,11 +214,12 @@ typedef struct {
     uint32_t ctab;
     int fullscreen;
 #if HOST_BACKEND_SDL
-    int texw, texh, targetw, targeth;
+    int texw, texh, targetw, targeth, exposed;
 #endif
     uint32_t *conv;
     int conv_cap;
-    int in_sizemove, size_pending, dirty, shown;
+    int in_sizemove, size_pending, dirty, shown, redo;
+    Damage damage;
 } HostWin;
 
 static HostWin hosts[MAXHOST];   /* id = index + 1 */
@@ -527,6 +533,34 @@ static const uint8_t *host_pixel_base(HostWin *hw, int depth, int *row_bytes) {
     return px_span(hw->pixels, (uint64_t)(uint32_t)rb * (uint64_t)hw->ph);
 }
 
+static int ensure_room(HostWin *hw) {
+    int n = hw->pw * hw->ph;
+    if (n <= hw->conv_cap) return 1;
+    free(hw->conv);
+    hw->conv = (uint32_t *)malloc(sizeof(uint32_t) * (size_t)n);
+    hw->conv_cap = hw->conv ? n : 0;
+    return hw->conv != NULL;
+}
+
+static void decode_with_overlay(HostWin *hw, const uint8_t *pixels, int row_bytes, int depth) {
+    hw->redo = 1;
+    qd_decode_rows(depth, hw->ctab, pixels, row_bytes, hw->pw, hw->ph, hw->conv);
+    for (int y = 0; y < hw->ph; y++) {
+        uint32_t *row = hw->conv + (size_t)y * (size_t)hw->pw;
+        for (int x = 0; x < hw->pw; x++) {
+            uint32_t rgb = row[x];
+            if (wm_overlay_pixel(hw->content.left + x, hw->content.top + y, &rgb)) row[x] = rgb;
+        }
+    }
+    for (int i = 0; i < hw->pw * hw->ph; i++) hw->conv[i] |= 0xFF000000u;
+}
+
+static int changed_bands(HostWin *hw, const uint8_t *pixels, int row_bytes, int depth, Rect bands[DAMAGE_BANDS]) {
+    if (hw->redo) damage_forget(&hw->damage);
+    hw->redo = 0;
+    return damage_take(&hw->damage, pixels, row_bytes, hw->pw, hw->ph, depth, hw->ctab, bands);
+}
+
 #if HOST_BACKEND_SDL
 static SDL_Renderer *create_renderer(SDL_Window *window) {
     SDL_Renderer *renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_TARGETTEXTURE);
@@ -565,6 +599,7 @@ static int ensure_texture(HostWin *hw) {
     hw->texture = SDL_CreateTexture(hw->renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, hw->pw, hw->ph);
     if (!hw->texture) return 0;
     SDL_SetTextureBlendMode(hw->texture, SDL_BLENDMODE_NONE);
+    hw->redo = 1;
     hw->texw = hw->pw;
     hw->texh = hw->ph;
     return 1;
@@ -585,35 +620,27 @@ static int ensure_target(HostWin *hw, int w, int h) {
     return 1;
 }
 
-static int draw_frame(HostWin *hw) {
+static int draw_frame(HostWin *hw, int whole) {
     sync_renderer_output(hw);
     if (!hw->renderer || !hw->pixels || hw->pw <= 0 || hw->ph <= 0 || !ensure_texture(hw)) return 0;
-    int n = hw->pw * hw->ph;
-    if (n > hw->conv_cap) {
-        free(hw->conv);
-        hw->conv = (uint32_t *)malloc(sizeof(uint32_t) * (size_t)n);
-        if (!hw->conv) {
-            hw->conv_cap = 0;
-            return 0;
-        }
-        hw->conv_cap = n;
-    }
+    if (!ensure_room(hw)) return 0;
     int depth = hw->depth ? hw->depth : 32;
     int row_bytes = 0;
     const uint8_t *pixels = host_pixel_base(hw, depth, &row_bytes);
     if (!pixels) return 0;
-    qd_decode_rows(depth, hw->ctab, pixels, row_bytes, hw->pw, hw->ph, hw->conv);
     if (wm_overlay_active()) {
-        for (int y = 0; y < hw->ph; y++) {
-            uint32_t *row = hw->conv + (size_t)y * (size_t)hw->pw;
-            for (int x = 0; x < hw->pw; x++) {
-                uint32_t rgb = row[x];
-                if (wm_overlay_pixel(hw->content.left + x, hw->content.top + y, &rgb)) row[x] = rgb;
-            }
+        decode_with_overlay(hw, pixels, row_bytes, depth);
+        SDL_UpdateTexture(hw->texture, NULL, hw->conv, hw->pw * 4);
+    } else {
+        Rect bands[DAMAGE_BANDS];
+        int n = changed_bands(hw, pixels, row_bytes, depth, bands);
+        if (!n && !whole) return 0;
+        for (int i = 0; i < n; i++) {
+            SDL_Rect part = {bands[i].left, bands[i].top, bands[i].right - bands[i].left, bands[i].bottom - bands[i].top};
+            damage_decode(pixels, row_bytes, depth, hw->ctab, bands[i], hw->conv);
+            SDL_UpdateTexture(hw->texture, &part, hw->conv, part.w * 4);
         }
     }
-    for (int i = 0; i < n; i++) hw->conv[i] |= 0xFF000000u;
-    SDL_UpdateTexture(hw->texture, NULL, hw->conv, hw->pw * 4);
     RECT cr;
     GetClientRect(hw->hwnd, &cr);
     int dx = 0, dy = 0, dw = hw->pw * scale, dh = hw->ph * scale;
@@ -648,9 +675,8 @@ static int draw_frame(HostWin *hw) {
     return 1;
 }
 
-static void blit(HostWin *hw) {
-    if (!draw_frame(hw)) return;
-    SDL_RenderPresent(hw->renderer);
+static void blit(HostWin *hw, int whole) {
+    if (draw_frame(hw, whole)) SDL_RenderPresent(hw->renderer);
     hw->dirty = 0;
 }
 
@@ -671,84 +697,86 @@ static void fill_gutter(HDC dc, const RECT *cr, int l, int t, int r, int b, HBRU
     if (IntersectRect(&out, &area, cr)) FillRect(dc, &out, bg);
 }
 
-static void blit(HostWin *hw, HDC dc) {
-    RECT cr;
-    GetClientRect(hw->hwnd, &cr);
-    int dx = 0, dy = 0, dw = 0, dh = 0;
-    if (!hw->pixels || hw->pw <= 0 || hw->ph <= 0 || !dest_rect(hw, cr, &dx, &dy, &dw, &dh)) {
-        fill_client_background(hw, dc, &cr);
-        return;
-    }
-    int n = hw->pw * hw->ph;
-    if (n > hw->conv_cap) {
-        free(hw->conv);
-        hw->conv = (uint32_t *)malloc(sizeof(uint32_t) * (size_t)n);
-        if (!hw->conv) {
-            hw->conv_cap = 0;
-            fill_client_background(hw, dc, &cr);
-            return;
-        }
-        hw->conv_cap = n;
-    }
-    int depth = hw->depth ? hw->depth : 32;
-    int row_bytes = 0;
-    const uint8_t *pixels = host_pixel_base(hw, depth, &row_bytes);
-    if (!pixels) {
-        fill_client_background(hw, dc, &cr);
-        return;
-    }
-    qd_decode_rows(depth, hw->ctab, pixels, row_bytes, hw->pw, hw->ph, hw->conv);
-    if (wm_overlay_active()) {
-        for (int y = 0; y < hw->ph; y++) {
-            uint32_t *row = hw->conv + (size_t)y * (size_t)hw->pw;
-            for (int x = 0; x < hw->pw; x++) {
-                uint32_t rgb = row[x];
-                if (wm_overlay_pixel(hw->content.left + x, hw->content.top + y, &rgb)) row[x] = rgb;
-            }
-        }
-    }
-    int x0 = dx > cr.left ? dx : cr.left;
-    int y0 = dy > cr.top ? dy : cr.top;
-    int x1 = dx + dw < cr.right ? dx + dw : cr.right;
-    int y1 = dy + dh < cr.bottom ? dy + dh : cr.bottom;
+static void draw_gutters(const HostWin *hw, HDC dc, const RECT *cr, int dx, int dy, int dw, int dh) {
+    int x0 = dx > cr->left ? dx : cr->left;
+    int y0 = dy > cr->top ? dy : cr->top;
+    int x1 = dx + dw < cr->right ? dx + dw : cr->right;
+    int y1 = dy + dh < cr->bottom ? dy + dh : cr->bottom;
     if (x0 >= x1 || y0 >= y1) {
-        fill_client_background(hw, dc, &cr);
-    } else if (x0 > cr.left || x1 < cr.right || y0 > cr.top || y1 < cr.bottom) {
+        fill_client_background(hw, dc, cr);
+    } else if (x0 > cr->left || x1 < cr->right || y0 > cr->top || y1 < cr->bottom) {
         HBRUSH bg = background_brush(hw);
-        fill_gutter(dc, &cr, cr.left, cr.top, x0, cr.bottom, bg);
-        fill_gutter(dc, &cr, x1, cr.top, cr.right, cr.bottom, bg);
-        fill_gutter(dc, &cr, x0, cr.top, x1, y0, bg);
-        fill_gutter(dc, &cr, x0, y1, x1, cr.bottom, bg);
+        fill_gutter(dc, cr, cr->left, cr->top, x0, cr->bottom, bg);
+        fill_gutter(dc, cr, x1, cr->top, cr->right, cr->bottom, bg);
+        fill_gutter(dc, cr, x0, cr->top, x1, y0, bg);
+        fill_gutter(dc, cr, x0, y1, x1, cr->bottom, bg);
         DeleteObject(bg);
     }
+}
+
+static void stretch_rows(HDC dc, const uint32_t *px, int w, int h, int dx, int dy, int dw, int dh) {
     BITMAPINFO bi;
     memset(&bi, 0, sizeof bi);
     bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bi.bmiHeader.biWidth = hw->pw;
-    bi.bmiHeader.biHeight = -hw->ph;
+    bi.bmiHeader.biWidth = w;
+    bi.bmiHeader.biHeight = -h;
     bi.bmiHeader.biPlanes = 1;
     bi.bmiHeader.biBitCount = 32;
     bi.bmiHeader.biCompression = BI_RGB;
-    StretchDIBits(dc, dx, dy, dw, dh, 0, 0, hw->pw, hw->ph, hw->conv, &bi, DIB_RGB_COLORS, SRCCOPY);
+    StretchDIBits(dc, dx, dy, dw, dh, 0, 0, w, h, px, &bi, DIB_RGB_COLORS, SRCCOPY);
+}
+
+static void blit(HostWin *hw, HDC dc, int whole) {
+    RECT cr;
+    GetClientRect(hw->hwnd, &cr);
+    int dx = 0, dy = 0, dw = 0, dh = 0, row_bytes = 0, depth = hw->depth ? hw->depth : 32;
+    const uint8_t *pixels = NULL;
+    if (hw->pixels && hw->pw > 0 && hw->ph > 0 && dest_rect(hw, cr, &dx, &dy, &dw, &dh) && ensure_room(hw))
+        pixels = host_pixel_base(hw, depth, &row_bytes);
     hw->dirty = 0;
+    if (!pixels) {
+        hw->redo = 1;
+        fill_client_background(hw, dc, &cr);
+        return;
+    }
+    Rect bands[DAMAGE_BANDS];
+    int overlay = wm_overlay_active(), even = dw % hw->pw == 0 && dh % hw->ph == 0;
+    whole |= hw->redo || overlay;
+    int n = overlay ? 0 : changed_bands(hw, pixels, row_bytes, depth, bands);
+    if (!whole && !n) return;
+    if (whole || !even) {
+        if (overlay) decode_with_overlay(hw, pixels, row_bytes, depth);
+        else qd_decode_rows(depth, hw->ctab, pixels, row_bytes, hw->pw, hw->ph, hw->conv);
+        draw_gutters(hw, dc, &cr, dx, dy, dw, dh);
+        stretch_rows(dc, hw->conv, hw->pw, hw->ph, dx, dy, dw, dh);
+        return;
+    }
+    int sx = dw / hw->pw, sy = dh / hw->ph;
+    for (int i = 0; i < n; i++) {
+        Rect b = bands[i];
+        int w = b.right - b.left, h = b.bottom - b.top;
+        damage_decode(pixels, row_bytes, depth, hw->ctab, b, hw->conv);
+        stretch_rows(dc, hw->conv, w, h, dx + b.left * sx, dy + b.top * sy, w * sx, h * sy);
+    }
 }
 #endif
 
 static void paint_window(HostWin *hw, HDC dc) {
 #if HOST_BACKEND_SDL
     (void)dc;
-    blit(hw);
+    blit(hw, 1);
 #else
-    blit(hw, dc);
+    blit(hw, dc, 1);
 #endif
 }
 
 static void present_window(HostWin *hw) {
 #if HOST_BACKEND_SDL
-    blit(hw);
+    blit(hw, hw->exposed);
+    hw->exposed = 0;
 #else
     HDC dc = GetDC(hw->hwnd);
-    blit(hw, dc);
+    blit(hw, dc, hw->redo);
     ReleaseDC(hw->hwnd, dc);
 #endif
 }
@@ -807,6 +835,7 @@ void plat_win_destroy(int id) {
 #endif
     syncing--;
     free(hw->conv);
+    damage_free(&hw->damage);
     memset(hw, 0, sizeof *hw);
 }
 
@@ -820,6 +849,7 @@ void plat_win_set_title(int id, const char *title) {
 void plat_win_set_frame(int id, Rect content, uint32_t pixels, int width, int height, int depth, uint32_t ctab) {
     HostWin *hw = host(id);
     if (!hw) return;
+    hw->redo |= hw->pixels != pixels || hw->pw != width || hw->ph != height;
     hw->content = content;
     hw->pixels = pixels;
     hw->pw = width;
@@ -961,6 +991,11 @@ static void fill_popup(HMENU pm, uint32_t m) { fill_popup_level(pm, m, 0); }
 #define ID_UI_SCALE_3X 0xF002
 #define ID_UI_SCALE_4X 0xF003
 #define ID_UI_SCALE_5X 0xF004
+#define ID_PREFERENCES 0xF005
+
+#include "plat_win32_pointer.inc"
+void script_tick(void);
+#include "plat_win32_prefs.inc"
 
 static void append_enhancements(HMENU bar) {
     HMENU scale_menu = CreatePopupMenu();
@@ -973,6 +1008,8 @@ static void append_enhancements(HMENU bar) {
     else if (scale == 4) CheckMenuRadioItem(scale_menu, ID_UI_SCALE_2X, ID_UI_SCALE_5X, ID_UI_SCALE_4X, MF_BYCOMMAND);
     else if (scale == 5) CheckMenuRadioItem(scale_menu, ID_UI_SCALE_2X, ID_UI_SCALE_5X, ID_UI_SCALE_5X, MF_BYCOMMAND);
     HMENU enh = CreatePopupMenu();
+    AppendMenuW(enh, MF_STRING, ID_PREFERENCES, L"&Preferences...\tF10");
+    AppendMenuW(enh, MF_SEPARATOR, 0, NULL);
     AppendMenuW(enh, MF_POPUP, (UINT_PTR)scale_menu, L"UI &Scale");
     AppendMenuW(bar, MF_POPUP, (UINT_PTR)enh, L"&Enhancements");
 }
@@ -1020,37 +1057,16 @@ static void rebuild_menubar(void) {
 
 static void host_settings_path(char *out, int n) { snprintf(out, n, "%s\\settings.ini", data_dir); }
 
-static int load_saved_ui_scale(void) {
-    char path[MAX_PATH];
-    host_settings_path(path, sizeof path);
-    FILE *f = fopen(path, "r");
-    if (!f) return 0;
-    char line[128];
-    int saved = 0;
-    while (fgets(line, sizeof line, f)) {
-        int v = 0;
-        if (sscanf(line, "ui_scale=%d", &v) == 1 && v >= 2 && v <= 5) saved = v;
-    }
-    fclose(f);
-    return saved;
+static int automatic_scale(void) {
+    RECT room;
+    if (!SystemParametersInfoW(SPI_GETWORKAREA, 0, &room, 0)) return LEAST_MENU_SCALE;
+    return scale_to_fit(room.right - room.left, room.bottom - room.top, screen_fixed, screen_w, screen_h);
 }
 
-static void save_ui_scale(int s) {
-    char path[MAX_PATH];
-    host_settings_path(path, sizeof path);
-    FILE *f = fopen(path, "w");
-    if (!f) return;
-    fprintf(f, "ui_scale=%d\n", s);
-    fclose(f);
-}
-
-void plat_set_ui_scale(int s) {
-    if (s < 2 || s > 5) return;
-    int changed = s != scale;
-    scale = s;
-    save_ui_scale(s);
+static void window_scale_changed(int chosen) {
+    if (plat_headless) return;
+    scale = chosen > 0 ? chosen : automatic_scale();
     menu_dirty = 1;
-    if (plat_headless || !changed) return;
     syncing++;
     for (int i = 0; i < MAXHOST; i++) {
         HostWin *hw = &hosts[i];
@@ -1061,11 +1077,25 @@ void plat_set_ui_scale(int s) {
     syncing--;
 }
 
+void plat_set_ui_scale(int s) {
+    if (s < LEAST_MENU_SCALE || s > MOST_MENU_SCALE) return;
+    if (setting_is_known("video.window_scale")) {
+        setting_set("video.window_scale", s);
+        settings_save_if_changed();
+    }
+    scale = s;
+    menu_dirty = 1;
+}
+
 static int run_menu_command(UINT id) {
     if (id == ID_UI_SCALE_2X) { plat_set_ui_scale(2); return 1; }
     if (id == ID_UI_SCALE_3X) { plat_set_ui_scale(3); return 1; }
     if (id == ID_UI_SCALE_4X) { plat_set_ui_scale(4); return 1; }
     if (id == ID_UI_SCALE_5X) { plat_set_ui_scale(5); return 1; }
+    if (id == ID_PREFERENCES) {
+        prefs_wanted = !plat_headless;
+        return 1;
+    }
     if (id >= 0x100) {
         plat_post_mouse_down((Point){0, 0}, 0, inMenuBar, ((uint32_t)(id >> 8) << 16) | (uint32_t)(id & 0xFF));
         return 1;
@@ -1152,6 +1182,7 @@ static void host_mac_to_screen(const HostWin *hw, int h, int v, int *x, int *y) 
 }
 
 void plat_use_touch_screen(int width, int height) { rt_warn_once("touch", "--touch %dx%d needs the SDL host on Linux or Android", width, height); }
+void plat_use_stage(int width, int height) { rt_warn_once("stage", "--stage %dx%d needs the SDL host", width, height); }
 void plat_text_field(uint32_t win, const Rect *global_field) {
     (void)win;
     (void)global_field;
@@ -1280,6 +1311,9 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_ACTIVATE:
         if (hw && !syncing && LOWORD(wp) != WA_INACTIVE) wm_host_activated(hw->macw);
         break;
+    case WM_ACTIVATEAPP:
+        sound_host_focus(wp != FALSE);
+        break;
     case WM_MOVE:
         if (hw && !syncing && !IsIconic(h)) host_moved(hw);
         break;
@@ -1328,6 +1362,10 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_KEYDOWN:
     case WM_SYSKEYDOWN: {
         int vk = (int)wp;
+        if (vk == VK_F10 && rt_game.enhancements_menu) {
+            prefs_wanted = 1;
+            return 0;
+        }
         int mk = mac_keycode(vk);
         set_key(mk, 1);
         int repeat = (lp & (1 << 30)) != 0;
@@ -1363,7 +1401,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_SETCURSOR:
         if (LOWORD(lp) == HTCLIENT) {
-            SetCursor(LoadCursor(NULL, IDC_ARROW));
+            SetCursor(pointer_handle());
             return TRUE;
         }
         break;
@@ -1406,11 +1444,21 @@ void plat_init(bool headless, int sc) {
         strncat(data_dir, rt_game.data_dir, MAX_PATH - strlen(data_dir) - 1);
     }
     CreateDirectoryA(data_dir, NULL);
-    if (sc < 1) {
-        int saved = load_saved_ui_scale();
-        if (saved) scale = saved;
+    if (!headless) {
+        char path[MAX_PATH + 16];
+        SetProcessDPIAware();
+        host_settings_path(path, sizeof path);
+        settings_load(path);
+        atexit(settings_save_if_changed);
+        register_window_scale(sc >= 1 && sc <= MOST_MENU_SCALE ? sc : 0, window_scale_changed);
+        register_frame_cap();
+        int chosen = setting_value("video.window_scale");
+        if (sc < 1) scale = chosen > 0 ? chosen : automatic_scale();
     }
-    if (!headless) SetProcessDPIAware();
+    sound_register_settings();
+    pointer_register_settings();
+    program_prefs_register();
+    if (rt_game.accent) ui_theme_set_accent(rt_game.accent);
     choose_screen_size();
     mouse.h = (int16_t)(SCREEN_W / 2);
     mouse.v = (int16_t)(SCREEN_H / 2);
@@ -1433,6 +1481,7 @@ void plat_init(bool headless, int sc) {
 }
 
 void plat_shutdown(void) {
+    settings_save_if_changed();
     for (int i = 0; i < MAXHOST; i++)
         if (hosts[i].hwnd) plat_win_destroy(i + 1);
     main_id = 0;
@@ -1509,8 +1558,14 @@ int plat_win_read_pixel(int id, int x, int y, uint32_t *rgb) {
 #endif
 }
 
+static DWORD frame_gap_ms(void) {
+    enum { REFRESH_MS = 15 };
+    int cap = setting_is_known("video.frame_cap") ? frame_cap_rates[setting_value("video.frame_cap")] : 0;
+    return cap && 1000 / cap > REFRESH_MS ? (DWORD)(1000 / cap) : REFRESH_MS;
+}
+
 void plat_maybe_present(void) {
-    if (!plat_headless && GetTickCount() - last_present_ms >= 15) plat_present();
+    if (!plat_headless && GetTickCount() - last_present_ms >= frame_gap_ms()) plat_present();
 }
 
 static double poll_ms = 1.0;
@@ -1537,11 +1592,13 @@ void plat_pump(int wait_ms) {
         if (ev.type == SDL_WINDOWEVENT && (ev.window.event == SDL_WINDOWEVENT_SIZE_CHANGED || ev.window.event == SDL_WINDOWEVENT_RESIZED)) {
             SDL_Window *w = SDL_GetWindowFromID(ev.window.windowID);
             for (int i = 0; w && i < MAXHOST; i++)
-                if (hosts[i].window == w) hosts[i].dirty = 1;
+                if (hosts[i].window == w) hosts[i].dirty = hosts[i].exposed = 1;
         }
     }
 #endif
+    show_pointer();
     script_tick();
+    if (prefs_wanted) prefs_show();
 }
 
 void plat_beep(void) {
@@ -1829,6 +1886,16 @@ void script_tick(void) {
             rt_trace_traps = x;
         } else if (sscanf(l, "menucmd %d", &x) == 1) {
             if (!run_menu_command((UINT)x)) rt_fatal("unknown native menu command: %s", l);
+        } else if (!strcmp(l, "preferences open")) {
+            prefs_wanted = !plat_headless;
+            script_wait_until = now_ms() + 1000.0 / 60.0;
+        } else if (!strcmp(l, "preferences close")) {
+            if (prefs_is_open()) prefs_close();
+        } else if (sscanf(l, "setting %255s %d", arg, &x) == 2) {
+            if (!setting_is_known(arg)) rt_fatal("script: no setting %s", arg);
+            setting_set(arg, x);
+        } else if (!strncmp(l, "hostshot ", 9)) {
+            rt_fatal("script: hostshot needs the SDL host");
         } else if (!strcmp(l, "wmclose")) {
             if (!plat_headless && main_hwnd()) SendMessageW(main_hwnd(), WM_CLOSE, 0, 0);
         } else if (sscanf(l, "scale %d", &x) == 1) {

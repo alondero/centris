@@ -22,6 +22,7 @@
 enum { inDesk = 0, inMenuBar = 1, inSysWindow = 2, inContent = 3, inDrag = 4, inGrow = 5,
        inGoAway = 6, inZoomIn = 7, inZoomOut = 8 };
 
+extern uint32_t wm_drawings;
 uint32_t wm_front(void);
 uint32_t wm_main_window(void);
 int wm_is_window(uint32_t w);

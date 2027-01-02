@@ -465,8 +465,23 @@ static int touch_consumes(SDL_Event *ev) {
 
 static void type_unanswered_chord(Uint32 now);
 
+static void desk_scale_event(SDL_Event *ev);
+static int desk_shortcut(const SDL_Event *ev);
+
+static int poll_desktop_event(SDL_Event *ev) {
+    while (SDL_PollEvent(ev)) {
+        if (desk_shortcut(ev)) continue;
+        if (!stage.window) return 1;
+        desk_scale_event(ev);
+        if (ev->type == SDL_MOUSEBUTTONDOWN && ev->button.button == SDL_BUTTON_LEFT) pointer_held = 1;
+        if (ev->type == SDL_MOUSEBUTTONUP && ev->button.button == SDL_BUTTON_LEFT) pointer_held = 0;
+        return 1;
+    }
+    return 0;
+}
+
 static int host_poll_event(SDL_Event *ev) {
-    if (!stage.window) return SDL_PollEvent(ev);
+    if (!stage.window || desk_open) return poll_desktop_event(ev);
     for (;;) {
         touch_timers(SDL_GetTicks());
         if (!take_made_event(ev)) {
@@ -483,7 +498,10 @@ static int host_poll_event(SDL_Event *ev) {
 }
 
 static int host_wait_event(SDL_Event *ev, int wait_ms) {
-    if (!stage.window) return SDL_WaitEventTimeout(ev, wait_ms);
+    if (!stage.window || desk_open) {
+        if (poll_desktop_event(ev)) return 1;
+        return wait_ms > 0 && SDL_WaitEventTimeout(NULL, wait_ms) && poll_desktop_event(ev);
+    }
     Uint32 started = SDL_GetTicks();
     for (;;) {
         if (host_poll_event(ev)) return 1;

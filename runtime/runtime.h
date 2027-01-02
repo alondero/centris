@@ -24,6 +24,11 @@ typedef struct {
 } RtCursor;
 typedef enum { DOCK_LEFT, DOCK_RIGHT, DOCK_FILL } DockEdge;
 typedef struct { const char *title; DockEdge edge; } RtDock;
+enum { PREFERENCE_HAS_NO_DEFAULT = -1 };
+typedef struct {
+    const char *key, *menu, *item, *label, *hint;
+    int standard;
+} RtPreference;
 
 extern const FuncEntry rt_functions[];
 extern const int rt_function_count;
@@ -89,6 +94,8 @@ typedef struct RtGame {
     uint32_t accent;
     const RtDock *docks;
     int dock_count;
+    const RtPreference *preferences;
+    int preference_count;
     const RtCursor *cursors;
     int cursor_count;
     const RtIcon *icons;
@@ -482,6 +489,7 @@ void plat_menu_changed(void);
 /* native popup menu at global top-left where; returns the item, 0 for none, -1 when headless */
 int plat_popup_menu(uint32_t menu, Rect control, int cur);
 void plat_use_touch_screen(int width, int height);
+void plat_use_stage(int width, int height);
 void plat_text_field(uint32_t win, const Rect *global_field);
 
 void wm_host_moved(uint32_t w, int h, int v);
@@ -499,6 +507,7 @@ int menu_bar_count(void);
 uint32_t menu_bar_get(int index);
 int16_t menu_get_id(uint32_t m);
 void menu_get_title(uint32_t m, char *out, int max);
+uint32_t menu_by_title(const char *title);
 int menu_count_items(uint32_t m);
 void menu_item_text(uint32_t m, int item, char *out, int max);
 void menu_item_state(uint32_t m, int item, MenuItemState *out);
@@ -533,6 +542,8 @@ void ticks_update(void);
 /* A NumVersion: major, minor and fix, stage, release. This is 3.0, final. */
 #define SOUND_VERSION 0x03008000u
 void sound_idle(void);
+void sound_register_settings(void);
+void sound_host_focus(bool focused);
 uint8_t *file_contents(int16_t ref, uint32_t *size);
 
 void tm_install(uint32_t task);

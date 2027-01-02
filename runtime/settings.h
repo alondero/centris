@@ -6,7 +6,8 @@ typedef enum { SETTING_TOGGLE, SETTING_CHOICE, SETTING_SLIDER, SETTING_HIDDEN } 
 
 enum { SETTING_KEY_MAX = 64 };
 
-typedef struct {
+typedef struct Setting Setting;
+struct Setting {
     const char *key;
     SettingsPage page;
     SettingKind kind;
@@ -16,16 +17,21 @@ typedef struct {
     const char *unit;
     bool next_start;
     void (*changed)(int value);
-} Setting;
+    bool (*available)(const Setting *setting);
+    bool kept_by_program, no_standard;
+};
 
 void settings_register(const Setting *setting);
 int settings_count(void);
 const Setting *settings_at(int index);
 int setting_value(const char *key);
 int setting_started_with(const char *key);
+int setting_stored(const char *key, int otherwise);
 bool setting_set(const char *key, int value);
 bool setting_is_known(const char *key);
 void settings_reset_page(SettingsPage page);
+bool setting_available(const Setting *setting);
+void setting_follow(const char *key, int value);
 
 void settings_load(const char *path);
 bool settings_save(void);

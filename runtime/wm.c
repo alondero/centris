@@ -321,6 +321,7 @@ void wm_overlay_show(const Surface *s) {
 void wm_overlay_hide(void) { overlay_active = 0; }
 
 void wm_overlay_dirty(void) {
+    wm_drawings++;
     for (int i = 0; i < nwins; i++)
         if (wins[i].host && !wins[i].background && RD8(wins[i].w + W_VISIBLE)) plat_win_dirty(wins[i].host);
 }
@@ -589,6 +590,7 @@ void wm_display_page_changed(void) {
 }
 
 void wm_palette_changed(void) {
+    wm_drawings++;
     for (int i = 0; i < nwins; i++)
         if (wins[i].host && !wins[i].background) plat_win_dirty(wins[i].host);
     plat_maybe_present();
@@ -637,7 +639,10 @@ static uint32_t native_front(void) {
 
 uint32_t wm_main_window(void) { return main_win; }
 
+uint32_t wm_drawings;
+
 void wm_note_draw(uint32_t port) {
+    wm_drawings++;
     WinInfo *wi = info(port);
     if (wi && wi->host) plat_win_dirty(wi->host);
 }
@@ -664,6 +669,7 @@ int wm_screen_written(void) {
         shown_size = size;
     }
     memcpy(shown, mem + page, size);
+    wm_drawings++;
     return 1;
 }
 

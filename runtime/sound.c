@@ -7,6 +7,7 @@
 #include <SDL.h>
 #endif
 #include "sound_format.h"
+#include "settings.h"
 
 enum { nullCmd = 0, quietCmd = 3, flushCmd = 4, callBackCmd = 13, soundCmd = 80, bufferCmd = 81 };
 
@@ -39,6 +40,7 @@ typedef struct {
     WaveChunk *chunks;
 #endif
     uint8_t *pcm;
+    uint32_t pcm_bytes;
     int playing;
     bool from_file, paused;
     uint32_t file_completion, ticks_left;
@@ -79,6 +81,60 @@ static int same_format(WaveFormat a, WaveFormat b) {
     return a.rate == b.rate && a.channels == b.channels && a.bits == b.bits;
 }
 
+enum { FULL_VOLUME = 100 };
+static bool host_unfocused;
+
+static int host_volume(void) {
+    if (!setting_is_known("audio.volume")) return FULL_VOLUME;
+    return host_unfocused && setting_value("audio.mute_in_background") ? 0 : setting_value("audio.volume");
+}
+
+static void apply_host_volume(int unused);
+
+void sound_register_settings(void) {
+    settings_register(&(Setting){.key = "audio.volume", .page = SETTINGS_AUDIO, .kind = SETTING_SLIDER, .label = "Volume",
+                                 .hint = "On top of the system volume", .fallback = FULL_VOLUME, .most = FULL_VOLUME, .step = 5,
+                                 .unit = "%", .changed = apply_host_volume});
+    settings_register(&(Setting){.key = "audio.mute_in_background", .page = SETTINGS_AUDIO, .kind = SETTING_TOGGLE,
+                                 .label = "Mute in the background", .hint = "Silence while another program is in front",
+                                 .changed = apply_host_volume});
+}
+
+void sound_host_focus(bool focused) {
+    if (host_unfocused == !focused) return;
+    host_unfocused = !focused;
+    apply_host_volume(0);
+}
+
+#ifndef _WIN32
+static uint8_t *at_host_volume(const uint8_t *samples, uint32_t bytes, int bits) {
+    enum { SILENT_BYTE = 128 };
+    uint8_t *out = (uint8_t *)malloc(bytes ? bytes : 1);
+    int volume = host_volume();
+    if (!out) return NULL;
+    if (volume == FULL_VOLUME) {
+        memcpy(out, samples, bytes);
+    } else if (bits == 8) {
+        for (uint32_t i = 0; i < bytes; i++) out[i] = (uint8_t)(SILENT_BYTE + (samples[i] - SILENT_BYTE) * volume / FULL_VOLUME);
+    } else {
+        for (uint32_t i = 0; i + 1 < bytes; i += 2) {
+            int16_t sample;
+            memcpy(&sample, samples + i, sizeof sample);
+            sample = (int16_t)(sample * volume / FULL_VOLUME);
+            memcpy(out + i, &sample, sizeof sample);
+        }
+    }
+    return out;
+}
+
+static int queue_at_host_volume(SDL_AudioDeviceID dev, const uint8_t *samples, uint32_t bytes, int bits) {
+    uint8_t *out = at_host_volume(samples, bytes, bits);
+    int failed = !out || SDL_QueueAudio(dev, out, bytes) != 0;
+    free(out);
+    return !failed;
+}
+#endif
+
 static int acquire_wave_device(WaveFormat format) {
     int empty = -1, reusable = -1;
     for (int i = 0; i < MAXWAVEDEV; i++) {
@@ -98,6 +154,8 @@ static int acquire_wave_device(WaveFormat format) {
     WAVEFORMATEX fmt = {WAVE_FORMAT_PCM, (WORD)format.channels, format.rate, format.rate * frame_bytes(format),
                         (WORD)frame_bytes(format), (WORD)format.bits, 0};
     if (waveOutOpen(&wave_devs[slot].wo, WAVE_MAPPER, &fmt, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR) return -1;
+    DWORD each = (DWORD)(host_volume() * 0xFFFF / FULL_VOLUME);
+    waveOutSetVolume(wave_devs[slot].wo, each << 16 | each);
 #else
     if (wave_devs[slot].dev) SDL_CloseAudioDevice(wave_devs[slot].dev);
     wave_devs[slot].dev = 0;
@@ -125,6 +183,26 @@ static Chan *chan_of(uint32_t p) {
     return NULL;
 }
 
+static void apply_host_volume(int unused) {
+#ifdef _WIN32
+    DWORD each = (DWORD)(host_volume() * 0xFFFF / FULL_VOLUME);
+    for (int i = 0; i < MAXWAVEDEV; i++)
+        if (wave_open(&wave_devs[i])) waveOutSetVolume(wave_devs[i].wo, each << 16 | each);
+#else
+    for (int i = 0; i < MAXCHAN; i++) {
+        Chan *c = &chans[i];
+        if (!c->playing || c->dev < 0 || !c->pcm || !c->pcm_bytes) continue;
+        WaveDevice *wd = &wave_devs[c->dev];
+        SDL_LockAudioDevice(wd->dev);
+        uint32_t left = SDL_GetQueuedAudioSize(wd->dev);
+        SDL_ClearQueuedAudio(wd->dev);
+        SDL_UnlockAudioDevice(wd->dev);
+        left -= left % frame_bytes(wd->format);
+        if (left <= c->pcm_bytes) queue_at_host_volume(wd->dev, c->pcm + c->pcm_bytes - left, left, wd->format.bits);
+    }
+#endif
+}
+
 static void stop(Chan *c) {
     if (c->dev >= 0) {
         WaveDevice *wd = &wave_devs[c->dev];
@@ -148,6 +226,7 @@ static void stop(Chan *c) {
     }
     free(c->pcm);
     c->pcm = NULL;
+    c->pcm_bytes = 0;
     c->playing = 0;
     c->paused = false;
     c->dbl = 0;
@@ -245,7 +324,8 @@ static void play(Chan *c, const SampledSound *sound) {
     rt_lag("snd write after");
 #else
     WaveDevice *wd = &wave_devs[c->dev];
-    if (SDL_QueueAudio(wd->dev, c->pcm, (Uint32)bytes) != 0) {
+    c->pcm_bytes = bytes;
+    if (!queue_at_host_volume(wd->dev, c->pcm, bytes, wd->format.bits)) {
         SDL_ClearQueuedAudio(wd->dev);
         SDL_CloseAudioDevice(wd->dev);
         wd->dev = 0;
@@ -337,7 +417,7 @@ static void dbl_play(Chan *c, uint32_t buf, uint32_t frames) {
     while (*tail) tail = &(*tail)->next;
     *tail = k;
 #else
-    SDL_QueueAudio(wave_devs[c->dev].dev, out, bytes);
+    queue_at_host_volume(wave_devs[c->dev].dev, out, bytes, c->dbl_format.bits);
     free(out);
 #endif
 }

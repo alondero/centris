@@ -103,6 +103,11 @@ static void pump_frames(int count) {
     for (int i = 0; i < count; i++) plat_pump(0);
 }
 
+static void repaint(HWND hwnd) {
+    InvalidateRect(hwnd, NULL, FALSE);
+    UpdateWindow(hwnd);
+}
+
 static void clear_capture(void) {
     nfill = 0;
     nstretch = 0;
@@ -160,6 +165,18 @@ int main(void) {
     clear_capture();
     plat_win_dirty(id);
     plat_present();
+    CHECK_EQ(nstretch, 0);
+    CHECK_EQ(nfill, 0);
+
+    mem[pixels + (7 * 100 + 30) * 4 + 1] = 0xFF;
+    clear_capture();
+    repaint(hwnd);
+    CHECK_EQ(nstretch, 1);
+    CHECK_EQ(nfill, 0);
+    if (nstretch > 0) CHECK_EQ(rect_area(stretch_calls[0]), 2 * 2);
+
+    clear_capture();
+    repaint(hwnd);
     RECT client = {0};
     if (hwnd) CHECK(GetClientRect(hwnd, &client));
     CHECK_EQ(nstretch, 1);

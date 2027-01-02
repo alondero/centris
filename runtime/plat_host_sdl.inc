@@ -3,6 +3,13 @@
 #include "wm.h"
 #include "pixels.h"
 #include "display.h"
+#include <math.h>
+#include "settings.h"
+#include "window_scale.h"
+#include "prefs.h"
+#include "program_prefs.h"
+#include "damage.h"
+#include "cursor.h"
 #ifdef _WIN32
 #include "plat_os_win32.inc"
 #else
@@ -15,7 +22,7 @@ static int desk_x, desk_y, desk_w, desk_h;
 static int screen_x, screen_y;   /* desktop pixels where Mac global (0, 0) lands */
 static double virtual_ms, boot_ms;
 static double host_t0_ms;
-static uint32_t last_present_ms;
+static uint32_t last_present_ms, frame_cost_ms;
 static Point mouse;
 static int button;
 static uint8_t keymap[16];
@@ -316,7 +323,11 @@ typedef struct {
     int texw, texh;
     uint32_t *conv;
     int conv_cap;
-    int dirty;
+    Damage damage;
+    SDL_Texture *sharp, *drawn;
+    int sharp_w, sharp_h, sharp_stale;
+    int bar_looks;
+    int dirty, redo, exposed;
     int borderless;
     int enabled, visible;
     int pending_grow, pending_grow_w, pending_grow_h;
@@ -324,7 +335,7 @@ typedef struct {
     int redraws;                  /* presents to repeat although nothing changed */
     SDL_Texture *caption;
     char caption_title[256];
-    int caption_w, caption_active;
+    int caption_w, caption_h, caption_active;
     int frame_pending;
     uint32_t shown_ms;
     int transient_for, restacked;
@@ -336,6 +347,7 @@ static HostWin stage;
 static int main_id;
 static int active_id;
 static int syncing;
+static int desk_open;
 enum { RESTACK_SETTLE_MS = 500 };
 
 static HostWin *host(int id) { return id > 0 && id <= MAXHOST && hosts[id - 1].window ? &hosts[id - 1] : NULL; }
@@ -380,19 +392,44 @@ static int menu_dirty = 1;
 
 void plat_menu_changed(void) { menu_dirty = 1; }
 
+typedef enum { ENHANCE_NOTHING, ENHANCE_PREFERENCES, ENHANCE_FULLSCREEN, ENHANCE_SCALE } EnhancementAction;
+typedef struct {
+    EnhancementAction action;
+    int scale, checked;
+    char label[32];
+} Enhancement;
+
+static int enhancement_count(void) { return desk_open ? 2 : stage.window ? 1 : 2 + MOST_MENU_SCALE - LEAST_MENU_SCALE + 1; }
+
+static Enhancement enhancement_at(int index) {
+    Enhancement e = {ENHANCE_NOTHING, 0, 0, ""};
+    if (index == 0) {
+        e.action = ENHANCE_PREFERENCES;
+        snprintf(e.label, sizeof e.label, "Preferences\xC9");
+    } else if (desk_open) {
+        e.action = ENHANCE_FULLSCREEN;
+        e.checked = setting_value("video.fullscreen");
+        snprintf(e.label, sizeof e.label, "Full Screen");
+    } else if (index > 1) {
+        e.action = ENHANCE_SCALE;
+        e.scale = LEAST_MENU_SCALE + index - 2;
+        e.checked = scale == e.scale;
+        snprintf(e.label, sizeof e.label, "%dx", e.scale);
+    }
+    return e;
+}
+
 static void build_menu_list(uint32_t m, int enhancements, int cur, MenuList *out) {
     memset(out, 0, sizeof *out);
     if (enhancements) {
-        out->n = 4;
-        snprintf(out->text[0], sizeof out->text[0], "2x");
-        snprintf(out->text[1], sizeof out->text[1], "3x");
-        snprintf(out->text[2], sizeof out->text[2], "4x");
-        snprintf(out->text[3], sizeof out->text[3], "5x");
-        out->enabled[0] = out->enabled[1] = out->enabled[2] = out->enabled[3] = 1;
-        out->checked[0] = scale == 2;
-        out->checked[1] = scale == 3;
-        out->checked[2] = scale == 4;
-        out->checked[3] = scale == 5;
+        out->n = enhancement_count();
+        for (int i = 0; i < out->n; i++) {
+            Enhancement e = enhancement_at(i);
+            snprintf(out->text[i], sizeof out->text[i], "%s", e.label);
+            out->enabled[i] = e.action != ENHANCE_NOTHING;
+            out->separator[i] = e.action == ENHANCE_NOTHING;
+            out->checked[i] = e.checked;
+        }
         return;
     }
     int n = menu_count_items(m);
@@ -410,17 +447,24 @@ static void build_menu_list(uint32_t m, int enhancements, int cur, MenuList *out
     out->n = n;
 }
 
-enum { MENU_ROW = 16, MENU_TOUCH_ROW = 26 };
+enum { MENU_ROW = 16, MENU_TOUCH_ROW = 26, MENU_PAD = 4 };
+static int desk_themed(void);
+static int desk_menu_row(const MenuList *ml);
+static int desk_menu_width(const MenuList *ml);
+static int desk_text_width(const char *mac_text);
 
 static int menu_row_height(const MenuList *ml) {
-    if (!stage.window || ml->n <= 0) return MENU_ROW;
+    if (desk_themed()) return desk_menu_row(ml);
+    if (!stage.window || desk_open || ml->n <= 0) return MENU_ROW;
     int fit = (stage.ph - 2) / ml->n;
     return fit < MENU_ROW ? MENU_ROW : fit > MENU_TOUCH_ROW ? MENU_TOUCH_ROW : fit;
 }
 
-static int menu_list_height(const MenuList *ml) { return ml->n * menu_row_height(ml) + 2; }
+static int menu_edge(void) { return desk_themed() ? MENU_PAD : 1; }
+static int menu_list_height(const MenuList *ml) { return ml->n * menu_row_height(ml) + 2 * menu_edge(); }
 
 static int menu_list_width(const MenuList *ml) {
+    if (desk_themed()) return desk_menu_width(ml);
     int w = 60;
     for (int i = 0; i < ml->n; i++) {
         if (ml->separator[i]) continue;
@@ -432,8 +476,11 @@ static int menu_list_width(const MenuList *ml) {
     return w;
 }
 
+static int bar_serial;
+
 static void rebuild_menubar(void) {
     menu_dirty = 0;
+    bar_serial++;
     nbar_entries = 0;
     int n = menu_bar_count();
     for (int pass = 0; pass < 2; pass++) {
@@ -470,7 +517,7 @@ static void rebuild_menubar(void) {
     int x = 8;
     for (int i = 0; i < nbar_entries; i++) {
         BarEntry *e = &bar_entries[i];
-        e->w = text_width(0, 12, 0, (const uint8_t *)e->label, e->len) + 16;
+        e->w = (desk_themed() ? desk_text_width(e->label) : text_width(0, 12, 0, (const uint8_t *)e->label, e->len)) + 16;
         e->x = x;
         x += e->w;
     }
@@ -626,14 +673,33 @@ static int floor_d(double v) {
 }
 
 typedef struct MenuTrack MenuTrack;
+struct MenuTrack {
+    HostWin *hw;
+    const MenuList *ml;
+    int bar_idx;      /* menu bar entry index, or -1 for a control pop-up */
+    int list_x, list_y;
+    int list_w, list_h;
+    int bar;          /* MBAR_H for the main window, 0 otherwise */
+    int offx, offy;   /* destination of the texture in window pixels */
+    double sx, sy;    /* window pixels per texture pixel */
+    int submenus;     /* a hierarchical item is reported as soon as the pointer is on it */
+    int open;         /* the item whose submenu is showing, or 0 */
+    struct MenuTrack *parent; /* the list this submenu was opened from, or NULL */
+};
+typedef enum { TEXTURE_FAILED, TEXTURE_SAME, TEXTURE_CHANGED } TextureUpdate;
 static void stage_layout(void);
 static int stage_first_row(void);
-static int refresh_window_texture(HostWin *hw, int bar);
+static TextureUpdate refresh_window_texture(HostWin *hw, int bar);
+static void note_window_focus(const SDL_Event *ev);
+static void save_hostshot(SDL_Renderer *renderer);
+static void show_system_pointer(void);
+static char hostshot_path[RT_PATH_MAX];
 static void request_close(HostWin *hw);
 static void menu_bar_track(HostWin *hw, int entry_idx, int start_px, int start_py);
 static void update_mouse_for(HostWin *hw, int px, int py);
 #include "plat_touch.inc"
 #include "plat_stage.inc"
+#include "plat_desk.inc"
 
 static int window_metrics(const HostWin *hw, WindowMetrics *m) {
     if (!hw->window || hw->pw <= 0 || hw->ph <= 0) return 0;
@@ -655,40 +721,77 @@ static int window_metrics(const HostWin *hw, WindowMetrics *m) {
     return m->sx > 0 && m->sy > 0;
 }
 
-static int refresh_window_texture(HostWin *hw, int bar) {
-    if (!hw->pixels) return 0;
-    int tw = hw->pw, th = hw->ph + bar;
-    if (!ensure_texture(hw, tw, th)) return 0;
+static int upload_damage(HostWin *hw, int bar, const uint8_t *pixels, int row_bytes, int depth) {
+    Rect bands[DAMAGE_BANDS];
+    int n = damage_take(&hw->damage, pixels, row_bytes, hw->pw, hw->ph, depth, hw->ctab, bands);
+    for (int i = 0; i < n; i++) {
+        SDL_Rect part = {bands[i].left, bands[i].top + bar, bands[i].right - bands[i].left, bands[i].bottom - bands[i].top};
+        damage_decode(pixels, row_bytes, depth, hw->ctab, bands[i], hw->conv);
+        SDL_UpdateTexture(hw->texture, &part, hw->conv, part.w * 4);
+    }
+    return n;
+}
+
+static int upload_bar(HostWin *hw) {
+    int looks = bar_serial << 8 | (highlight_bar + 1);
+    if (hw->bar_looks == looks) return 0;
+    hw->bar_looks = looks;
+    SDL_Rect part = {0, 0, hw->pw, MBAR_H};
+    draw_bar_pixels(hw->conv, hw->pw);
+    SDL_UpdateTexture(hw->texture, &part, hw->conv, hw->pw * 4);
+    return 1;
+}
+
+static TextureUpdate refresh_window_texture(HostWin *hw, int bar) {
+    if (!hw->pixels) return TEXTURE_FAILED;
+    int tw = hw->pw, th = hw->ph + bar, kept = hw->texture && hw->texw == tw && hw->texh == th;
+    if (!ensure_texture(hw, tw, th)) return TEXTURE_FAILED;
+    if (!kept || hw->redo) {
+        damage_forget(&hw->damage);
+        hw->bar_looks = 0;
+    }
+    hw->redo = 0;
     int n = tw * th;
     if (n > hw->conv_cap) {
         free(hw->conv);
         hw->conv = (uint32_t *)malloc(sizeof(uint32_t) * (size_t)n);
         if (!hw->conv) {
             hw->conv_cap = 0;
-            return 0;
+            return TEXTURE_FAILED;
         }
         hw->conv_cap = n;
     }
     int depth = hw->depth ? hw->depth : 32;
     int row_bytes = 0;
     const uint8_t *pixels = host_pixel_base(hw, depth, &row_bytes);
-    if (!pixels) return 0;
+    if (!pixels) return TEXTURE_FAILED;
+    if (!wm_overlay_active()) {
+        int changed = upload_damage(hw, bar, pixels, row_bytes, depth);
+        if (bar) changed |= upload_bar(hw);
+        hw->sharp_stale |= changed != 0;
+        return changed ? TEXTURE_CHANGED : TEXTURE_SAME;
+    }
+    hw->redo = hw->sharp_stale = 1;
     if (bar) draw_bar_pixels(hw->conv, hw->pw);
     uint32_t *dst = hw->conv + (size_t)bar * (size_t)hw->pw;
     qd_decode_rows(depth, hw->ctab, pixels, row_bytes, hw->pw, hw->ph, dst);
-    if (wm_overlay_active()) {
-        for (int y = 0; y < hw->ph; y++) {
-            uint32_t *row = dst + (size_t)y * (size_t)hw->pw;
-            for (int x = 0; x < hw->pw; x++) {
-                uint32_t rgb = row[x];
-                if (wm_overlay_pixel(hw->content.left + x, hw->content.top + y, &rgb)) row[x] = rgb;
-            }
+    for (int y = 0; y < hw->ph; y++) {
+        uint32_t *row = dst + (size_t)y * (size_t)hw->pw;
+        for (int x = 0; x < hw->pw; x++) {
+            uint32_t rgb = row[x];
+            if (wm_overlay_pixel(hw->content.left + x, hw->content.top + y, &rgb)) row[x] = rgb;
         }
     }
     int count = hw->pw * hw->ph;
     for (int i = 0; i < count; i++) dst[i] |= 0xFF000000u;
     SDL_UpdateTexture(hw->texture, NULL, hw->conv, tw * 4);
-    return 1;
+    return TEXTURE_CHANGED;
+}
+
+static TextureUpdate refresh_window(HostWin *hw, WindowMetrics *m) {
+    if (!hw->renderer || !hw->pixels || hw->pw <= 0 || hw->ph <= 0) return TEXTURE_FAILED;
+    if (menu_dirty) rebuild_menubar();
+    return window_metrics(hw, m) ? refresh_window_texture(hw, m->bar) : TEXTURE_FAILED;
 }
 
 static void draw_window_base(HostWin *hw) {
@@ -696,10 +799,8 @@ static void draw_window_base(HostWin *hw) {
         draw_stage();
         return;
     }
-    if (!hw->renderer || !hw->pixels || hw->pw <= 0 || hw->ph <= 0) return;
-    if (menu_dirty) rebuild_menubar();
     WindowMetrics m;
-    if (!window_metrics(hw, &m) || !refresh_window_texture(hw, m.bar)) return;
+    if (refresh_window(hw, &m) == TEXTURE_FAILED) return;
     int cw = 0, ch = 0;
     SDL_GetWindowSize(hw->window, &cw, &ch);
     int dx = m.offx, dy = m.offy, dw = m.dw, dh = m.dh;
@@ -724,15 +825,22 @@ static void draw_window_base(HostWin *hw) {
 }
 
 static void present_window(HostWin *hw) {
+    WindowMetrics m;
     if (!hw->renderer || !hw->pixels) return;
+    if (refresh_window(hw, &m) == TEXTURE_SAME && !hw->exposed && !hw->redraws) {
+        hw->dirty = 0;
+        return;
+    }
+    hw->exposed = 0;
     draw_window_base(hw);
+    save_hostshot(hw->renderer);
     SDL_RenderPresent(hw->renderer);
     hw->dirty = hw->redraws > 0;
     if (hw->redraws > 0) hw->redraws--;
 }
 
 static void redraw_after_resize(HostWin *hw) {
-    hw->dirty = 1;
+    hw->dirty = hw->exposed = 1;
     hw->redraws = stage.window ? 0 : 4;
 }
 
@@ -828,20 +936,6 @@ static void apply_style(HostWin *hw) {
     apply_title(hw);
 }
 
-struct MenuTrack {
-    HostWin *hw;
-    const MenuList *ml;
-    int bar_idx;      /* menu bar entry index, or -1 for a control pop-up */
-    int list_x, list_y;
-    int list_w, list_h;
-    int bar;          /* MBAR_H for the main window, 0 otherwise */
-    int offx, offy;   /* destination of the texture in window pixels */
-    double sx, sy;    /* window pixels per texture pixel */
-    int submenus;     /* a hierarchical item is reported as soon as the pointer is on it */
-    int open;         /* the item whose submenu is showing, or 0 */
-    struct MenuTrack *parent; /* the list this submenu was opened from, or NULL */
-};
-
 static void follow_view(MenuTrack *mt) {
     WindowMetrics m;
     if (!window_metrics(mt->hw, &m)) return;
@@ -870,8 +964,8 @@ static int item_at_window_pixels(const MenuTrack *mt, int mpx, int mpy) {
     window_to_texture_pixels(mt, mpx, mpy, &tx, &ty);
     int cy = ty - mt->bar;
     if (!in_menu_list(mt, mpx, mpy)) return 0;
-    if (cy < mt->list_y + 1) return 0;
-    int row = (cy - (mt->list_y + 1)) / menu_row_height(mt->ml);
+    if (cy < mt->list_y + menu_edge()) return 0;
+    int row = (cy - (mt->list_y + menu_edge())) / menu_row_height(mt->ml);
     if (row < 0 || row >= mt->ml->n) return 0;
     if (mt->ml->separator[row]) return 0;
     return row + 1;
@@ -894,6 +988,10 @@ static const MenuTrack *ancestor_at(const MenuTrack *mt, int mpx, int mpy) {
 
 static void draw_menu_overlay(const MenuTrack *mt, int hover) {
     if (mt->parent) draw_menu_overlay(mt->parent, mt->parent->open);
+    if (desk_themed()) {
+        draw_desk_menu(mt, hover);
+        return;
+    }
     int w = mt->list_w, h = mt->list_h;
     uint32_t *buf = (uint32_t *)malloc(sizeof(uint32_t) * (size_t)w * (size_t)h);
     if (!buf) return;
@@ -914,6 +1012,10 @@ static void draw_menu_overlay(const MenuTrack *mt, int hover) {
 
 static void request_close(HostWin *hw) {
     if (!hw) return;
+    if (hw == &stage) {
+        desk_close_asked();
+        return;
+    }
     if (hw->go_away) {
         plat_post_mouse_down((Point){hw->content.top, hw->content.left}, hw->macw, inGoAway, 0);
         return;
@@ -943,6 +1045,7 @@ static void menu_mouse(const HostWin *hw, Uint32 from, int x, int y, int *mpx, i
 static int show_menu_list(MenuTrack *mt, int *mouse_px, int *mouse_py, int *switch_to) {
     HostWin *hw = mt->hw;
     Uint32 wid = SDL_GetWindowID(hw->window);
+    show_system_pointer();
     int hover = -1, last_hover = -2, last_hover_bar = -2, dirty = 1, first_release = 1;
     int leaving = 0;
     Uint32 left_at = 0;
@@ -974,6 +1077,7 @@ static int show_menu_list(MenuTrack *mt, int *mouse_px, int *mouse_py, int *swit
         if (dirty) {
             draw_window_base(hw);
             draw_menu_overlay(mt, hover);
+            save_hostshot(hw->renderer);
             SDL_RenderPresent(hw->renderer);
             dirty = 0;
         }
@@ -1075,7 +1179,7 @@ static int show_menu_tree(MenuTrack *mt, uint32_t mac, int depth, uint32_t *menu
         int lw = menu_list_width(sub), lh = menu_list_height(sub);
         MenuTrack st = *mt;
         st.ml = sub;
-        st.list_y = mt->list_y + (result - 1) * menu_row_height(mt->ml);
+        st.list_y = mt->list_y + (result - 1) * menu_row_height(mt->ml) + menu_edge() - 1;
         st.list_x = mt->list_x + mt->list_w + lw <= mt->hw->pw ? mt->list_x + mt->list_w : mt->list_x - lw;
         if (st.list_x < 0) st.list_x = 0;
         if (st.list_y + lh > mt->hw->ph) st.list_y = mt->hw->ph - lh;
@@ -1090,6 +1194,12 @@ static int show_menu_tree(MenuTrack *mt, uint32_t mac, int depth, uint32_t *menu
         free(sub);
         if (result != -4) return result;
     }
+}
+
+static void enhance(Enhancement e) {
+    if (e.action == ENHANCE_PREFERENCES) prefs_wanted = 1;
+    if (e.action == ENHANCE_FULLSCREEN) toggle_fullscreen();
+    if (e.action == ENHANCE_SCALE) plat_set_ui_scale(e.scale);
 }
 
 static void menu_bar_track(HostWin *hw, int entry_idx, int start_px, int start_py) {
@@ -1127,10 +1237,7 @@ static void menu_bar_track(HostWin *hw, int entry_idx, int start_px, int start_p
             request_close(hw);
         } else if (result > 0) {
             if (e->special) {
-                if (result == 1) plat_set_ui_scale(2);
-                else if (result == 2) plat_set_ui_scale(3);
-                else if (result == 3) plat_set_ui_scale(4);
-                else if (result == 4) plat_set_ui_scale(5);
+                enhance(enhancement_at(result - 1));
             } else {
                 uint32_t choice = ((uint32_t)(uint16_t)menu_get_id(menu) << 16) | (uint32_t)result;
                 plat_post_mouse_down((Point){0, 0}, 0, inMenuBar, choice);
@@ -1283,7 +1390,7 @@ void plat_win_destroy(int id) {
     syncing++;
     drop_window_textures(hw);
     if (stage.window) {
-        touch_text_field(hw->macw, NULL);
+        if (!desk_open) touch_text_field(hw->macw, NULL);
         stage.dirty = 1;
     } else {
         if (hw->renderer) SDL_DestroyRenderer(hw->renderer);
@@ -1291,6 +1398,7 @@ void plat_win_destroy(int id) {
     }
     syncing--;
     free(hw->conv);
+    damage_free(&hw->damage);
     memset(hw, 0, sizeof *hw);
 }
 
@@ -1338,7 +1446,7 @@ void plat_win_show(int id, int show, int activate) {
         hw->visible = show ? 1 : 0;
         hw->dirty = stage.dirty = 1;
         if (show && activate) active_id = id;
-        if (!show) touch_text_field(hw->macw, NULL);
+        if (!show && !desk_open) touch_text_field(hw->macw, NULL);
         return;
     }
     syncing++;
@@ -1433,7 +1541,7 @@ int plat_win_read_pixel(int id, int x, int y, uint32_t *rgb) {
 }
 
 void plat_text_field(uint32_t win, const Rect *field) {
-    if (stage.window) touch_text_field(win, field);
+    if (stage.window && !desk_open) touch_text_field(win, field);
 }
 
 int plat_popup_menu(uint32_t m, Rect control, int cur) {
@@ -1483,7 +1591,7 @@ int plat_popup_menu(uint32_t m, Rect control, int cur) {
 int plat_win_track_grow(int id, int *width, int *height) {
     HostWin *hw = host(id);
     if (!hw) return 0;
-    if (stage.window) return stage_track_grow(hw, width, height);
+    if (stage.window) return dock_of(hw) ? 0 : stage_track_grow(hw, width, height);
     int w0 = hw->pw, h0 = hw->ph;
     int dx = 0, dy = 0, done = 0, cancelled = 0;
     Uint32 wid = SDL_GetWindowID(hw->window);
@@ -1539,10 +1647,10 @@ static void update_mouse_for(HostWin *hw, int px, int py) {
     if (!window_metrics(hw, &m)) return;
     int x = floor_d((px - m.offx) / m.sx);
     int y = floor_d((py - m.offy) / m.sy) - m.bar;
-    if (hw->fullscreen) {
+    if (hw->fullscreen || desk_open) {
         if (x < 0) x = 0;
         if (x >= hw->pw) x = hw->pw - 1;
-        if (y < 0) y = 0;
+        if (y < -m.bar) y = -m.bar;
         if (y >= hw->ph) y = hw->ph - 1;
     }
     mouse.h = (int16_t)(hw->content.left + x);
@@ -1600,7 +1708,7 @@ static void press_chord(int ch) {
 }
 
 static int soft_keyboard_handles(const SDL_Event *ev) {
-    if (!stage.window) return 0;
+    if (!stage.window || desk_open) return 0;
     if (ev->type == SDL_TEXTINPUT) {
         if (!keyboard_raised()) return 0;
         text_expected = 0;
@@ -1636,12 +1744,19 @@ static void put_back_after_framing(HostWin *hw) {
     if (SDL_GetTicks() - hw->shown_ms < FRAME_SETTLE_MS) place(hw);
 }
 
+static void note_window_focus(const SDL_Event *ev) {
+    if (ev->type != SDL_WINDOWEVENT) return;
+    if (ev->window.event != SDL_WINDOWEVENT_FOCUS_GAINED && ev->window.event != SDL_WINDOWEVENT_FOCUS_LOST) return;
+    sound_host_focus(SDL_GetKeyboardFocus() != NULL);
+}
+
 static void handle_sdl_event(const SDL_Event *ev) {
+    note_window_focus(ev);
     if (stage.window && stage_handles(ev)) return;
     if (soft_keyboard_handles(ev)) return;
     switch (ev->type) {
     case SDL_QUIT: {
-        HostWin *hw = host(main_id);
+        HostWin *hw = desk_open ? &stage : host(main_id);
         if (hw) request_close(hw);
         else exit(0);
         break;
@@ -1665,7 +1780,7 @@ static void handle_sdl_event(const SDL_Event *ev) {
         case SDL_WINDOWEVENT_EXPOSED:
         case SDL_WINDOWEVENT_SHOWN:
         case SDL_WINDOWEVENT_RESTORED:
-            hw->dirty = 1;
+            hw->dirty = hw->exposed = 1;
             break;
         case SDL_WINDOWEVENT_SIZE_CHANGED: {
             redraw_after_resize(hw);
@@ -1761,7 +1876,7 @@ static void handle_sdl_event(const SDL_Event *ev) {
     }
     case SDL_KEYUP: {
         int mk = mac_keycode_sc(ev->key.keysym.scancode);
-        if (!stage.window) set_key(mk, 0);
+        if (!stage.window || desk_open) set_key(mk, 0);
         post_key_up((uint32_t)(((mk < 0 ? 0 : mk) & 0xFF) << 8), plat_modifiers());
         break;
     }
@@ -1785,11 +1900,20 @@ static void handle_sdl_event(const SDL_Event *ev) {
     }
 }
 
+static int automatic_scale(void) {
+    SDL_Rect room;
+    if (SDL_GetDisplayUsableBounds(0, &room) != 0 || room.w <= 0) return LEAST_MENU_SCALE;
+    return scale_to_fit(room.w, room.h, screen_fixed, screen_w, screen_h);
+}
+
 static void choose_screen_size(void) {
-    if (stage.window && !screen_fixed) {
+    if (desk_open && !screen_fixed) {
+        desk_screen_size(&screen_w, &screen_h);
+    } else if (stage.window && !screen_fixed) {
         screen_w = STAGE_DEFAULT_W;
         screen_h = STAGE_DEFAULT_H;
     }
+    if (!stage.window && !plat_headless && scale < 1) scale = automatic_scale();
     if (stage.window) {
         desk_w = screen_w * scale;
         desk_h = screen_h * scale;
@@ -1831,48 +1955,66 @@ static void choose_screen_size(void) {
 }
 
 static void host_settings_path(char *out, int n) {
-    snprintf(out, n, "%s%csettings.ini", data_dir, RT_PATH_SEP);
+    snprintf(out, (size_t)n, "%s%csettings.ini", data_dir, RT_PATH_SEP);
 }
 
-static int load_saved_ui_scale(void) {
-    char path[RT_PATH_MAX];
-    host_settings_path(path, sizeof path);
-    FILE *f = fopen(path, "r");
-    if (!f) return 0;
-    char line[128];
-    int saved = 0;
-    while (fgets(line, sizeof line, f)) {
-        int v = 0;
-        if (sscanf(line, "ui_scale=%d", &v) == 1 && v >= 2 && v <= 5) saved = v;
-    }
-    fclose(f);
-    return saved;
-}
-
-static void save_ui_scale(int s) {
-    char path[RT_PATH_MAX];
-    host_settings_path(path, sizeof path);
-    FILE *f = fopen(path, "w");
-    if (!f) return;
-    fprintf(f, "ui_scale=%d\n", s);
-    fclose(f);
-}
-
-void plat_set_ui_scale(int s) {
-    if (s < 2 || s > 5) return;
-    int changed = s != scale;
-    scale = s;
-    save_ui_scale(s);
+static void window_scale_changed(int chosen) {
+    if (stage.window || plat_headless) return;
+    scale = chosen > 0 ? chosen : automatic_scale();
     menu_dirty = 1;
-    HostWin *mw = host(main_id);
-    if (mw) mw->dirty = 1;
-    if (plat_headless || !changed) return;
     for (int i = 0; i < MAXHOST; i++) {
         HostWin *hw = &hosts[i];
         if (!hw->window) continue;
         place(hw);
-        hw->dirty = 1;
+        hw->dirty = hw->exposed = 1;
     }
+}
+
+void plat_set_ui_scale(int s) {
+    if (s < LEAST_MENU_SCALE || s > MOST_MENU_SCALE) return;
+    if (setting_is_known("video.window_scale")) {
+        setting_set("video.window_scale", s);
+        settings_save_if_changed();
+    }
+    scale = s;
+    menu_dirty = 1;
+}
+
+static void register_video_settings(int desk, int can_be_desk, int window_scale) {
+    enum { FAR_AWAY = 32767 };
+    if (can_be_desk && desk) {
+        settings_register(&(Setting){.key = "video.fullscreen", .kind = SETTING_TOGGLE, .label = "Full screen",
+                                     .hint = "Also Alt+Enter or F11", .fallback = 1, .changed = fullscreen_changed});
+        if (!screen_fixed)
+            settings_register(&(Setting){.key = "video.interface_size", .kind = SETTING_CHOICE, .label = "Interface size",
+                                         .hint = "Larger shows less of the world at once", .most = 7, .choices = interface_sizes,
+                                         .next_start = true});
+        settings_register(&(Setting){.key = "video.filter", .kind = SETTING_CHOICE, .label = "Picture scaling",
+                                     .hint = "How the original pixels fill the screen", .most = FILTER_PIXEL_PERFECT,
+                                     .choices = filter_names, .changed = picture_changed});
+        settings_register(&(Setting){.key = "video.vsync", .kind = SETTING_TOGGLE, .label = "Vertical sync",
+                                     .hint = "Show each frame between two refreshes", .fallback = 1, .changed = vsync_changed});
+    } else {
+        register_window_scale(window_scale, window_scale_changed);
+    }
+    register_frame_cap();
+    if (can_be_desk && desk && rt_game.dock_count)
+        settings_register(&(Setting){.key = "video.dock_panels", .kind = SETTING_TOGGLE, .label = "Dock panels",
+                                     .hint = "Keep the windows side by side, filling the screen", .fallback = 1});
+    if (can_be_desk && !desk_requested)
+        settings_register(&(Setting){.key = "video.separate_windows", .kind = SETTING_TOGGLE, .label = "Separate windows",
+                                     .hint = "Give every window its own place on the desktop", .next_start = true});
+    for (int i = 0; can_be_desk && desk && i < 4; i++) {
+        static const char *const keys[] = {"video.window_x", "video.window_y", "video.window_w", "video.window_h"};
+        settings_register(&(Setting){.key = keys[i], .kind = SETTING_HIDDEN, .label = "", .least = i < 2 ? -FAR_AWAY : 0, .most = FAR_AWAY});
+    }
+}
+
+static int wants_desk(void) {
+    if (stage_requested_w > 0) return 0;
+    if (desk_requested) return 1;
+    if (!rt_game.stage || plat_headless) return 0;
+    return !setting_stored("video.separate_windows", 0);
 }
 
 enum { ALERT_BUTTONS = 3 };
@@ -1906,7 +2048,7 @@ int plat_alert(int type, const char *title, const char *text,
 
 void plat_init(bool headless, int sc) {
     plat_headless = headless;
-    scale = sc >= 1 ? sc : 2;
+    scale = sc >= 1 || !headless ? sc : 2;
     host_t0_ms = host_uptime_ms();
     boot_ms = headless ? 0.0 : host_t0_ms;
     if (!data_dir[0]) {
@@ -1916,10 +2058,21 @@ void plat_init(bool headless, int sc) {
         plat_set_data_dir(tmp);
     }
     plat_fs_mkdir(data_dir);
-    if (sc < 1) {
-        int saved = load_saved_ui_scale();
-        if (saved) scale = saved;
+    if (!headless) {
+        char path[RT_PATH_MAX];
+        host_settings_path(path, sizeof path);
+        settings_load(path);
+        atexit(settings_save_if_changed);
     }
+    int desk = wants_desk();
+    if (!headless && stage_requested_w <= 0) {
+        register_video_settings(desk, rt_game.stage || desk_requested, sc >= 1 && sc <= MOST_MENU_SCALE ? sc : 0);
+        if (!desk && sc < 1) scale = setting_value("video.window_scale");
+    }
+    sound_register_settings();
+    pointer_register_settings();
+    program_prefs_register();
+    if (rt_game.accent) ui_theme_set_accent(rt_game.accent);
     if (!headless) {
         SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "0");
         SDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1");
@@ -1927,6 +2080,7 @@ void plat_init(bool headless, int sc) {
         if (!SDL_WasInit(SDL_INIT_VIDEO) && SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS) != 0)
             rt_fatal("SDL_Init failed: %s", SDL_GetError());
         if (stage_requested_w > 0) stage_open();
+        if (desk) desk_open_stage();
 #ifdef __ANDROID__
         atexit(close_app);
 #endif
@@ -1937,10 +2091,11 @@ void plat_init(bool headless, int sc) {
     if (headless) return;
     create_app_icon_surface();
     if (stage.window && app_icon_surface) SDL_SetWindowIcon(stage.window, app_icon_surface);
-    if (!stage.window) SDL_StartTextInput();
+    if (!stage.window || desk_open) SDL_StartTextInput();
 }
 
 void plat_shutdown(void) {
+    settings_save_if_changed();
     for (int i = 0; i < MAXHOST; i++)
         if (hosts[i].window) plat_win_destroy(i + 1);
     stage_close();
@@ -1950,6 +2105,39 @@ void plat_shutdown(void) {
         app_icon_surface = NULL;
     }
     if (SDL_WasInit(SDL_INIT_VIDEO)) SDL_Quit();
+}
+
+static int display_rate(void) {
+    static Uint32 asked_ms;
+    static int rate;
+    Uint32 now = SDL_GetTicks();
+    if (rate && now - asked_ms < 2000) return rate;
+    SDL_DisplayMode mode;
+    SDL_Window *window = stage.window ? stage.window : host(main_id) ? host(main_id)->window : NULL;
+    int display = window ? SDL_GetWindowDisplayIndex(window) : 0;
+    asked_ms = now;
+    rate = SDL_GetCurrentDisplayMode(display < 0 ? 0 : display, &mode) == 0 && mode.refresh_rate > 0 ? mode.refresh_rate : 60;
+    return rate;
+}
+
+static uint32_t frame_gap_ms(void) {
+    int cap = setting_is_known("video.frame_cap") ? frame_cap_rates[setting_value("video.frame_cap")] : 0, rate = display_rate();
+    int synced = desk_open && setting_value("video.vsync") && (!cap || cap >= rate);
+    uint32_t gap = 1000u / (uint32_t)(cap && cap < rate ? cap : rate);
+    if (synced) gap = gap * 3 / 4;
+    return gap > 2 * frame_cost_ms ? gap : 2 * frame_cost_ms;
+}
+
+static int frame_due_in(void) {
+    uint32_t since = plat_uptime_ms() - last_present_ms, gap = frame_gap_ms();
+    return since >= gap ? 0 : (int)(gap - since);
+}
+
+static int something_to_show(void) {
+    if (stage.dirty || surface_settling) return 1;
+    for (int i = 0; i < MAXHOST; i++)
+        if (hosts[i].window && hosts[i].visible && hosts[i].dirty) return 1;
+    return 0;
 }
 
 static void note_screen_writes(void) {
@@ -1995,10 +2183,11 @@ void plat_present_fullscreen(uint32_t pixels, int width, int height, int depth, 
 }
 
 void plat_maybe_present(void) {
-    if (!plat_headless && plat_uptime_ms() - last_present_ms >= 15) plat_present();
+    if (!plat_headless && frame_due_in() == 0) plat_present();
 }
 
 static double poll_ms = 1.0;
+static void show_pointer(void);
 
 void plat_pump(int wait_ms) {
     if (plat_headless) {
@@ -2012,6 +2201,10 @@ void plat_pump(int wait_ms) {
         if (host(main_id)) host(main_id)->dirty = 1;
     }
     plat_maybe_present();
+    if (wait_ms > 1 && something_to_show()) {
+        int due = frame_due_in();
+        if (due < wait_ms) wait_ms = due < 1 ? 1 : due;
+    }
     if (wait_ms > 0 && qhead == qtail) {
         SDL_Event ev;
         if (host_wait_event(&ev, wait_ms)) {
@@ -2030,10 +2223,90 @@ void plat_pump(int wait_ms) {
             plat_post_mouse_down((Point){hw->content.top, hw->content.left}, hw->macw, inGrow,
                                  ((uint32_t)hw->pending_grow_h << 16) | (uint32_t)hw->pending_grow_w);
     }
+    arrange_docks();
+    show_pointer();
     script_tick();
+    if (prefs_wanted) prefs_show();
 }
 
 static char **script_lines;
+
+static SDL_Cursor *system_pointers[POINTER_IMAGE];
+static SDL_Cursor *made_pointer;
+static uint32_t pointer_serial;
+static int pointer_is_system;
+
+static SDL_Cursor *system_pointer(PointerShape shape) {
+    static const SDL_SystemCursor ids[POINTER_IMAGE] = {
+        [POINTER_ARROW] = SDL_SYSTEM_CURSOR_ARROW, [POINTER_TEXT] = SDL_SYSTEM_CURSOR_IBEAM,
+        [POINTER_CROSS] = SDL_SYSTEM_CURSOR_CROSSHAIR, [POINTER_WAIT] = SDL_SYSTEM_CURSOR_WAIT,
+    };
+    if (!system_pointers[shape]) system_pointers[shape] = SDL_CreateSystemCursor(ids[shape]);
+    return system_pointers[shape];
+}
+
+static void show_system_pointer(void) {
+    if (pointer_is_system) return;
+    pointer_is_system = 1;
+    pointer_serial = 0;
+    SDL_SetCursor(system_pointer(POINTER_ARROW));
+    SDL_ShowCursor(SDL_ENABLE);
+}
+
+static int pointer_over_program(double *pixels_per_mac_pixel) {
+    SDL_Window *under = SDL_GetMouseFocus();
+    if (!under) return 0;
+    if (!stage.window) {
+        *pixels_per_mac_pixel = scale;
+        HostWin *hw = host_by_window(under);
+        int x = 0, y = 0;
+        WindowMetrics m;
+        SDL_GetMouseState(&x, &y);
+        return hw && window_metrics(hw, &m) && (!m.bar || y >= m.offy + m.bar * m.sy);
+    }
+    if (!desk_open) return 0;
+    int units = 0, pixels = 0;
+    SDL_GetWindowSize(stage.window, &units, NULL);
+    SDL_GetRendererOutputSize(stage.renderer, &pixels, NULL);
+    *pixels_per_mac_pixel = pixels > 0 ? view.scale * units / pixels : view.scale;
+    return !(pointer_y < view.y + MBAR_H * view.scale && desk_bar_shown()) && !close_hover;
+}
+
+static void show_pointer(void) {
+    double size = 1;
+    if (!pointer_over_program(&size)) {
+        show_system_pointer();
+        return;
+    }
+    const Pointer *p = pointer_now(size);
+    if (p->serial == pointer_serial) return;
+    pointer_serial = p->serial;
+    pointer_is_system = 0;
+    if (p->shape == POINTER_HIDDEN) {
+        SDL_ShowCursor(SDL_DISABLE);
+        return;
+    }
+    SDL_Cursor *old = made_pointer, *now = NULL;
+    made_pointer = NULL;
+    if (p->shape == POINTER_IMAGE && p->argb) {
+        SDL_Surface *s = SDL_CreateRGBSurfaceWithFormatFrom((void *)p->argb, p->w, p->h, 32, p->w * 4, SDL_PIXELFORMAT_ARGB8888);
+        now = made_pointer = s ? SDL_CreateColorCursor(s, p->hot_x, p->hot_y) : NULL;
+        SDL_FreeSurface(s);
+    }
+    SDL_SetCursor(now ? now : system_pointer(p->shape == POINTER_IMAGE ? POINTER_ARROW : p->shape));
+    SDL_ShowCursor(SDL_ENABLE);
+    if (old) SDL_FreeCursor(old);
+}
+
+static void save_hostshot(SDL_Renderer *renderer) {
+    int w = 0, h = 0;
+    if (!hostshot_path[0] || SDL_GetRendererOutputSize(renderer, &w, &h) != 0) return;
+    SDL_Surface *s = SDL_CreateRGBSurfaceWithFormat(0, w, h, 24, SDL_PIXELFORMAT_BGR24);
+    if (!s || SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_BGR24, s->pixels, s->pitch) != 0 || SDL_SaveBMP(s, hostshot_path) != 0)
+        rt_warn_once("hostshot", "cannot write %s: %s", hostshot_path, SDL_GetError());
+    SDL_FreeSurface(s);
+    hostshot_path[0] = 0;
+}
 
 static int scripted_file(int save, const char *defname, char *out, int outlen) {
     snprintf(out, outlen, "%s%c%s", data_dir, RT_PATH_SEP, defname && *defname ? defname : rt_game.default_save);
@@ -2201,6 +2474,9 @@ static int script_key(const char *name, int *keycode, int *charcode) {
     return 0;
 }
 
+enum { HOSTSHOT_MS = 200 };
+#define SCRIPT_TICK_MS (1000.0 / 60.0)
+
 static void script_finger(const char *phase, int id, int x, int y) {
     WindowMetrics m;
     int w = 0, h = 0;
@@ -2293,13 +2569,28 @@ void script_tick(void) {
         } else if (sscanf(l, "trace %d", &x) == 1) {
             rt_trace_traps = x;
         } else if (sscanf(l, "menucmd %d", &x) == 1) {
-            if (x == 0xF001) plat_set_ui_scale(2);
+            if (x == 0xF005) prefs_wanted = 1;
+            else if (x == 0xF001) plat_set_ui_scale(2);
             else if (x == 0xF002) plat_set_ui_scale(3);
             else if (x == 0xF003) plat_set_ui_scale(4);
             else if (x == 0xF004) plat_set_ui_scale(5);
             else rt_fatal("unknown native menu command: %s", l);
         } else if (!strcmp(l, "wmclose")) {
             if (!plat_headless) request_close(host(main_id));
+        } else if (!strcmp(l, "preferences open")) {
+            prefs_wanted = !plat_headless;
+            script_wait_until = now_ms() + SCRIPT_TICK_MS;
+        } else if (!strcmp(l, "preferences close")) {
+            if (prefs_is_open()) prefs_close();
+        } else if (sscanf(l, "setting %255s %d", arg, &x) == 2) {
+            if (!setting_is_known(arg)) rt_fatal("script: no setting %s", arg);
+            setting_set(arg, x);
+        } else if (sscanf(l, "hostshot %255s", arg) == 1) {
+            if (plat_headless) rt_fatal("script: hostshot needs a window");
+            snprintf(hostshot_path, sizeof hostshot_path, "%s", arg);
+            stage.dirty = 1;
+            if (host(main_id)) host(main_id)->dirty = host(main_id)->exposed = 1;
+            script_wait_until = now_ms() + HOSTSHOT_MS;
         } else if (sscanf(l, "scale %d", &x) == 1) {
             plat_set_ui_scale(x);
         } else if (sscanf(l, "cmd %255s", arg) == 1) {

@@ -72,7 +72,7 @@ void settings_register(const Setting *setting) {
         r->about.most = 1;
     }
     if (r->about.step < 1) r->about.step = 1;
-    const Stored *s = find_stored(setting->key);
+    const Stored *s = setting->kept_by_program ? NULL : find_stored(setting->key);
     r->value = r->started_with = within(&r->about, s ? s->value : setting->fallback);
 }
 
@@ -80,6 +80,11 @@ int settings_count(void) { return nregistered; }
 const Setting *settings_at(int index) { return index >= 0 && index < nregistered ? &registered[index].about : NULL; }
 bool setting_is_known(const char *key) { return find_registered(key) != NULL; }
 int setting_value(const char *key) { return known(key)->value; }
+int setting_stored(const char *key, int otherwise) {
+    const Stored *s = find_stored(key);
+    return s ? s->value : otherwise;
+}
+
 int setting_started_with(const char *key) { return known(key)->started_with; }
 
 bool setting_set(const char *key, int value) {
@@ -87,17 +92,26 @@ bool setting_set(const char *key, int value) {
     value = within(&r->about, value);
     if (value == r->value) return false;
     r->value = value;
-    if (value == r->about.fallback) forget_stored(key);
-    else store(key, value);
-    unsaved = true;
+    if (!r->about.kept_by_program) {
+        if (value == r->about.fallback) forget_stored(key);
+        else store(key, value);
+        unsaved = true;
+    }
     if (r->about.changed) r->about.changed(value);
     return true;
+}
+
+bool setting_available(const Setting *s) { return !s->available || s->available(s); }
+
+void setting_follow(const char *key, int value) {
+    Registered *r = known(key);
+    r->value = within(&r->about, value);
 }
 
 void settings_reset_page(SettingsPage page) {
     for (int i = 0; i < nregistered; i++) {
         const Setting *s = &registered[i].about;
-        if (s->page == page && s->kind != SETTING_HIDDEN) setting_set(s->key, s->fallback);
+        if (s->page == page && s->kind != SETTING_HIDDEN && setting_available(s) && !s->no_standard) setting_set(s->key, s->fallback);
     }
 }
 
@@ -137,7 +151,7 @@ void settings_load(const char *path) {
     }
     for (int i = 0; i < nregistered; i++) {
         Registered *r = &registered[i];
-        const Stored *s = find_stored(r->about.key);
+        const Stored *s = r->about.kept_by_program ? NULL : find_stored(r->about.key);
         r->value = r->started_with = within(&r->about, s ? s->value : r->about.fallback);
     }
 }

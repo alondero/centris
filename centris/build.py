@@ -22,6 +22,7 @@ COMMON = ["-std=gnu11", "-O3", "-g", "-fno-strict-aliasing"]
 RUNTIME_FLAGS = ["-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-missing-field-initializers",
                  "-Wno-sign-compare", "-Wno-format-truncation", "-Werror"]
 GEN_FLAGS = ["-w"]
+STAGE_HOST = "-DRT_STAGE_HOST=1"
 LIBS = ["-lgdi32", "-lcomdlg32", "-lwinmm", "-luser32", "-Wl,--stack,67108864"]
 
 
@@ -117,11 +118,18 @@ def find_freetype():
     raise BuildError("FreeType not found: install libfreetype-dev and pkg-config")
 
 
-def resolve_backend(backend):
-    """Pick the window backend that can run here: win32 on Windows, SDL2 elsewhere."""
-    if not WINDOWS:
+def resolve_backend(backend, stage="windows"):
+    """Pick the window backend that can run here: win32 on Windows, SDL2 elsewhere and for the one-window stage."""
+    if not WINDOWS or backend == "sdl2":
         return "sdl2"
-    return "sdl2" if backend == "sdl2" else "win32"
+    if stage != "desktop" or backend == "win32":
+        return "win32"
+    try:
+        find_sdl2()
+    except BuildError as e:
+        print(f"the one-window stage is left out: {e}")
+        return "win32"
+    return "sdl2"
 
 
 def detect_cpu(game, data_path):
@@ -215,7 +223,7 @@ def build(game, clean=False, source=None, backend=None, exe=None, main_src=None,
     requested = backend or os.environ.get("CENTRIS_BACKEND") or game.backend
     if requested not in ("auto", "win32", "sdl2"):
         raise BuildError(f"unknown window backend: {requested!r}")
-    backend = "sdl2" if target else resolve_backend(requested)
+    backend = "sdl2" if target else resolve_backend(requested, game.stage)
     if target:
         sdl, freetype = target.sdl, target.freetype
     else:
@@ -235,6 +243,8 @@ def build(game, clean=False, source=None, backend=None, exe=None, main_src=None,
         rt_flags += ["-pthread"]
     if sdl:
         rt_flags += ["-I", sdl["include"]] + sdl.get("cflags", [])
+    if windows and sdl and game.stage == "desktop":
+        rt_flags += [STAGE_HOST]
     if freetype:
         rt_flags += ["-I", freetype["include"]] + freetype.get("cflags", [])
     blobs = [os.path.join(gen_dir, f) for f in os.listdir(gen_dir) if f.endswith(".bin")]
