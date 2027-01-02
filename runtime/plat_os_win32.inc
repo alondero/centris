@@ -106,7 +106,24 @@ int plat_fs_read_dir(const char *dir, PlatFsDirFn fn, void *ctx) {
 int plat_fs_chsize(FILE *f, uint64_t size) {
     if (!f) return ioErr;
     if (size > 0x7FFFFFFFULL) return paramErr;
-    return _chsize_s(_fileno(f), (__int64)size) == 0 ? noErr : ioErr;
+    errno_t failure = _chsize_s(_fileno(f), (__int64)size);
+    return failure == 0 ? noErr : host_write_error(failure);
+}
+
+static void store_host_offset(int fd, int64_t *host_offset) {
+    int64_t offset = _lseeki64(fd, 0, SEEK_CUR);
+    if (offset >= 0) *host_offset = offset;
+}
+
+FILE *plat_fs_reopen_without_unwritten(FILE *f, int64_t *host_offset) {
+    int fd = _dup(_fileno(f));
+    if (fd < 0) store_host_offset(_fileno(f), host_offset);
+    fclose(f);
+    if (fd < 0) return NULL;
+    store_host_offset(fd, host_offset);
+    FILE *reopened = _fdopen(fd, "r+b");
+    if (!reopened) _close(fd);
+    return reopened;
 }
 
 void plat_attach_console(void) {
