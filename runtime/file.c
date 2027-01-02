@@ -921,6 +921,20 @@ static int err_from_errno(int e) {
     }
 }
 
+enum { SHORT_WRITE_WITHOUT_ERRNO = 0 };
+
+int host_write_error(int host_errno) {
+    switch (host_errno) {
+    case SHORT_WRITE_WITHOUT_ERRNO:
+    case ENOSPC:
+#ifdef EDQUOT
+    case EDQUOT:
+#endif
+    case EFBIG: return dskFulErr;
+    default: return ioErr;
+    }
+}
+
 static ForkAccess access_from_permission(int perm) {
     int writes = perm == fsCurPerm || perm == fsWrPerm || perm == fsRdWrPerm || perm == fsRdWrShPerm;
     return (ForkAccess){.perm = perm, .asks = READ_ACCESS | (writes ? WRITE_ACCESS : 0)};
@@ -1033,7 +1047,10 @@ static HostFile *open_fork(int16_t vref, int32_t dirID, const char *name, ForkAc
     if (!is_rsrc) {
         const char *mode = writable ? "r+b" : "rb";
         fp = fopen(full, mode);
-        if (!fp && perm == fsCurPerm) fp = fopen(full, "rb");
+        if (!fp && perm == fsCurPerm) {
+            fp = fopen(full, "rb");
+            writable = 0;
+        }
         if (!fp) { if (err_out) *err_out = err_from_errno(errno); return NULL; }
     } else {
         if (perm == fsRdPerm) {
@@ -1106,12 +1123,19 @@ static void open_resource_sidecar_for_writing(HostFile *f) {
     if (f->fp && f->pos) fseek(f->fp, f->pos, SEEK_SET);
 }
 
-static void close_fork(HostFile *f) {
-    if (!f || f->image) return;
+static int16_t close_fork(HostFile *f) {
+    if (f->image) return noErr;
     release_range_locks(f->ref);
-    if (f->fp) fclose(f->fp);
+    errno = 0;
+    int16_t err = f->fp && fclose(f->fp) != 0 ? (int16_t)host_write_error(errno) : noErr;
     f->fp = NULL;
     f->used = 0;
+    return err;
+}
+
+static int16_t flush_fork(HostFile *f) {
+    errno = 0;
+    return f->fp && fflush(f->fp) != 0 ? (int16_t)host_write_error(errno) : noErr;
 }
 
 static int open_access_pb(uint32_t pb, int16_t vref, int32_t dirID, const char *name, ForkAccess access, int fork) {
@@ -1209,20 +1233,43 @@ static int16_t do_read(HostFile *f, uint32_t want, uint32_t buf, uint16_t mode, 
     return (got < want && !hit_nl) ? eofErr : noErr;
 }
 
+static uint32_t abandon_unwritten(HostFile *f, long start, uint32_t want) {
+    int64_t reached = start;
+    f->fp = plat_fs_reopen_without_unwritten(f->fp, &reached);
+    int64_t written = reached - start;
+    if (written < 0) written = 0;
+    if (written > want) written = want;
+    f->pos = start + (long)written;
+    if (f->fp && may_share_writes(f->access)) setvbuf(f->fp, NULL, _IONBF, 0);
+    if (f->fp) fseek(f->fp, f->pos, SEEK_SET);
+    f->io_state = 0;
+    return (uint32_t)written;
+}
+
 static int16_t do_write(HostFile *f, uint32_t want, uint32_t buf, uint32_t *put_out) {
     *put_out = 0;
     if (!f) return rfNumErr;
     if (!f->writable) return wrPermErr;
     if (volume_lock_error(f->vol) != noErr) return vLckdErr;
-    if (locked_by_another_path(f, do_tell(f), want)) return fLckdErr;
+    long start = do_tell(f);
+    if (locked_by_another_path(f, start, want)) return fLckdErr;
     open_resource_sidecar_for_writing(f);
     if (!f->fp) return wrPermErr;
     stream_direction(f, 1);
     buf &= ADDR_MASK;
-    size_t n = want ? fwrite(mem + buf, 1, want, f->fp) : 0;
-    *put_out = (uint32_t)n;
-    f->io_state = 2;
-    if (n < want) return dskFulErr;
+    while (*put_out < want) {
+        uint32_t rest = want - *put_out;
+        errno = 0;
+        if (fwrite(mem + buf + *put_out, 1, rest, f->fp) == rest && fflush(f->fp) == 0) {
+            *put_out = want;
+            f->io_state = 2;
+            return noErr;
+        }
+        int16_t err = (int16_t)host_write_error(errno);
+        uint32_t written = abandon_unwritten(f, start + (long)*put_out, rest);
+        *put_out += written;
+        if (*put_out < want && (!written || !f->fp)) return err;
+    }
     return noErr;
 }
 
@@ -1918,8 +1965,7 @@ void t_Close(uint32_t op) {
     uint32_t pb = A(0);
     HostFile *f = file_of((int16_t)RD16(pb + IO_REFNUM));
     if (!f) { finish_pb(pb, rfNumErr); return; }
-    close_fork(f);
-    finish_pb(pb, noErr);
+    finish_pb(pb, close_fork(f));
 }
 
 static void read_pb_common(uint32_t pb) {
@@ -2095,9 +2141,13 @@ void t_SetEOF(uint32_t op) {
 
 static int16_t do_flush_volume(int vi) {
     if (vi < 0) return nsvErr;
-    for (int i = 0; i < MAXFILES; i++)
-        if (files[i].used && files[i].fp) fflush(files[i].fp);
-    return noErr;
+    int16_t first = noErr;
+    for (int i = 0; i < MAXFILES; i++) {
+        if (!files[i].used || files[i].vol != vi) continue;
+        int16_t err = flush_fork(&files[i]);
+        if (first == noErr) first = err;
+    }
+    return first;
 }
 
 static int16_t do_get_vol(uint32_t nameptr, int16_t *out_vref) {
@@ -2324,8 +2374,7 @@ void t_FlushFile(uint32_t op) {
     uint32_t pb = A(0);
     HostFile *f = file_of((int16_t)RD16(pb + IO_REFNUM));
     if (!f) { finish_pb(pb, rfNumErr); return; }
-    if (f->fp) fflush(f->fp);
-    finish_pb(pb, noErr);
+    finish_pb(pb, flush_fork(f));
 }
 
 void t_SetFilLock(uint32_t op) {
@@ -4315,8 +4364,7 @@ int16_t ppc_FSClose(int16_t ref) {
     sync_env();
     HostFile *f = file_of(ref);
     if (!f) return rfNumErr;
-    close_fork(f);
-    return noErr;
+    return close_fork(f);
 }
 
 int16_t ppc_GetEOF(int16_t ref, uint32_t eofp) {

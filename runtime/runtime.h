@@ -446,6 +446,8 @@ int plat_fs_remove_dir(const char *path);
 int plat_fs_rename(const char *from, const char *to);
 int plat_fs_read_dir(const char *dir, PlatFsDirFn fn, void *ctx);
 int plat_fs_chsize(FILE *f, uint64_t size);
+FILE *plat_fs_reopen_without_unwritten(FILE *f, int64_t *host_offset);
+int host_write_error(int host_errno);
 
 void host_mac_path_vref(int16_t vref, const char *name, char *out, int max);
 void host_mac_path(const char *name, char *out, int max);

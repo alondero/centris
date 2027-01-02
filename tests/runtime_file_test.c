@@ -1,7 +1,16 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
 #include "runtime.h"
+#if RT_WINDOWS
+#include <windows.h>
+#else
+#include <signal.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 static int failures;
 #define CHECK(cond) do { \
@@ -44,6 +53,7 @@ const char *const rt_import_names[] = {
     "SetVol", "FlushVol", "UnmountVol", "Create", "Open", "OpenRF", "FSDelete",
     "Rename", "GetFInfo", "SetFInfo", "SetFLock", "RstFLock", "GetEOF", "SetEOF",
     "GetFPos", "SetFPos", "GetVRefNum", "FSRead", "FSWrite", "FSClose",
+    "PBWriteSync", "PBFlushFileSync", "PBFlushVolSync", "PBCloseSync",
 };
 const int rt_import_count = (int)(sizeof rt_import_names / sizeof rt_import_names[0]);
 const CodeFragment rt_fragment = {0};
@@ -2175,6 +2185,230 @@ static void test_range_locks_between_deny_mode_paths(const char *dir) {
     mm_dispose_ptr(buf);
 }
 
+static int injected_flush_errno, injected_close_errno;
+int __real_fflush(FILE *f);
+int __real_fclose(FILE *f);
+int __wrap_fflush(FILE *f);
+int __wrap_fclose(FILE *f);
+
+int __wrap_fflush(FILE *f) {
+    if (!injected_flush_errno || f == stderr || f == stdout) return __real_fflush(f);
+    errno = injected_flush_errno;
+    return EOF;
+}
+
+int __wrap_fclose(FILE *f) {
+    int result = __real_fclose(f);
+    if (!injected_close_errno) return result;
+    errno = injected_close_errno;
+    return EOF;
+}
+
+#if RT_WINDOWS
+enum { refusedWriteError = ioErr, refusedWriteFits = 0 };
+static HANDLE write_blocker;
+
+static void refuse_host_growth_beyond(const char *path, long size) {
+    write_blocker = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                                OPEN_EXISTING, 0, NULL);
+    CHECK(write_blocker != INVALID_HANDLE_VALUE);
+    CHECK(LockFile(write_blocker, (DWORD)size, 0, 0x10000000, 0));
+}
+
+static void allow_host_growth(void) { CloseHandle(write_blocker); }
+#else
+enum { refusedWriteError = dskFulErr, refusedWriteFits = 2 };
+static struct rlimit usual_file_size;
+
+static void refuse_host_growth_beyond(const char *path, long size) {
+    signal(SIGXFSZ, SIG_IGN);
+    CHECK_EQ(getrlimit(RLIMIT_FSIZE, &usual_file_size), 0);
+    struct rlimit limit = {.rlim_cur = (rlim_t)size + refusedWriteFits, .rlim_max = usual_file_size.rlim_max};
+    CHECK_EQ(setrlimit(RLIMIT_FSIZE, &limit), 0);
+}
+
+static void allow_host_growth(void) { CHECK_EQ(setrlimit(RLIMIT_FSIZE, &usual_file_size), 0); }
+#endif
+
+enum { opFlushFile = 0xA045, opFlushVol = 0xA013, opGetEOF = 0xA011 };
+
+static uint32_t ref_pb(int16_t ref) {
+    uint32_t pb = cleared_pb();
+    WR16(pb + 24, (uint16_t)ref);
+    return pb;
+}
+
+static uint32_t mark_of(int16_t ref) {
+    uint32_t pb = ref_pb(ref);
+    CHECK_EQ(call_pb(opGetFPos, pb, 0), noErr);
+    return RD32(pb + 46);
+}
+
+static uint32_t logical_eof_of(int16_t ref) {
+    uint32_t pb = ref_pb(ref);
+    CHECK_EQ(call_pb(opGetEOF, pb, 0), noErr);
+    return RD32(pb + 28);
+}
+
+static int16_t flush_volume(int16_t vref) {
+    uint32_t pb = cleared_pb();
+    WR16(pb + 22, (uint16_t)vref);
+    return call_pb(opFlushVol, pb, 0);
+}
+
+static int16_t write_at_mark(int through_import, int16_t ref, uint32_t buf, int32_t count, uint32_t *moved) {
+#if RT_CPU_PPC
+    if (through_import) {
+        uint32_t countp = new_buf(4);
+        WR32(countp, (uint32_t)count);
+        int16_t err = (int16_t)call_import("FSWrite", 3, (uint32_t)ref, countp, buf);
+        *moved = RD32(countp);
+        mm_dispose_ptr(countp);
+        return err;
+    }
+#endif
+    return transfer(opWrite, ref, fromMark, 0, count, buf, moved);
+}
+
+static void check_refused_write(const char *dir, uint32_t folder, int perm, int resource_fork, int32_t count,
+                                int through_import) {
+    static int serial;
+    char name[32], shown[64], path[1100];
+    snprintf(name, sizeof name, "Full %d", ++serial);
+    snprintf(shown, sizeof shown, resource_fork ? "FullDisk/.%s.rsrc" : "FullDisk/%s", name);
+    snprintf(path, sizeof path, "%s/%s", dir, shown);
+    make_file(folder, name, "");
+    uint32_t pb = named_pb(folder, name), buf = new_buf(count), moved = 0;
+    WR8(pb + 27, perm);
+    CHECK_EQ(call_pb(resource_fork ? opHOpenRF : opHOpen, pb, 0), noErr);
+    int16_t ref = (int16_t)RD16(pb + 24);
+    memcpy(mem + buf, "0123", 4);
+    CHECK_EQ(transfer(opWrite, ref, fromStart, 0, 4, buf, NULL), noErr);
+    CHECK_EQ(flush_volume(-1), noErr);
+
+    memset(mem + buf, 'x', (size_t)count);
+    refuse_host_growth_beyond(path, 4);
+    CHECK_EQ(write_at_mark(through_import, ref, buf, count, &moved), refusedWriteError);
+    allow_host_growth();
+    uint32_t kept = 4 + refusedWriteFits;
+    CHECK_EQ(moved, (uint32_t)refusedWriteFits);
+    CHECK_EQ(mark_of(ref), kept);
+    CHECK_EQ(logical_eof_of(ref), kept);
+    CHECK_EQ(transfer(opRead, ref, fromMark, 0, 1, buf, NULL), eofErr);
+
+    memcpy(mem + buf, "done", 4);
+    CHECK_EQ(transfer(opWrite, ref, fromStart, kept, 4, buf, NULL), noErr);
+    CHECK_EQ(call_pb(opFlushFile, ref_pb(ref), 0), noErr);
+    CHECK_EQ(call_pb(opClose, ref_pb(ref), 0), noErr);
+    CHECK_EQ(host_size(dir, shown), kept + 4);
+    char contents[32];
+    host_read(dir, shown, contents, sizeof contents);
+    CHECK(!strcmp(contents, refusedWriteFits ? "0123xxdone" : "0123done"));
+    mm_dispose_ptr(buf);
+}
+
+static void test_write_to_a_full_disk(const char *dir) {
+    uint32_t folder = make_folder(2, "FullDisk");
+    for (int through_import = 0; through_import <= RT_CPU_PPC; through_import++) {
+        for (int resource_fork = 0; resource_fork < 2; resource_fork++) {
+            check_refused_write(dir, folder, 0, resource_fork, 4, through_import);
+            check_refused_write(dir, folder, 0, resource_fork, 20000, through_import);
+            check_refused_write(dir, folder, fsRdWrShPerm, resource_fork, 20000, through_import);
+        }
+    }
+}
+
+static void test_growing_a_file_on_a_full_disk(const char *dir) {
+    uint32_t folder = make_folder(2, "FullSetEOF");
+    make_file(folder, "Data", "0123");
+    int16_t ref = open_path(folder, "Data", 0);
+    char path[1100];
+    snprintf(path, sizeof path, "%s/FullSetEOF/Data", dir);
+    refuse_host_growth_beyond(path, 4);
+    uint32_t pb = ref_pb(ref);
+    WR32(pb + 28, 20000);
+    int16_t err = call_pb(opSetEOF, pb, 0);
+    allow_host_growth();
+    if (!RT_WINDOWS) CHECK_EQ(err, dskFulErr);
+    close_path(ref);
+}
+
+static void test_late_host_errors(const char *dir) {
+    uint32_t folder = make_folder(2, "LateErrors"), buf = new_buf(8), moved = 0;
+    make_file(folder, "Data", "0123");
+    char other_root[1100];
+    int16_t other_volume = 0;
+    snprintf(other_root, sizeof other_root, "%s/LateErrors", dir);
+    CHECK_EQ(file_add_volume("Late", other_root, &other_volume), noErr);
+    static const struct { int host, mac; } errors[] = {{ENOSPC, dskFulErr}, {EFBIG, dskFulErr}, {EIO, ioErr}};
+    for (int i = 0; i < 3; i++) {
+        int16_t ref = open_path(folder, "Data", 0);
+        injected_flush_errno = errors[i].host;
+        CHECK_EQ(call_pb(opFlushFile, ref_pb(ref), 0), errors[i].mac);
+        CHECK_EQ(flush_volume(-1), errors[i].mac);
+        CHECK_EQ(flush_volume(other_volume), noErr);
+#if RT_CPU_PPC
+        CHECK_EQ((int16_t)call_import("FlushVol", 2, 0u, (uint32_t)-1), errors[i].mac);
+        CHECK_EQ((int16_t)call_import("PBFlushFileSync", 1, ref_pb(ref)), errors[i].mac);
+        uint32_t volume_pb = cleared_pb();
+        WR16(volume_pb + 22, (uint16_t)-1);
+        CHECK_EQ((int16_t)call_import("PBFlushVolSync", 1, volume_pb), errors[i].mac);
+#endif
+        injected_flush_errno = 0;
+        CHECK_EQ(flush_volume(-1), noErr);
+
+        injected_close_errno = errors[i].host;
+        CHECK_EQ(call_pb(opClose, ref_pb(ref), 0), errors[i].mac);
+        CHECK_EQ(call_pb(opClose, ref_pb(ref), 0), rfNumErr);
+#if RT_CPU_PPC
+        injected_close_errno = 0;
+        ref = open_path(folder, "Data", 0);
+        injected_close_errno = errors[i].host;
+        CHECK_EQ((int16_t)call_import("FSClose", 1, (uint32_t)ref), errors[i].mac);
+        injected_close_errno = 0;
+        ref = open_path(folder, "Data", 0);
+        injected_close_errno = errors[i].host;
+        CHECK_EQ((int16_t)call_import("PBCloseSync", 1, ref_pb(ref)), errors[i].mac);
+#endif
+        injected_close_errno = 0;
+    }
+    int16_t ref = open_path(folder, "Data", 0);
+    memcpy(mem + buf, "abcd", 4);
+    injected_flush_errno = ENOSPC;
+    CHECK_EQ(transfer(opWrite, ref, fromStart, 0, 4, buf, &moved), noErr);
+    injected_flush_errno = 0;
+    CHECK_EQ(moved, 4u);
+    close_path(ref);
+    mm_dispose_ptr(buf);
+}
+
+static void test_write_to_a_host_read_only_file(const char *dir) {
+    uint32_t folder = make_folder(2, "HostReadOnly"), buf = new_buf(8), moved = 9;
+    make_file(folder, "Data", "0123");
+    char path[1100];
+    snprintf(path, sizeof path, "%s/HostReadOnly/Data", dir);
+#if RT_WINDOWS
+    SetFileAttributesA(path, FILE_ATTRIBUTE_READONLY);
+#else
+    chmod(path, 0444);
+#endif
+    FILE *writable = fopen(path, "r+b");
+    if (writable) {
+        fclose(writable);
+    } else {
+        int16_t ref = open_path(folder, "Data", 0);
+        CHECK_EQ(transfer(opWrite, ref, fromStart, 0, 4, buf, &moved), wrPermErr);
+        CHECK_EQ(moved, 0u);
+        CHECK_EQ(transfer(opRead, ref, fromStart, 0, 4, buf, NULL), noErr);
+        CHECK(!memcmp(mem + buf, "0123", 4));
+        close_path(ref);
+    }
+#if RT_WINDOWS
+    SetFileAttributesA(path, FILE_ATTRIBUTE_NORMAL);
+#endif
+    mm_dispose_ptr(buf);
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
         fprintf(stderr, "file tests: need a temporary directory\n");
@@ -2207,6 +2441,10 @@ int main(int argc, char **argv) {
     test_file_ids_run_out(argv[1]);
     test_empty_ranges();
     test_set_eof_keeps_the_mark_of_a_new_resource_fork();
+    test_write_to_a_full_disk(argv[1]);
+    test_growing_a_file_on_a_full_disk(argv[1]);
+    test_late_host_errors(argv[1]);
+    test_write_to_a_host_read_only_file(argv[1]);
 #if RT_CPU_PPC
     test_ppc_imports(argv[1]);
 #endif

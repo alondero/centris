@@ -23,6 +23,7 @@ from centris.layout import Layout
 
 TEST_SRC = os.path.join(ROOT, "tests", "runtime_file_test.c")
 ADDRESS_SANITIZER = ("-fsanitize=address", "-fsanitize-address-use-after-scope")
+HOST_FAULTS = ("-Wl,--wrap=fflush,--wrap=fclose",)
 
 
 class RuntimeFileManagerTest(unittest.TestCase):
@@ -37,7 +38,7 @@ class RuntimeFileManagerTest(unittest.TestCase):
         with open(os.path.join(tmp, "layout.h"), "w", encoding="utf-8") as f:
             f.write(Layout().c_header())
         try:
-            cls.exe = {cpu: build_test(cpu, tmp, TEST_SRC) for cpu in (0, 1)}
+            cls.exe = {cpu: build_test(cpu, tmp, TEST_SRC, link_flags=HOST_FAULTS) for cpu in (0, 1)}
         except (BuildError, AssertionError) as e:
             cls._tmp.cleanup()
             raise unittest.SkipTest(str(e)) from e
@@ -66,7 +67,8 @@ class RuntimeFileManagerTest(unittest.TestCase):
         tmp = os.path.join(self._tmp.name, "sanitized")
         os.mkdir(tmp)
         shutil.copy(os.path.join(self._tmp.name, "layout.h"), tmp)
-        exe = build_test(1, tmp, TEST_SRC, extra_flags=ADDRESS_SANITIZER, link_flags=ADDRESS_SANITIZER)
+        exe = build_test(1, tmp, TEST_SRC, extra_flags=ADDRESS_SANITIZER,
+                         link_flags=ADDRESS_SANITIZER + HOST_FAULTS)
         self._run(1, exe, ASAN_OPTIONS="detect_leaks=0")
 
 
