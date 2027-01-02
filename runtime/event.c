@@ -1,4 +1,5 @@
 #include <time.h>
+#include "idle.h"
 #include "wm.h"
 
 #define EQ_MAX 128
@@ -53,38 +54,24 @@ static int ms_to_next_tick(void) {
     return (int)((tick * 1000000 / 60 + 1 - us) / 1000) + 1;
 }
 
-static int nothing_drawn(uint32_t *seen) {
-    int same = *seen == wm_drawings;
-    *seen = wm_drawings;
-    return same;
-}
-
 static int rest_after_null_event(uint16_t mask, uint32_t ev) {
-    static uint32_t seen;
-    static uint64_t last_us;
-    static int null_events;
+    static IdleWatch watch;
     if (plat_headless) return 0;
-    int worked = plat_microseconds() - last_us > IDLE_LOOP_US, still = nothing_drawn(&seen);
-    null_events = still && !worked ? null_events + 1 : 0;
     int got = 0;
-    if (null_events > REST_AFTER_NULL_EVENTS) {
+    if (idle_for(&watch, wm_drawings, plat_microseconds(), IDLE_LOOP_US, REST_AFTER_NULL_EVENTS)) {
         plat_pump(ms_to_next_tick());
         ticks_update();
         got = ev_get(mask, ev, 1);
     }
-    last_us = plat_microseconds();
+    watch.left_us = plat_microseconds();
     return got;
 }
 
 static void rest_if_spinning(void) {
-    static uint32_t seen;
-    static uint64_t last_us;
-    static int spins;
+    static IdleWatch watch;
     if (plat_headless) return;
-    int worked = plat_microseconds() - last_us > SPIN_US, still = nothing_drawn(&seen);
-    spins = still && !worked ? spins + 1 : 0;
-    if (spins > REST_AFTER_SPINS) plat_pump(1);
-    last_us = plat_microseconds();
+    if (idle_for(&watch, wm_drawings, plat_microseconds(), SPIN_US, REST_AFTER_SPINS)) plat_pump(1);
+    watch.left_us = plat_microseconds();
 }
 
 static void drain_host(void) {

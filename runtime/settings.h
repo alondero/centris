@@ -18,7 +18,7 @@ struct Setting {
     bool next_start;
     void (*changed)(int value);
     bool (*available)(const Setting *setting);
-    bool kept_by_program, no_standard;
+    bool kept_by_program, no_fallback;
 };
 
 void settings_register(const Setting *setting);

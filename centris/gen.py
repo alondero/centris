@@ -1,4 +1,5 @@
 """Write the generated C for a recompiled program (shared by the 68k and PowerPC back ends)."""
+import itertools
 import os
 import re
 import zlib
@@ -99,8 +100,13 @@ def table(ctype, name, rows):
     return [f"static const {ctype} {name}[] = {{", *rows, "};", ""] if rows else []
 
 
-def preference_key(item):
-    return "gameplay." + re.sub(r"[^a-z0-9]+", "_", item.lower()).strip("_")[:48]
+def preference_keys(preferences):
+    """A settings key for each preference, numbered where the names alone would give the same key."""
+    keys = []
+    for p in preferences:
+        name = "gameplay." + re.sub(r"[^a-z0-9]+", "_", f"{p.menu} {p.item}".lower()).strip("_")[:44]
+        keys.append(next(k for k in itertools.chain([name], (f"{name}_{n}" for n in itertools.count(2))) if k not in keys))
+    return keys
 
 
 def incbin(symbol, path):
@@ -194,8 +200,9 @@ def write_common(w, game, layout, blobs, rsrc_path, tables=()):
     cfg += declarations
     docks = [f"    {{ {c_string(d.window)}, DOCK_{d.edge.upper()} }}," for d in game.docks]
     preferences = [
-        f"    {{ {c_string(preference_key(p.item))}, {mac_c_string(p.menu)}, {mac_c_string(p.item)}, {c_string(p.label)}, "
-        f"{c_string(p.hint) if p.hint else 'NULL'}, {-1 if p.default is None else int(p.default)} }}," for p in game.preferences]
+        f"    {{ {c_string(key)}, {mac_c_string(p.menu)}, {mac_c_string(p.item)}, {c_string(p.label)}, "
+        f"{c_string(p.hint) if p.hint else 'NULL'}, {-1 if p.default is None else int(p.default)} }},"
+        for key, p in zip(preference_keys(game.preferences), game.preferences, strict=True)]
     cfg += table("RtCursor", "cursors", cursors) + table("RtDock", "docks", docks)
     cfg += table("RtPreference", "preferences", preferences)
     cfg += [

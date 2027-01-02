@@ -39,6 +39,8 @@ def read(path):
             width, height, depth, color_type, _, _, interlace = struct.unpack(">IIBBBBB", payload)
             if depth != 8 or color_type not in (2, 6) or interlace != 0:
                 raise PngError(f"{path}: need a non-interlaced 8-bit RGB/RGBA PNG")
+            if not width or not height:
+                raise PngError(f"{path}: the picture is empty")
         elif tag == b"IDAT":
             idat.append(payload)
         elif tag == b"IEND":

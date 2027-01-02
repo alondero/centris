@@ -27,7 +27,7 @@ typedef struct { const char *title; DockEdge edge; } RtDock;
 enum { PREFERENCE_HAS_NO_DEFAULT = -1 };
 typedef struct {
     const char *key, *menu, *item, *label, *hint;
-    int standard;
+    int fallback;
 } RtPreference;
 
 extern const FuncEntry rt_functions[];

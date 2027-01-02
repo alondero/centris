@@ -1362,7 +1362,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_KEYDOWN:
     case WM_SYSKEYDOWN: {
         int vk = (int)wp;
-        if (vk == VK_F10 && rt_game.enhancements_menu) {
+        if (vk == VK_F10 || (vk == VK_OEM_COMMA && GetKeyState(VK_CONTROL) < 0)) {
             prefs_wanted = 1;
             return 0;
         }

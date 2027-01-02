@@ -38,11 +38,11 @@ static HCURSOR pointer_handle(void) {
     const Pointer *p = pointer_now(scale);
     if (p->shape == POINTER_HIDDEN) return NULL;
     if (p->shape != POINTER_IMAGE || !p->argb) return system_pointer(p->shape);
-    if (!made_pointer || p->serial != pointer_serial) {
+    if (p->serial != pointer_serial) {
         HCURSOR old = made_pointer;
         made_pointer = pointer_from_image(p);
         pointer_serial = p->serial;
-        SetCursor(made_pointer);
+        SetCursor(made_pointer ? made_pointer : system_pointer(POINTER_ARROW));
         if (old) DestroyCursor(old);
     }
     return made_pointer ? made_pointer : system_pointer(POINTER_ARROW);

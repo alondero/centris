@@ -1,5 +1,6 @@
 #include <stdio.h>
 #include <string.h>
+#include "idle.h"
 #include "runtime.h"
 #include "cursor.h"
 #include "damage.h"
@@ -70,7 +71,7 @@ static void write_file(const char *path, const char *text) {
 }
 
 static int file_holds(const char *path, const char *text) {
-    char all[4096] = "";
+    char all[8192] = "";
     FILE *f = fopen(path, "r");
     if (!f) return 0;
     all[fread(all, 1, sizeof all - 1, f)] = 0;
@@ -93,7 +94,7 @@ static void test_settings(void) {
     CHECK(setting_set("test.on", 0));
     CHECK_EQ(setting_started_with("test.on"), 1);
     settings_save_if_changed();
-    CHECK(file_holds("settings.ini", "[test]\non=0\nsize=1\nunknown=7\n"));
+    CHECK(file_holds("settings.ini", "[test]\nsize=1\nunknown=7\non=0\n"));
     CHECK(file_holds("settings.ini", "[video]\nwindow_scale=3\n"));
 
     settings_load("settings.ini");
@@ -102,6 +103,44 @@ static void test_settings(void) {
     CHECK_EQ(setting_value("test.size"), 0);
     CHECK_EQ(setting_value("test.on"), 1);
     CHECK_EQ(setting_value("audio.volume"), 40);
+}
+
+static void test_lines_of_other_builds_are_kept(void) {
+    enum { LONG = 2000 };
+    char all[LONG + 1024], longest[LONG + 1];
+    memset(longest, 'x', LONG);
+    longest[LONG] = 0;
+    snprintf(all, sizeof all, "# mine\nloose=1\n\n[test]\n; note\nsize=2\nname=blue\nratio=1.5\nbig=99999999999\n\n[later]\ntext=%s\n", longest);
+    write_file("kept.ini", all);
+    settings_load("kept.ini");
+    CHECK_EQ(setting_value("test.size"), 2);
+    CHECK_EQ(setting_stored("test.ratio", -1), -1);
+    CHECK_EQ(setting_stored("test.big", -1), -1);
+    CHECK(settings_save());
+    CHECK(file_holds("kept.ini", all));
+    setting_set("test.on", 0);
+    setting_set("test.size", 0);
+    setting_set("audio.volume", 30);
+    CHECK(settings_save());
+    CHECK(file_holds("kept.ini", "# mine\nloose=1\n\n[test]\n; note\nname=blue\nratio=1.5\nbig=99999999999\non=0\n\n[later]\n"));
+    CHECK(file_holds("kept.ini", "x\n\n[audio]\nvolume=30\n"));
+    settings_load("unwritten.ini");
+}
+
+static void test_idle_watch(void) {
+    enum { GAP_US = 300, ENOUGH = 8 };
+    IdleWatch w = {0};
+    uint64_t now = 1000000;
+    for (int call = 1; call <= ENOUGH + 1; call++) {
+        CHECK_EQ(idle_for(&w, 5, now, GAP_US, ENOUGH), call >= ENOUGH);
+        w.left_us = now;
+        now += GAP_US;
+    }
+    CHECK(!idle_for(&w, 6, now, GAP_US, ENOUGH));
+    w = (IdleWatch){6, now, ENOUGH};
+    CHECK(!idle_for(&w, 6, now + GAP_US + 1, GAP_US, ENOUGH));
+    w = (IdleWatch){6, now, ENOUGH - 1};
+    CHECK(idle_for(&w, 6, now + 1, GAP_US, ENOUGH));
 }
 
 static void test_preferences_panel(void) {
@@ -189,6 +228,10 @@ static void test_pointers(void) {
     uint32_t serial = p->serial;
     CHECK_EQ(pointer_now(SCALE)->serial, serial);
 
+    enum { LARGEST_SIDE = 256 };
+    CHECK_EQ(pointer_now(1000)->w, LARGEST_SIDE);
+    CHECK_EQ(pointer_now(2.5)->w, 3 * SIDE);
+
     uint8_t record[CURS_SIZE];
     for (int i = 0; i < CURS_SIZE; i++) record[i] = RD8(cursor + (uint32_t)i);
     uint32_t crc = 0xFFFFFFFFu;
@@ -226,6 +269,8 @@ static void test_automatic_scale(void) {
 int main(void) {
     rt_init(true, 1, NULL);
     test_settings();
+    test_lines_of_other_builds_are_kept();
+    test_idle_watch();
     test_preferences_panel();
     for (int depth = 1; depth <= 32; depth *= 2) test_damage(depth);
     test_pointers();

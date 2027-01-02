@@ -21,7 +21,7 @@ and a player can go back to them in Preferences.
 - `arrange_docks` (`runtime/plat_desk.inc`): A program is not told where its windows are docked: they are moved as if the user had dragged them, and the window that fills the rest gets an `inGrow` click result with its new size, so its own code resizes it. A program may refuse a size, so after a few tries the layout settles for what it has.
 - `release_fill` (`runtime/plat_desk.inc`): Undocking leaves the windows where they were, less the room for a caption.
 - `plat_use_stage` (`runtime/plat_desk.inc`): `--stage WIDTHxHEIGHT` opens a stage of an exact size whatever the settings say, for tests and screenshots.
-- `request_close` (`runtime/plat_host_sdl.inc`): Closing the one window chooses the program's own Quit, which may ask about unsaved work.
+- `request_close` (`runtime/plat_host_sdl.inc`): Closing the one window chooses the program's own Quit, which may ask about unsaved work. A program without Quit in its menus, or one that is closed a second time within a few seconds, gets a question from the host instead (`desk_close_asked`).
 
 ## Consequences
 

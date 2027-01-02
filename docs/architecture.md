@@ -52,7 +52,8 @@ your copy of the game (.sit, disk image, ...)
 | `wm.c`, `menu.c`, `dialog.c`, `control.c`, `te.c`, `te_style.c`, `list.c`, `event.c`, `tasks.c` | windows, menus, dialogs, controls, text editing, lists, events, deferred timer and retrace callbacks |
 | `sound.c`, `sound_format.c`, `sane.c`, `misc.c`, `extras.c` | Sound Manager, numerics, the long tail of small traps |
 | `plat_stage.inc`, `plat_touch.inc` | the one-window display of touch screens: composing the Mac screen, window frames, on-screen keys, gestures |
-| `plat_desk.inc` | the one-window display on a desktop: size and scale, themed frames and menus, docking, full screen, Preferences as a layer |
+| `plat_desk.inc` | the one-window display on a desktop: size and scale, themed frames and menus, docking, full screen |
+| `plat_sdl_prefs.inc` | Preferences in the SDL host: a layer over the stage or a window of its own |
 | `settings.c`, `prefs.c`, `program_prefs.c` | the settings registry and `settings.ini`, the Preferences panel, the program's own options in it |
 | `ui_canvas.c`, `ui_font.c` | shapes and text for the panel and the themed stage |
 | `damage.c`, `cursor.c` | the part of a window that changed since it was shown, and the program's pointer as a picture |

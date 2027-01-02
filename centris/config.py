@@ -239,6 +239,8 @@ def _preferences(items):
                 item[key].encode("mac_roman")
             except (AttributeError, UnicodeEncodeError):
                 raise ConfigError(f"{at}: {key} must be text in the Mac's own characters") from None
+        if any((p.menu.lower(), p.item.lower()) == (item["menu"].lower(), item["item"].lower()) for p in out):
+            raise ConfigError(f"{at}: {item['menu']}, {item['item']} is listed twice")
         out.append(Preference(item["menu"], item["item"], item.get("label", item["item"]), item.get("hint"), default))
     return out
 

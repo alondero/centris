@@ -44,9 +44,9 @@ static void draw_one_bit(OriginalCursor *o, uint32_t cursor) {
     }
 }
 
-static int colour_in_table(uint32_t table, int value, uint32_t *rgb) {
-    int last = (int16_t)RD16(table + TABLE_COUNT);
-    for (int i = 0; i <= last && i < 256; i++) {
+static int colour_in_table(uint32_t table, uint32_t size, int value, uint32_t *rgb) {
+    int last = (int16_t)RD16(table + TABLE_COUNT), room = (int)((size - TABLE_ENTRIES) / TABLE_ENTRY_SIZE);
+    for (int i = 0; i <= last && i < room; i++) {
         uint32_t entry = table + TABLE_ENTRIES + TABLE_ENTRY_SIZE * i;
         if (RD16(entry) != value) continue;
         *rgb = rgb_from_mac(entry + 2);
@@ -57,17 +57,17 @@ static int colour_in_table(uint32_t table, int value, uint32_t *rgb) {
 
 static void draw_colours(OriginalCursor *o, uint32_t cursor, uint32_t size) {
     uint32_t map_at = RD32(cursor + CRSR_MAP), data_at = RD32(cursor + CRSR_DATA);
-    if (RD16(cursor) != COLOUR_CRSR || map_at + PIXMAP_SIZE > size || data_at >= size) return;
+    if (RD16(cursor) != COLOUR_CRSR || map_at > size - PIXMAP_SIZE || data_at >= size) return;
     uint32_t map = cursor + map_at, table_at = RD32(map + PIXMAP_TABLE);
     int row_bytes = RD16(map + PIXMAP_ROW_BYTES) & 0x3FFF, depth = RD16(map + PIXMAP_DEPTH);
     if ((depth != 1 && depth != 2 && depth != 4 && depth != 8) || row_bytes * 8 < SIDE * depth) return;
-    if (data_at + (uint32_t)row_bytes * SIDE > size || table_at + TABLE_ENTRIES > size) return;
+    if ((uint32_t)row_bytes * SIDE > size - data_at || table_at > size - TABLE_ENTRIES) return;
     for (int y = 0; y < SIDE; y++)
         for (int x = 0; x < SIDE; x++) {
             uint32_t *pixel = &o->argb[y * SIDE + x], rgb;
             int byte = RD8(cursor + data_at + y * row_bytes + x * depth / 8);
             int value = byte >> (8 - depth - x * depth % 8) & ((1 << depth) - 1);
-            if (*pixel && colour_in_table(cursor + table_at, value, &rgb)) *pixel = 0xFF000000u | rgb;
+            if (*pixel && colour_in_table(cursor + table_at, size - table_at, value, &rgb)) *pixel = 0xFF000000u | rgb;
         }
 }
 
@@ -126,6 +126,7 @@ static void use_replacement(const RtCursor *r, double scale) {
 
 static void use_original(const OriginalCursor *o, double scale) {
     int times = side_at(1, scale);
+    if (times > LARGEST_SIDE / SIDE) times = LARGEST_SIDE / SIDE;
     if (!ready_image(SIDE * times, SIDE * times)) return;
     for (int y = 0; y < SIDE * times; y++)
         for (int x = 0; x < SIDE * times; x++) image[y * SIDE * times + x] = o->argb[y / times * SIDE + x / times];
@@ -169,11 +170,11 @@ const Pointer *pointer_now(double pixels_per_mac_pixel) {
         return &current;
     }
     double scale = pixels_per_mac_pixel * setting_value("controls.cursor_size") / 100.0;
-    uint32_t key = crc_of_guest(cursor, CURS_SIZE) ^ (colour_at ? 1 : 0);
+    uint32_t crc = crc_of_guest(cursor, CURS_SIZE), key = crc ^ (colour_at ? 1 : 0);
     int art = rt_game.cursor_count && setting_value("controls.cursor_art");
     if (current.shape != POINTER_HIDDEN && current.serial && key == shown_key && scale == shown_scale && art == shown_art)
         return &current;
-    const RtCursor *r = replacement(crc_of_guest(cursor, CURS_SIZE));
+    const RtCursor *r = replacement(crc);
     PointerShape shape = r ? POINTER_IMAGE : native_shape(cursor);
     become(shape, key, scale);
     shown_art = art;

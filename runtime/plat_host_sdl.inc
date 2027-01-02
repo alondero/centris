@@ -700,6 +700,7 @@ static void update_mouse_for(HostWin *hw, int px, int py);
 #include "plat_touch.inc"
 #include "plat_stage.inc"
 #include "plat_desk.inc"
+#include "plat_sdl_prefs.inc"
 
 static int window_metrics(const HostWin *hw, WindowMetrics *m) {
     if (!hw->window || hw->pw <= 0 || hw->ph <= 0) return 0;
@@ -794,16 +795,10 @@ static TextureUpdate refresh_window(HostWin *hw, WindowMetrics *m) {
     return window_metrics(hw, m) ? refresh_window_texture(hw, m->bar) : TEXTURE_FAILED;
 }
 
-static void draw_window_base(HostWin *hw) {
-    if (hw == &stage) {
-        draw_stage();
-        return;
-    }
-    WindowMetrics m;
-    if (refresh_window(hw, &m) == TEXTURE_FAILED) return;
+static void copy_window_texture(const HostWin *hw, const WindowMetrics *m) {
     int cw = 0, ch = 0;
     SDL_GetWindowSize(hw->window, &cw, &ch);
-    int dx = m.offx, dy = m.offy, dw = m.dw, dh = m.dh;
+    int dx = m->offx, dy = m->offy, dw = m->dw, dh = m->dh;
     if (hw->fullscreen) SDL_SetRenderDrawColor(hw->renderer, 0, 0, 0, 255);
     else SDL_SetRenderDrawColor(hw->renderer, 240, 240, 240, 255);
     SDL_RenderClear(hw->renderer);
@@ -824,15 +819,22 @@ static void draw_window_base(HostWin *hw) {
     }
 }
 
+static void draw_window_base(HostWin *hw) {
+    WindowMetrics m;
+    if (hw == &stage) draw_stage();
+    else if (refresh_window(hw, &m) != TEXTURE_FAILED) copy_window_texture(hw, &m);
+}
+
 static void present_window(HostWin *hw) {
     WindowMetrics m;
     if (!hw->renderer || !hw->pixels) return;
-    if (refresh_window(hw, &m) == TEXTURE_SAME && !hw->exposed && !hw->redraws) {
+    TextureUpdate update = refresh_window(hw, &m);
+    if (update == TEXTURE_SAME && !hw->exposed && !hw->redraws) {
         hw->dirty = 0;
         return;
     }
     hw->exposed = 0;
-    draw_window_base(hw);
+    if (update != TEXTURE_FAILED) copy_window_texture(hw, &m);
     save_hostshot(hw->renderer);
     SDL_RenderPresent(hw->renderer);
     hw->dirty = hw->redraws > 0;

@@ -195,10 +195,11 @@ static void apply_host_volume(int unused) {
         WaveDevice *wd = &wave_devs[c->dev];
         SDL_LockAudioDevice(wd->dev);
         uint32_t left = SDL_GetQueuedAudioSize(wd->dev);
-        SDL_ClearQueuedAudio(wd->dev);
+        bool ours = left <= c->pcm_bytes;
+        if (ours) SDL_ClearQueuedAudio(wd->dev);
         SDL_UnlockAudioDevice(wd->dev);
         left -= left % frame_bytes(wd->format);
-        if (left <= c->pcm_bytes) queue_at_host_volume(wd->dev, c->pcm + c->pcm_bytes - left, left, wd->format.bits);
+        if (ours) queue_at_host_volume(wd->dev, c->pcm + c->pcm_bytes - left, left, wd->format.bits);
     }
 #endif
 }

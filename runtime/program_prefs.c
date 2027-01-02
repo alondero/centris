@@ -49,8 +49,8 @@ void program_prefs_register(void) {
     for (int i = 0; i < rt_game.preference_count; i++) {
         const RtPreference *p = &rt_game.preferences[i];
         settings_register(&(Setting){.key = p->key, .page = SETTINGS_GAMEPLAY, .kind = SETTING_TOGGLE, .label = p->label,
-                                     .hint = p->hint, .fallback = p->standard > 0, .available = offered_now,
-                                     .kept_by_program = true, .no_standard = p->standard == PREFERENCE_HAS_NO_DEFAULT});
+                                     .hint = p->hint, .fallback = p->fallback > 0, .available = offered_now,
+                                     .kept_by_program = true, .no_fallback = p->fallback == PREFERENCE_HAS_NO_DEFAULT});
     }
 }
 

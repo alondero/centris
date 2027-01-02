@@ -242,7 +242,13 @@ default = true
         self.assertEqual((g.stage, g.accent, g.docks), ("desktop", 0xC9A24B, [config.Dock("Map", "fill")]))
         self.assertEqual(g.cursors, [config.Cursor(130, os.path.join(tmp, "art/cross.png"), (7.5, 8))])
         self.assertEqual(g.preferences, [config.Preference("Options", "Instant Advice", "Instant Advice", None, True)])
-        self.assertEqual(gen.preference_key("Instant Advice"), "gameplay.instant_advice")
+
+    def test_preference_keys_differ_between_menus_and_similar_names(self):
+        names = [("Options", "Sound"), ("World", "Sound"), ("Options", "Sound!"), ("Options", "x" * 80), ("Options", "x" * 81)]
+        keys = gen.preference_keys([config.Preference(menu, item, item, None, None) for menu, item in names])
+        self.assertEqual(keys[:3], ["gameplay.options_sound", "gameplay.world_sound", "gameplay.options_sound_2"])
+        self.assertEqual(len(set(keys)), len(names))
+        self.assertLess(max(map(len, keys)), 64)
 
     def test_presentation_mistakes_are_named(self):
         bad = {
@@ -255,6 +261,7 @@ default = true
             '[[runtime.cursor]]\nid = 1\nhotspot = [1, 1]\n': "image",
             '[[runtime.preference]]\nmenu = "Options"\n': "item",
             '[[runtime.preference]]\nmenu = "Options"\nitem = "\u6f22"\n': "characters",
+            '[[runtime.preference]]\nmenu = "A"\nitem = "B"\n[[runtime.preference]]\nmenu = "a"\nitem = "b"\n': "twice",
         }
         for text, complaint in bad.items():
             with self.subTest(text=text), tempfile.TemporaryDirectory() as tmp, \
@@ -285,6 +292,17 @@ default = true
                 png.read_rgba(path)
         self.assertEqual((width, height), (2, 2))
         self.assertEqual(rgba, bytes([10, 20, 30, 255, 11, 21, 31, 255, 11, 21, 31, 255, 12, 22, 32, 255]))
+
+    def test_an_empty_png_is_refused(self):
+        for size in ((0, 2), (2, 0)):
+            body = b"IHDR" + struct.pack(">IIBBBBB", *size, 8, 6, 0, 0, 0)
+            data = b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + body + struct.pack(">I", zlib.crc32(body))
+            with self.subTest(size=size), tempfile.TemporaryDirectory() as tmp:
+                path = os.path.join(tmp, "a.png")
+                with open(path, "wb") as f:
+                    f.write(data)
+                with self.assertRaisesRegex(png.PngError, "empty"):
+                    png.read(path)
 
     def test_missing_source_explains_what_to_provide(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ):
